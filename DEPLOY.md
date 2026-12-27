@@ -16,6 +16,10 @@ docker compose -f oracle-compose.yaml ps
 
 Check https://your.actual.hostname/api/health and /api/session. Expect ok true, demo false and role null. Do not proceed if certificate validation fails. The configuration uses Caddy for HTTPS, a single FastAPI process, secure session cookies and Neon pooled TLS. Keep the vault key stable. Run only one scheduler. ERP_RUN_JOBS defaults to 0 in the supplied environment to avoid continuous database activity. To enable background mailbox and report schedules set it to 1 on the VM and recreate the API container. Monitor Neon usage when polling is on.
 
+## Automatic deployment
+
+Push to main to trigger .github/workflows/frontend.yml. GitHub Actions sends only the frontend sources and packaging script to the existing Vercel project. The merchpilot-main OIDC policy limits deployment to this project, repo, branch and workflow file. No static Vercel token is stored on GitHub. A manual re-run is also available from the Actions tab on main. Do not enable a second automatic deployment integration in parallel.
+
 ## Connect the frontend
 
 The Vercel project uses the repository root. Keep the production branch set to `main` in Vercel. The checked-in vercel.json runs npm ci, builds the Vite app and packages the public frontend with Python 3. Only web-release is published. Do not commit that directory, Vercel credentials, database URLs or keys. Check the commit SHA in Vercel Deployments after pushing.

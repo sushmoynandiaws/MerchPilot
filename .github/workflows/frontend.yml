@@ -1,0 +1,41 @@
+name: Publish MerchPilot frontend
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: merchpilot-production
+  cancel-in-progress: false
+
+jobs:
+  frontend:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - name: Prepare frontend sources only
+        run: |
+          mkdir deployment
+          cp -r src public index.html package.json package-lock.json tsconfig.json build_web.py vercel.json deployment/
+          npm install --global vercel@69.10.0 --no-audit --no-fund
+      - uses: vercel/authenticate-cli-action@1d60c0e74a487523ecfe0345df7d8045e187d70a
+        with:
+          team: team_8rqOPv5EIaN1P4CQuGmbI2G0
+          policy: pol_4e4b7c40-64e8-4675-a2c7-dd06064c7e6c
+          audience: https://github.com/Sushmoy-Nandi
+      - name: Publish to the existing production project
+        working-directory: deployment
+        env:
+          VERCEL_PROJECT_ID: prj_jk6yMyoYZWHF8C0NxmN9tQFB2kRl
+        run: vercel deploy --prod --yes --meta sourceCommit="$GITHUB_SHA"
