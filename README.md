@@ -1,0 +1,144 @@
+# MerchPilot
+
+*Your AI-Powered Merchandising Partner.*
+
+A local buying-house ERP for verifying purchase orders, reviewing changes and tracking production. An optional read-only order mailbox and a configurable AI gateway can suggest changes before review. All demo records are fictional. See [the requirements](erp.md) for the interview scenarios.
+
+![Order overview](preview.png)
+
+[Connect Gmail or IMAP and configure AI models](AUTOMATION.md) · [Eight workflows and security guide](OPERATIONS.md) · [Practice spreadsheet](MerchPilot-practice.xlsx)
+
+## Product tour and sign-in
+
+[Open the English and Bangla tour](http://127.0.0.1:8127/about/) or choose **About MerchPilot** from the account menu. The logo links to the same page. Visitors can examine four screenshots, try a quantity check and download the sample workbook without calling the ERP API. **Log in** opens [the sign-in page](http://127.0.0.1:8127/?login). On a demo installation, select a role. On a protected installation, enter the normal credentials. Signed-in users can continue with their own account. The dashboard and its bookmarks still use the existing root URL.
+
+After changing `public/about`, run `npm run build` to update the installed page. Run `python package_page.py` to regenerate the two independent versions.
+
+- **MerchPilot.html** includes the pictures, fonts, scripts, styling and workbook in one offline file.
+- **MerchPilot-page.zip** contains just the tour for static hosting. Extract it to the site's document root. Both portable versions explain how to use a separate workspace for login. They contain no account system or database. When hosting the tour with the ERP, use the built-in `/about/` page for direct sign-in.
+
+Only distribute the tour with fictional screenshots and the example workbook. Keep the full local demo private. The polo photograph is AI-generated. The screenshots are from the MerchPilot sample workspace. Inter and Noto Sans Bengali are distributed with their font licenses.
+
+## Open the installed copy on Windows
+
+Double-click **Open MerchPilot.cmd** or go to [the local dashboard](http://127.0.0.1:8127/). The launcher reuses a running local app. If it starts a server, keep its window open and use Ctrl+C to stop it. Data persists in `merchtrack.db`.
+
+The installed workspace is empty and password-protected. Select your role and use the matching local credential. The training tour and test fixtures are separate. See [DEPLOY.md](DEPLOY.md) for Vercel, Neon and Oracle deployment and local access details.
+
+## Merchandising operations
+
+Open [Inquiries](http://127.0.0.1:8127/#Inquiries) to start with a buyer request, or choose **Create inquiry** on a pending message. Check the [T&A calendar](http://127.0.0.1:8127/#T%26A%20calendar) for deadlines. **Follow-ups** groups issues, assigned actions and upcoming milestones. The notification bell shows the current review workload.
+
+Use **Excel import** to check the supplied [practice workbook](MerchPilot-practice.xlsx). Review each exception before importing. The [operations guide](OPERATIONS.md) explains what the sample contains, which roles can approve changes, how to configure reports and how email delivery works.
+
+## Try the automation
+
+1. Open **Mailbox** as Noor. Select **Load sample mail**. Use **Review & link** to verify the order, date, sender type and suggested changes. The samples contain fictional messages and use local rules.
+2. In **AI gateway**, keep **Local rules** selected and choose **Run test**. The sandbox shows the fields and the source passages without editing an order.
+3. See [connection setup and limitations](AUTOMATION.md) before configuring live services.
+
+## Three-minute walkthrough
+
+1. Select **GC-001**. Compare the original 1,000-piece PO, buyer request for 1,200 and supplier reply for 1,000. The quantity conflict prevents an incorrect approval.
+2. Choose **Add evidence** and keep Supplier selected. Paste `We confirm 1,200 pieces.` Select **Suggest fields**. Check the quote and quantity, then **Save evidence**. Open **See source** and **Archive source**. Archiving and approval are separate actions.
+3. Switch to Arif Hasan. On **Verification**, choose **Review fields**. Check the size breakdown and quantity, give a reason and approve. Open **History** to see the decision. **Original PO** still links to the first version.
+4. Open **GC-002 → Production**. Sewing is 800 of 2,000 pieces. Recording 900 means 900 cumulative, not an additional 900. Only packing contributes to ready-to-ship progress.
+5. On **GC-003**, verify the size total of 900 against the reported 950. Assign a follow-up. Open **Reports**, select Weekly, then export XLSX or PDF. The issue remains visible until corrected.
+
+![Verification workspace](verification.png)
+
+## Daily use
+
+- **Partners** creates buyers and factories. **New order** requires a unique reference per buyer. Each line represents one style and colour. Enter sizes as `S:150, M:250, L:300, XL:200`. Enter packaging per piece, 0 if included, or leave blank if unknown.
+- **Document inbox** attaches a buyer revision, supplier response or internal note to a specific line. Use a message's original date. On the same date the later entry wins. Only supplied fields change. Supplier targets with conditions remain unconfirmed. Reopen a document by clicking its number.
+- **Review queue** lists missing data, conflicts, approvals and follow-ups. A quantity change also requires matching sizes. Pricing fields are reviewed together. Rejected evidence remains visible. To correct previously used evidence, add a new dated message.
+- **Production** checks the sample sequence and upstream piece limits on the server. Sample rejection returns to revision and resubmission. In **Tasks**, a new task can depend on an earlier one.
+- **Reports** shows current values for lines with activity in the chosen Dhaka calendar period plus all open issues, even if older. It is an action report, not a historical balance sheet. Daily covers the selected day. Weekly covers that day and the six preceding days. Exports use the current filters and live database values.
+- **Ctrl+K** searches orders. Use Refresh after another person changes an order. Stale saves return a conflict, so copy any unsaved text before reloading.
+
+## Development
+
+Use Python 3.13, Node 22.12+ or 24, and Chrome for browser tests. Run inside this directory in PowerShell.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+npm.cmd ci
+npm.cmd run build
+# On a fresh checkout, provision a protected workspace once.
+.\.venv\Scripts\python.exe tenants.py create local-workspace
+.\.venv\Scripts\python.exe tenants.py serve local-workspace
+```
+
+On this already provisioned Windows installation run `.\Start-MerchPilot.ps1` to start the existing workspace. After a frontend edit, rebuild and refresh the browser. Restart the server after API edits. The build calls Node directly so the ampersand in the project folder works on Windows.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\ruff.exe check *.py
+npm.cmd run build
+npm.cmd test
+```
+
+Tests use disposable databases. Playwright starts a separate server on port 8133. Do not use the live workspace as a test database.
+
+**Reset local sample orders** after stopping the server. Run `.\.venv\Scripts\python.exe reset_demo.py --backup-and-reset`. It preserves the prior file as a timestamped database in this folder. To restore it, stop the server, preserve the current database and copy the backup to `merchtrack.db`.
+
+## Configuration
+
+- SQLite is the default. For a separate PostgreSQL workspace, first set ERP_PASSWORDS, ERP_VAULT_KEY and SESSION_SECRET, then run `docker compose up --build`, then visit [port 8128](http://127.0.0.1:8128/). Run `docker compose down` to stop it. The database uses a named volume. Set a URL-safe `PG_PASSWORD` before first launch to replace the local example value.
+- `DATABASE_URL` accepts a SQLAlchemy URL. Tables are created on first start. Set `SEED_DEMO=0` before initialisation for an empty workspace. The application does not migrate existing schemas.
+- For an unprovisioned database, before initial setup supply `ERP_PASSWORDS` as a JSON object with assistant, reviewer and manager keys, each at least 12 characters. Use separate random passwords. Keep secrets out of git. A random session secret resets sessions on each restart unless `SESSION_SECRET` is set. In a protected workspace, the manager can create individual staff accounts. The first employee disables shared assistant and merchandiser access.
+- **Extraction** uses local rules by default. The gateway supports separately enabled document and mail processing. For optional local AI on manually entered content, point `OLLAMA_MODEL` at a model already available to Ollama. The default service is `http://localhost:11434`. Set `OLLAMA_URL` only to a trusted local endpoint. It receives up to 10,000 characters of source text. A service failure falls back to rules. Confirm the selected order, values, quotes and dates before saving. Use ISO dates such as `2027-03-25`. Multiple values in one message can confuse extraction.
+- **PDF limits** are 3 MB, 25 pages and 60,000 extracted characters. Scans require manual transcription. Only extracted text and structured fields are stored. Reports use standard PDF fonts, so use XLSX for non-Latin text.
+
+## Implementation notes
+
+React, TypeScript and local CSS build into static assets served by FastAPI. SQLAlchemy stores order documents and line state together, with a version check and audit event in one transaction. Rules live in `domain.py`. The gateway records limited route metadata and usage. Mailbox imports are staged separately from orders. See [ERPNext](https://github.com/frappe/erpnext) as an open-source ERP reference. This is an independent implementation.
+
+The prototype loads the whole workspace at once and targets small demo datasets. Before deploying with confidential data, configure TLS, harden secret storage, isolate attachment processing, test durable backups, plan schema migrations and conduct a privacy and access audit. Scanned-document OCR, external ERP synchronisation and split-factory orders remain outside this release.
+
+## Advanced merchandising modules
+
+Access the five modules from the existing ERP navigation. Select an inquiry or a purchase-order line where applicable. Entries are revisioned and stored in the same database; existing orders remain intact. Restart the local server after updating so the additive merchandising table is created. Back up the database with the server stopped before production deployment.
+
+- **BOM**: enter material, supplier, UOM, consumption per piece, wastage, rate and available quantity. The sheet computes gross requirements, shortages and material cost. Use consistent units within each item and the order currency.
+- **Costing**: save an up-to-date BOM first, then add conversion, other costs, commission and target margin. The sheet calculates total unit cost, breakeven price, FOB and profit at the entered offer. Do not add a component twice if it is already included in BOM materials.
+- **Factory Sourcing**: maintain specialization, capacity windows, booking load, compliance expiry, certificate PDF evidence and ratings. Enter multiple quotations against an open inquiry and compare price, delivery and capacity; a reviewer can select a quote. The recommendation is a transparent rules-based ranking, not a live AI or compliance verification service.
+- **Quality Control**: record inline and final inspections, buyer-approved AQL plan and acceptance counts, defect categories, measured tolerance and corrective action. Failed inspection holds shipment; an authorized final pass clears the hold. The plan and thresholds must come from the applicable buyer/inspection standard, not from this app.
+- **Shipment Management**: book consignments, record forwarder, vessel/flight, container, ETD/ETA, tracking updates, commercial and customs PDF references, dispatch and delivery evidence. The system checks packed/confirmed quantities, prevents excess dispatch and honors QC holds. Carrier tracking is manually maintained until a real carrier integration is configured.
+
+Run the regression tests before using real company data. The feature set supports local workflows; commercial production use still requires security, access, AQL and operational review.
+
+
+## Phase 1 — Commercial, product development and sample lifecycle
+
+The three additional screens use the same order-line and inquiry records, permissions and append-only revision history. No separate database is required. New order conversion carries the inquiry's merchandising revisions, including tech pack approvals, BOM and sample records, into the first PO line. Original records remain available for audit.
+
+- **Tech Pack:** maintain season, garment type, fabric/GSM, colorway, size-specific measurements/tolerances, construction, care requirements, material list, optional PDF and JPEG. Approve the latest version as Merchandiser, then generate an order BOM from that approved revision. Comparing revisions shows changed specifications. A newer tech pack invalidates older tech-derived costing inputs until a current BOM is generated. Measurements are entered per size, not automatically graded.
+- **Sample Management:** create Proto, Fit, Size Set, PP, TOP and Shipment sample rounds with factory, quantity, deadline and tech-pack revision. Record Made, Sent (courier + tracking), Received, then Merchandiser approval or change request with feedback/document evidence. Start the next round after a rejection or revised tech pack. An approved PP sample can release a PO line to the existing production workflow as Merchandiser. The legacy approval workflow remains available for existing orders.
+- **Commercial & Finance:** record proforma quantities/prices/terms, master/transfer/back-to-back L/C and amendments (dates, amount, bank and document evidence), buyer and commission receivables, factory and other expense payables, and multiple partial settlements. The view shows planned cost-sheet profit, recorded sales/commission/expenses, billed contribution, cash movement, open invoices, overdue receivables/payables and aging buckets. It validates references, dates, invoice parties and remaining balances; print draft invoice PDFs and export CSV records. All values are in the applicable inquiry/order currency. Separate commission only if billed in addition to the buyer sale. This is a merchandising commercial register, not a general ledger or bank, tax or customs integration. A human must review draft documents and record payments; the app does not initiate them.
+
+Use Reviewer/Merchandiser for tech-pack sign-off, sample decisions and production release, L/C and amendments, and settlement recording. Reporting staff can prepare non-approval records; managers retain read-only oversight. Back up before operating on a live database and complete security and financial workflow reviews before commercial deployment. Existing PDF fonts are Latin-oriented; CSV preserves multilingual field data.
+
+
+## Phase 2–4 — operational ERP and isolated-company deployment
+
+- **Procurement:** full-workspace staff register suppliers, purchase the materials and units in a saved current order BOM, record partial goods receipts, reserve available material stock against orders, issue or release reservations. The shared stock ledger separates incoming, on-hand, issued, reserved and available balances by supplier/item/unit and rejects over-receipt, over-reservation and excess issue. It is a purchasing/material register, not an inventory valuation or general ledger.
+- **Advanced T&A:** create dependency-linked milestones for an order line using unique codes, planned dates and owners; record status/actual date, blocked tasks and completion. The timeline highlights the longest defined dependency path and overdue milestones. Daily production target/actual/variance is a planning log; approved cumulative production remains in the existing production module.
+- **BI Dashboard:** see scoped order lines, risk, factory QC/on-time rates, buyer contribution and receivables by currency, merchandiser workload and overdue milestones. Missing data is not estimated; dated dispatches are required for the on-time rate. Export source rows as CSV.
+- **AI Copilot:** query order delivery risk, QC, factory and finance information in Bangla/English. Data answers are deterministic and grounded in the authorized workspace, with order references. Optional AI classification sends the question only to a manually enabled, verified gateway provider; no database query or ERP records are sent, and no records or emails can be modified by Copilot.
+- **Buyer/Factory portal:** protect the workspace in Security as Manager and provision a distinct named partner account for an existing buyer/factory. Share the partner sign-in URL only with that party and deliver the password securely yourself. Their portal shows sanitized status and final QC metrics for their assigned orders, with sample evidence photos when recorded. Buyer sample decisions and factory cumulative production updates enter a pending queue; a reviewer validates and applies them using existing workflow rules. Factory QC photo submissions remain evidence only and cannot produce an inspection pass. The portal has its own authenticated session state, active-account and version checks, credential hashes, login-rate control and per-order authorization. Use a separate browser profile for simultaneous internal and external logins. A public deployment requires TLS, secure cookies, security testing, file scanning and operational review.
+- **Mobile QC:** use the dedicated touch-friendly screen for inline/final inspections, AQL acceptance numbers, measurements, corrective actions and camera JPEG evidence. The existing QC and shipment hold rules apply. Online web UI only; offline sync and automatic visual defect detection are not provided.
+- **Carrier Tracking:** use an authorized DCSA 2.2 Track & Trace events endpoint. Set MERCH_CARRIER_EVENTS_URL to the complete HTTPS events URL, MERCH_CARRIER_TOKEN to the credential, and optionally MERCH_CARRIER_AUTH_HEADER (Authorization, API-Key, X-API-Key or Consumer-Key). Authorization uses Bearer. Choose an existing booking with its real carrier booking reference and optional container ID, view stored events, then explicitly fetch live events. The connector supports bounded cursor pagination, validates a matching booking/equipment reference, normalizes event timestamps and classifier, deduplicates event IDs and stores source metadata. It does not change shipment quantities. See https://reference.dcsa.org/content/standards/openapi-archive/tnt and https://dcsa.org/standards/track-and-trace. For multiple configured providers, set MERCH_CARRIER_PROVIDERS to a JSON object keyed by exact booking forwarder name, with url, token, and optional header per provider. Unknown forwarders are not routed to another provider. No carrier account or live API has been connected or tested; regression uses simulated responses.
+- **Multi-company SaaS foundation:** use separate protected processes, databases, credential stores, vault keys and distinct session cookies per company instead of sharing an unscoped database. From the project folder run the Python commands below. Create requests three distinct local role passwords interactively and uses a clean database; the original workspace is untouched. Create does not deploy a public service. Each company is stored under .private/companies, excluded from source exports. Store its instance.json and database securely with appropriate filesystem ACLs and separate backups. For live carrier integration per-company, an operator may add a carrier object containing the carrier environment settings above inside that company's private instance.json. Shared/global carrier and Google credentials are cleared when activating an isolated company.
+
+```powershell
+.\.venv\Scripts\python.exe tenants.py create acme --name "Acme Buying House"
+.\.venv\Scripts\python.exe tenants.py create beta --name "Beta Sourcing"
+.\.venv\Scripts\python.exe tenants.py list
+.\.venv\Scripts\python.exe tenants.py serve acme --port 8129
+# In a different terminal:
+.\.venv\Scripts\python.exe tenants.py serve beta --port 8130
+```
+
+Each company listens on loopback by design. A commercial hosted SaaS should put each instance behind a separately configured TLS origin/reverse proxy, set secure session cookies and approved hostnames, use managed database and encrypted backups, and pass an independent tenant isolation/security review. Billing/subscription management, public hosting, single sign-on and carrier-specific API certification are separate deployment work, not yet enabled.

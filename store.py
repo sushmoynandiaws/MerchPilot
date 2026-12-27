@@ -1,0 +1,453 @@
+import os
+from copy import deepcopy
+
+from sqlalchemy import (
+    JSON,
+    Column,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    UniqueConstraint,
+    create_engine,
+    insert,
+    select,
+    update,
+)
+
+from domain import (
+    ROLES,
+    STAGES,
+    Action,
+    NewOrder,
+    apply,
+    new_order,
+    now,
+    snapshot,
+    today,
+    view,
+)
+
+
+def database_engine(url):
+    if url.startswith(("postgresql://", "postgres://")):
+        url = "postgresql+psycopg://" + url.split("://", 1)[1]
+    if url.startswith("postgresql+psycopg://"):
+        import certifi
+        from sqlalchemy.engine import make_url
+
+        parsed = make_url(url)
+        options = {"prepare_threshold": None, "connect_timeout": 15}
+        if (parsed.host or "").endswith(".neon.tech"):
+            options.update(
+                sslmode="verify-full",
+                sslrootcert=os.path.relpath(certifi.where())
+                if os.name == "nt"
+                else certifi.where(),
+            )
+        return create_engine(
+            parsed,
+            pool_pre_ping=True,
+            pool_size=4,
+            max_overflow=4,
+            connect_args=options,
+        )
+    return create_engine(url)
+
+
+engine = database_engine(os.getenv("DATABASE_URL", "sqlite:///merchtrack.db"))
+meta = MetaData()
+partners = Table(
+    "partners",
+    meta,
+    Column("id", Integer, primary_key=True),
+    Column("kind", String),
+    Column("name", String),
+    Column("contact", String),
+    UniqueConstraint("kind", "name"),
+)
+orders = Table(
+    "orders",
+    meta,
+    Column("id", Integer, primary_key=True),
+    Column("buyer_key", String),
+    Column("po_key", String),
+    Column("version", Integer),
+    Column("body", JSON),
+    UniqueConstraint("buyer_key", "po_key"),
+)
+events = Table(
+    "events",
+    meta,
+    Column("id", Integer, primary_key=True),
+    Column("oid", Integer, index=True),
+    Column("version", Integer),
+    Column("at", String),
+    Column("actor", String),
+    Column("action", String),
+    Column("line", Integer),
+    Column("reason", String),
+    Column("before", JSON),
+    Column("after", JSON),
+    UniqueConstraint("oid", "version"),
+)
+
+
+def log(c, oid, version, actor, action, reason, previous, current, line=0, at=None):
+    c.execute(
+        insert(events).values(
+            oid=oid,
+            version=version,
+            actor=actor,
+            action=action,
+            line=line,
+            reason=reason,
+            before=previous,
+            after=current,
+            at=at or now(),
+        )
+    )
+
+
+def create(c, data, actor):
+    o = new_order(data, actor)
+    for kind, name in [("Buyer", data.buyer), ("Factory", data.factory)]:
+        if not c.scalar(
+            select(partners.c.id).where(
+                partners.c.kind == kind, partners.c.name == name
+            )
+        ):
+            raise ValueError("Select an existing " + kind)
+    oid = c.execute(
+        orders.insert().values(
+            body=o,
+            version=1,
+            buyer_key=data.buyer.casefold(),
+            po_key=data.ref.casefold(),
+        )
+    ).inserted_primary_key[0]
+    log(c, oid, 1, actor, "create", "Original PO saved", {}, {"ref": data.ref})
+    return oid
+
+
+def read(c, oid):
+    row = c.execute(select(orders).where(orders.c.id == oid)).first()
+    if not row:
+        raise LookupError("Order not found")
+    return row
+
+
+def record(row):
+    return view(
+        dict(
+            deepcopy(row.body), id=row.id, version=row.version, code=f"GC-{row.id:03d}"
+        )
+    )
+
+
+def history(c, oid):
+    return [
+        dict(r)
+        for r in c.execute(
+            select(events).where(events.c.oid == oid).order_by(events.c.version.desc())
+        ).mappings()
+    ]
+
+
+def change(c, oid, a, role):
+    if role == "manager" or (
+        role != "reviewer"
+        and (
+            a.action in ["approve", "reject", "clarify"]
+            or (
+                a.action == "sample"
+                and a.stage in ["Approved", "Changes needed", "Fabric approved"]
+            )
+        )
+    ):
+        raise PermissionError("Merchandiser review required")
+    row = read(c, oid)
+    if a.version != row.version:
+        raise RuntimeError("Order changed. Refresh before editing.")
+    o = row.body
+    if a.line >= len(o["lines"]):
+        raise ValueError("Unknown line")
+    l = o["lines"][a.line]
+
+    def state():
+        if a.action == "approve":
+            return l["confirmed"].copy()
+        if a.action == "sample":
+            return {"sample": l["sample"], "date": l.get("sampleDate")}
+        if a.action == "production":
+            return l["counts"].copy()
+        if a.action in ["archive", "reject", "document"]:
+            return {
+                "buyer": snapshot(l)["buyer"],
+                "supplier": snapshot(l)["supplier"],
+                "documents": len(l["docs"]),
+                "source": a.doc or len(l["docs"]),
+            }
+        return deepcopy(
+            {
+                "tasks": l["tasks"],
+                "assignments": l["follow"],
+                "clarification": l.get("question"),
+            }
+        )
+
+    old = state()
+    actor = getattr(role, "actor", ROLES[role])
+    apply(o, a, actor)
+    result = c.execute(
+        update(orders)
+        .where(orders.c.id == oid, orders.c.version == a.version)
+        .values(version=a.version + 1, body=o)
+    )
+    if result.rowcount != 1:
+        raise RuntimeError("Stale edit. Refresh and retry.")
+    log(
+        c,
+        oid,
+        a.version + 1,
+        actor,
+        a.action,
+        a.reason
+        or (
+            a.kind + " source recorded"
+            if a.action == "document"
+            else a.stage or "Document archived"
+        ),
+        old,
+        state(),
+        a.line,
+    )
+
+
+def seed(c):
+    buyers = [
+        "Northline",
+        "Atelier Rue",
+        "Field & Form",
+        "Crest Apparel",
+        "Oak & Finch",
+        "Harbor Co.",
+    ]
+    factories = ["Delta Knits", "Meghna Apparel", "Summit Textiles", "Riverloom"]
+    for k, names in [("Buyer", buyers), ("Factory", factories)]:
+        for i, name in enumerate(names):
+            c.execute(
+                partners.insert().values(
+                    kind=k, name=name, contact=f"{k.lower()}{i + 1}@example.test"
+                )
+            )
+    styles = [
+        "Classic Polo",
+        "Crew Neck Tee",
+        "Utility Jacket",
+        "Oxford Shirt",
+        "Fleece Hoodie",
+        "Work Trousers",
+        "Ribbed Tee",
+        "Zip Hoodie",
+        "Field Jacket",
+        "Cotton Polo",
+        "Cargo Pants",
+        "Overshirt",
+    ]
+    colors = [
+        "Navy",
+        "Sage",
+        "Sand",
+        "Sky",
+        "Charcoal",
+        "Olive",
+        "Clay",
+        "Lavender",
+        "Cobalt",
+        "Brick",
+        "Ink",
+        "Amber",
+    ]
+    for j, qty in enumerate(
+        [1000, 2000, 950, 1600, 3200, 2400, 1800, 3000, 1200, 2800, 1500, 2200]
+    ):
+        sizes = {"S": qty // 5, "M": qty * 3 // 5, "L": qty // 5}
+        if j == 2:
+            sizes = {"S": 150, "M": 250, "L": 300, "XL": 200}
+        due = today([4, 9, 6, 1, 14, 7, 3, 10, 12, 18, 8, 2][j])
+        data = NewOrder(
+            ref=f"PO-{7801 + j}",
+            owner=list(ROLES.values())[j % 2],
+            buyer=buyers[j % 6],
+            factory=factories[j % 4],
+            date=today(-14),
+            lines=[
+                {
+                    "style": styles[j],
+                    "color": colors[j],
+                    "qty": qty,
+                    "sizes": sizes,
+                    "price": str(4 + j) + ".65",
+                    "pack": "0.20",
+                    "currency": "USD",
+                    "delivery": due,
+                    "gsm": 210,
+                }
+            ],
+        )
+        o = new_order(data, ROLES["assistant"])
+        o["created"] = today(-14) + "T03:30:00+00:00"
+        l = o["lines"][0]
+        l["docs"][0]["at"] = o["created"]
+
+        def source(kind, days, vals, txt, o=o, l=l):
+            apply(
+                o,
+                Action(
+                    action="document",
+                    version=1,
+                    kind=kind,
+                    date=today(days),
+                    values=vals,
+                    text=txt,
+                ),
+                ROLES["assistant"],
+            )
+            l["docs"][-1].update(archived=True, at=today(days) + "T04:00:00+00:00")
+
+        source(
+            "Supplier",
+            -13,
+            {"qty": qty, "delivery": due},
+            f"We confirm {qty:,} pieces for delivery on {due}.",
+        )
+        if j not in [2, 8]:
+            l["confirmed"] = l["docs"][0]["values"].copy()
+            for d in l["docs"]:
+                d["used"] = True
+        if j == 0:
+            source(
+                "Buyer",
+                -1,
+                {"qty": 1200, "sizes": {"S": 240, "M": 720, "L": 240}},
+                "Please increase to 1,200 pieces. S 240, M 720, L 240. Keep the original delivery date.",
+            )
+            l["follow"]["qty"] = {
+                "owner": ROLES["assistant"],
+                "due": today(),
+                "next": "Obtain written confirmation for 1,200 pcs.",
+            }
+        if j == 2:
+            l["follow"]["sizes"] = {
+                "owner": ROLES["reviewer"],
+                "due": today(-1),
+                "next": "Ask buyer to verify the missing 50 pieces.",
+            }
+        if j == 3:
+            source(
+                "Supplier",
+                0,
+                {"delivery": today(5)},
+                "Revised dispatch date proposed for " + today(5),
+            )
+        if j == 6:
+            source("Buyer", 0, {"gsm": 215}, "Please use 215 GSM for the next run.")
+        l["sample"] = {0: "Received", 2: "Awaiting fabric", 8: "Sent"}.get(
+            j, "Approved"
+        )
+        vals = (
+            [0] * 5
+            if l["sample"] != "Approved"
+            else [qty, int(qty * 0.85), int(qty * 0.76), int(qty * 0.65), 0]
+        )
+        if j == 1:
+            vals = [2000, 800, 400, 200, 0]
+        if j in (5, 9):
+            vals = [qty] * 5
+        if j == 4:
+            vals = [3200, 2590, 1830, 1340, 0]
+        if j == 7:
+            vals = [2600, 1200, 520, 0, 0]
+        if j == 10:
+            vals = [1100, 0, 0, 0, 0]
+        if j == 11:
+            vals = [2200, 2200, 2200, 2200, 1500]
+        l["counts"] = dict(zip(STAGES, vals))
+        oid = c.execute(
+            orders.insert().values(
+                body=o,
+                version=1,
+                buyer_key=data.buyer.casefold(),
+                po_key=data.ref.casefold(),
+            )
+        ).inserted_primary_key[0]
+        log(
+            c,
+            oid,
+            1,
+            ROLES["assistant"],
+            "create",
+            "Demo PO imported",
+            {},
+            {"ref": data.ref},
+            at=o["created"],
+        )
+        v = 1
+        if l["confirmed"]:
+            v += 1
+            log(
+                c,
+                oid,
+                v,
+                ROLES["reviewer"],
+                "approve",
+                "Initial terms verified",
+                {},
+                l["confirmed"],
+                at=today(-12) + "T05:00:00+00:00",
+            )
+        if max(vals):
+            prior = dict.fromkeys(STAGES, 0)
+            for n, f in enumerate([0.12, 0.34, 0.49, 0.57, 0.81, 0.89, 1]):
+                v += 1
+                cur = {k: int(val * f) for k, val in l["counts"].items()}
+                log(
+                    c,
+                    oid,
+                    v,
+                    ROLES["assistant"],
+                    "production",
+                    "Daily production update",
+                    prior,
+                    cur,
+                    at=today(n - 6) + "T00:15:00+00:00",
+                )
+                prior = cur
+        if len(l["docs"]) > 2 or j in (2, 8):
+            v += 1
+            log(
+                c,
+                oid,
+                v,
+                ROLES["assistant"],
+                "document",
+                "Source pending review",
+                {},
+                l["docs"][-1]["values"],
+                at=today() + "T00:00:00+00:00",
+            )
+        c.execute(orders.update().where(orders.c.id == oid).values(version=v))
+
+
+def init():
+    meta.create_all(engine)
+    with engine.begin() as c:
+        if (
+            not c.scalar(select(partners.c.id).limit(1))
+            and os.getenv("SEED_DEMO") == "1"
+            and engine.dialect.name == "sqlite"
+            and os.getenv("ERP_PASSWORDS", "") in ("", "{}")
+            and not os.getenv("MERCH_PRODUCTION")
+        ):
+            seed(c)

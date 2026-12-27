@@ -1,0 +1,990 @@
+import json
+import logging
+import os
+import secrets
+import time
+from contextlib import asynccontextmanager
+from datetime import date, timedelta
+from threading import Event, Thread
+from typing import Literal
+
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+)
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import Field
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+import access
+import advanced
+import carrier
+import digest
+import gateway
+import mail_sync as mail
+import merch
+import office
+import operations as ops
+import portal
+import reports
+import store as db
+import vault
+from domain import (
+    LABEL,
+    ROLES,
+    STAGES,
+    Action,
+    Model,
+    NewOrder,
+    Partner,
+    now,
+    require,
+    role_names,
+    today,
+)
+from extract import extract, pdf_text
+
+
+@asynccontextmanager
+async def life(app):
+    if os.getenv("MERCH_PRODUCTION"):
+        if (
+            os.getenv("SEED_DEMO") != "0"
+            or os.getenv("HTTPS_ONLY") != "1"
+            or len(os.getenv("SESSION_SECRET", "")) < 32
+            or not os.getenv("ERP_VAULT_KEY")
+            or db.engine.dialect.name != "postgresql"
+            or not os.getenv("ERP_HOSTS")
+            or "*" in os.getenv("ERP_HOSTS", "")
+        ):
+            raise RuntimeError("Incomplete production environment")
+        vault.cipher()
+    db.init()
+    if (
+        not passwords
+        and not vault.read("access")
+        and (os.getenv("SEED_DEMO") != "1" or db.engine.dialect.name != "sqlite")
+    ):
+        raise RuntimeError("Protected workspace requires credentials. See DEPLOY.md.")
+    if (
+        not passwords
+        and not vault.read("access")
+        and (vault.read("account") or gateway.config()["items"] or vault.read("locked"))
+    ):
+        raise RuntimeError("Protected database. Restore ERP_PASSWORDS before starting.")
+    if passwords:
+        vault.save("locked", True)
+    stop = Event()
+    worker = Thread(target=mail.poll, args=(stop,), daemon=True)
+    scheduler = Thread(target=digest.poll, args=(stop,), daemon=True)
+    jobs = [worker, scheduler] if os.getenv("ERP_RUN_JOBS", "1") == "1" else []
+    for job in jobs:
+        job.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        for job in jobs:
+            job.join(timeout=2)
+        db.engine.dispose()
+
+
+app = FastAPI(lifespan=life, docs_url=None, redoc_url=None)
+passwords = json.loads(os.getenv("ERP_PASSWORDS") or "{}")
+if not isinstance(passwords, dict) or (
+    passwords
+    and (
+        set(passwords) != set(ROLES)
+        or any(not isinstance(v, str) or len(v) < 12 for v in passwords.values())
+    )
+):
+    raise RuntimeError("Set one password of at least 12 characters for each role")
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=os.getenv("SESSION_SECRET") or secrets.token_hex(32),
+    session_cookie=os.getenv("ERP_SESSION_COOKIE", "session"),
+    same_site="lax",
+    max_age=28800,
+    https_only=os.getenv("HTTPS_ONLY") == "1",
+)
+app.add_middleware(
+    TrustedHostMiddleware,
+    allowed_hosts=os.getenv("ERP_HOSTS", "localhost,127.0.0.1,testserver").split(","),
+)
+
+
+@app.middleware("http")
+async def guard(request, call_next):
+    if request.method == "POST":
+        if (
+            request.headers.get("x-merchpilot", request.headers.get("x-merchtrack"))
+            != "1"
+        ):
+            return JSONResponse({"detail": "Missing request header"}, 403)
+        if (
+            not request.headers.get("content-length", "").isdigit()
+            or int(request.headers["content-length"]) > 3200000
+        ):
+            return JSONResponse({"detail": "Upload limit is 3 MB"}, 413)
+    r = await call_next(request)
+    path = request.url.path
+    if path.startswith("/api/") and (
+        request.method == "POST"
+        or path in ("/api/data", "/api/work", "/api/staff", "/api/gateway")
+        or path.endswith(("/events", "/template", "/download", "/callback"))
+        or path.startswith("/api/mail/")
+        and path.split("/")[-1].isdigit()
+    ):
+        event = getattr(
+            request.state,
+            "event",
+            path
+            if request.scope.get("route") and r.status_code != 404
+            else "Unknown API request",
+        )
+        access.audit(getattr(request.state, "actor", "Guest"), event, r.status_code)
+    r.headers["X-Content-Type-Options"] = "nosniff"
+    r.headers["Referrer-Policy"] = "no-referrer"
+    r.headers["X-Frame-Options"] = "DENY"
+    r.headers["Cache-Control"] = "no-store"
+    return r
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid(req, e):
+    first = e.errors()[0]
+    return JSONResponse({"detail": str(first["loc"][-1]) + ": " + first["msg"]}, 422)
+
+
+@app.exception_handler(IntegrityError)
+async def duplicate(req, e):
+    return JSONResponse(
+        {"detail": "Duplicate PO reference for this buyer or duplicate partner"}, 409
+    )
+
+
+@app.exception_handler(ValueError)
+@app.exception_handler(PermissionError)
+@app.exception_handler(LookupError)
+@app.exception_handler(RuntimeError)
+async def problem(req, e):
+    return JSONResponse(
+        {"detail": str(e)},
+        403
+        if isinstance(e, PermissionError)
+        else 404
+        if isinstance(e, LookupError)
+        else 409
+        if isinstance(e, RuntimeError)
+        else 422,
+    )
+
+
+def role(request: Request):
+    session(request)
+    u = getattr(request.state, "user", None)
+    if not u:
+        raise HTTPException(401, "Please sign in again")
+    return u
+
+
+current_user = Depends(role)
+source_text = Form("")
+source_file = File(None)
+
+
+class Login(Model):
+    role: str = Field(max_length=40, pattern=r"^[a-z][a-z0-9._-]*$")
+    password: str = Field(default="", max_length=160)
+    code: str = Field(default="", max_length=6)
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True}
+
+
+@app.get("/api/session")
+def session(request: Request):
+    access_data = vault.read("access", {})
+    epoch = access_data.get("epoch", "env" if passwords else "demo")
+    result = {"role": None, "users": role_names(), "demo": epoch == "demo"}
+    request.state.user = None
+    if request.session.get("epoch") == epoch:
+        profile = access.profile(request.session.get("login", ""))
+        if profile:
+            u, version, _ = profile
+            otp = access.otp_info(u.login)
+            if version == request.session.get("version") and request.session.get(
+                "otp"
+            ) == otp.get("epoch", 0):
+                request.state.user = u
+                request.state.actor = u.actor
+                result.update(
+                    role=str(u),
+                    login=u.login,
+                    masked=u.masked,
+                    full=u.full,
+                    department=u.department,
+                    otp=bool(otp.get("active")),
+                )
+                result["users"][str(u)] = u.name
+    return result
+
+
+@app.post("/api/login")
+def login(request: Request, body: Login):
+    request.state.actor = body.role
+    a = vault.read("access", {})
+    u, version, otp = access.authenticate(
+        request, body.role, body.password, body.code, a, passwords
+    )
+    request.session.clear()
+    request.session.update(
+        epoch=a.get("epoch", "env" if passwords else "demo"),
+        login=u.login,
+        version=version,
+        otp=otp,
+    )
+    return session(request)
+
+
+@app.post("/api/logout")
+def logout(request: Request):
+    session(request)
+    request.session.clear()
+    return session(request)
+
+
+@app.get("/api/staff")
+def staff(user=current_user):
+    user.allow(user == "manager")
+    return access.staff()
+
+
+@app.post("/api/staff")
+def employee(body: access.Employee, request: Request, authorized=current_user):
+    admin(request)
+    request.state.event = f"Staff {body.login} • {body.department} • {'active' if body.active else 'disabled'} • {', '.join(body.buyers) or 'all buyers'}"
+    access.save_employee(body)
+    return {"ok": True}
+
+
+@app.get("/api/activity")
+def activity(q: str = "", offset: int = 0, user=current_user):
+    user.allow(user == "manager")
+    return access.history(q[:90], offset)
+
+
+@app.post("/api/otp")
+def otp(body: access.TwoFactor, request: Request, user=current_user):
+    user.allow(not session(request)["demo"])
+    request.state.event = (
+        "Authenticator • "
+        + body.action
+        + (" " + body.employee if body.action == "reset" else "")
+    )
+    return access.two_factor(user, body)
+
+
+@app.get("/api/data")
+def data(user=current_user):
+    with db.engine.connect() as c:
+        orders = user.orders(c)
+        ids = [o["id"] for o in orders]
+        partners = [
+            dict(p)
+            for p in c.execute(
+                select(db.partners).order_by(db.partners.c.name)
+            ).mappings()
+            if (p.kind == "Factory" or user.can_see(p.name))
+        ]
+        if user.masked:
+            partners = []
+        elif not user.full:
+            for p in partners:
+                if p["kind"] == "Factory":
+                    p["contact"] = ""
+        logs = c.execute(
+            select(db.events)
+            .where(db.events.c.action == "production", db.events.c.oid.in_(ids))
+            .order_by(db.events.c.id)
+        ).mappings()
+        changes = [
+            {
+                "id": e["oid"],
+                "date": reports.local(e["at"]),
+                "values": {k: e["after"][k] - e["before"][k] for k in STAGES},
+            }
+            for e in logs
+        ]
+        return {
+            "deadlines": sum(
+                not i["done"] and (i["due"] <= today() or i["latePlan"])
+                for i in ops.calendar(orders)
+            ),
+            "orders": orders,
+            "masked": user.masked,
+            "partners": partners,
+            "today": today(),
+            "labels": {
+                k: v
+                for k, v in LABEL.items()
+                if not user.masked or k not in {"price", "pack", "currency"}
+            },
+            "stages": STAGES,
+            "changes": changes,
+            "role": user,
+        }
+
+
+@app.get("/api/orders/{oid}/events")
+def history(oid: int, user=current_user):
+    with db.engine.connect() as c:
+        user.allow(not user.masked)
+        user.order(c, oid)
+        return db.history(c, oid)
+
+
+@app.post("/api/partners")
+def add(body: Partner, user=current_user):
+    if user == "manager":
+        raise PermissionError("Read only")
+    user.allow(user.full)
+    with db.engine.begin() as c:
+        c.execute(db.partners.insert().values(**body.model_dump()))
+    return {"ok": True}
+
+
+@app.post("/api/orders")
+def create(body: NewOrder, user=current_user):
+    if user == "manager":
+        raise PermissionError("Read only")
+    user.allow(
+        not user.masked and user.can_see(body.buyer) and (not body.mail_id or user.full)
+    )
+    with db.engine.begin() as c:
+        if body.mail_id:
+            body.text = mail.claim(c, body.mail_id, user.actor)
+        oid = db.create(c, body, user.actor)
+        if body.mail_id:
+            c.execute(
+                mail.messages.update()
+                .where(mail.messages.c.id == body.mail_id)
+                .values(order_id=oid)
+            )
+        return {"id": oid}
+
+
+@app.post("/api/orders/{oid}")
+def change(oid: int, body: Action, request: Request, user=current_user):
+    request.state.event = f"Order {oid} • {body.action} • line {body.line + 1}"
+    user.allow(
+        (not user.masked or body.action == "production")
+        and (not body.mail_id or user.full)
+    )
+    with db.engine.begin() as c:
+        user.order(c, oid)
+        if body.mail_id:
+            require(body.action == "document", "Only link mail as evidence")
+            body.text = mail.claim(c, body.mail_id, user.actor, oid)
+        db.change(c, oid, body, user)
+    return {"ok": True}
+
+
+@app.post("/api/extract")
+def parse(
+    text: str = source_text, file: UploadFile | None = source_file, user=current_user
+):
+    if user == "manager":
+        raise PermissionError("Read only")
+    user.allow(not user.masked)
+    return extract(pdf_text(file.file.read(3000001)) if file else text)
+
+
+class Report(Model):
+    ids: list[int]
+    end: date
+    days: Literal[1, 7]
+    format: Literal["json", "pdf", "xlsx"]
+
+
+@app.post("/api/report")
+def report(q: Report, request: Request, user=current_user):
+    user.allow(not user.masked)
+    request.state.event = f"Report {q.format} • {q.days}d • {q.end}"
+    start = (q.end - timedelta(days=q.days - 1)).isoformat()
+    end = q.end.isoformat()
+    with db.engine.connect() as c:
+        orders = [o for o in user.orders(c) if o["id"] in q.ids]
+        log = c.execute(
+            select(db.events).where(db.events.c.oid.in_(q.ids)).order_by(db.events.c.id)
+        ).mappings()
+        result = reports.rows(orders, log, start, end)
+    title = f"MerchPilot   /   {start} to {end}   /   Asia/Dhaka"
+    if q.format == "json":
+        return {"title": title, "rows": result}
+    if not result:
+        raise ValueError("No report rows in this period")
+    mime = (
+        "application/pdf"
+        if q.format == "pdf"
+        else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    return Response(
+        reports.export(result, title, q.format),
+        media_type=mime,
+        headers={
+            "Content-Disposition": f"attachment; filename=MerchPilot-{end}.{q.format}"
+        },
+    )
+
+
+def admin(request: Request):
+    if role(request) != "manager" or session(request)["demo"]:
+        raise PermissionError("Protect the workspace and sign in as Manager first")
+    return True
+
+
+manager = Depends(admin)
+
+
+@app.post("/api/secure")
+def secure(body: dict[str, str], request: Request, user=current_user):
+    if not session(request)["demo"] or user != "manager":
+        raise PermissionError("Only the demo manager can set up access")
+    vault.protect(body)
+    request.session.clear()
+    return {"ok": True}
+
+
+@app.get("/api/gateway")
+def routes(user=current_user):
+    user.allow(user.full)
+    return gateway.public()
+
+
+@app.post("/api/gateway/models")
+def catalog(body: gateway.Credentials, authorized=manager):
+    return gateway.models(body)
+
+
+@app.post("/api/gateway/add")
+def add_route(body: gateway.Credentials, authorized=manager):
+    gateway.add(body)
+    return gateway.public()
+
+
+@app.post("/api/gateway/edit")
+def edit_route(body: gateway.RouteOp, authorized=manager):
+    gateway.edit(body)
+    return gateway.public()
+
+
+@app.post("/api/gateway/policy")
+def policy(body: gateway.Policy, authorized=manager):
+    gateway.set_policy(body)
+    return gateway.public()
+
+
+class Trial(Model):
+    text: str = Field(min_length=1, max_length=10000)
+    mode: Literal["rules", "sandbox", "backup"]
+
+
+@app.post("/api/gateway/test")
+def test_route(body: Trial, request: Request, user=current_user):
+    user.allow(user.full)
+    if body.mode != "rules":
+        admin(request)
+    return extract(
+        body.text, "rules" if body.mode == "rules" else "sandbox", body.mode == "backup"
+    )
+
+
+@app.get("/api/mail/pending")
+def pending(user=current_user):
+    if not user.full:
+        return 0
+    with db.engine.connect() as c:
+        return c.scalar(
+            select(func.count())
+            .select_from(mail.messages)
+            .where(mail.messages.c.status == "Pending")
+        )
+
+
+@app.get("/api/alerts")
+def alerts(user=current_user):
+    with db.engine.connect() as c:
+        orders = user.orders(c)
+        deadline_count = sum(
+            not x["done"] and (x["due"] <= today() or x["latePlan"])
+            for x in ops.calendar(orders)
+        )
+        approval_count = (
+            c.scalar(
+                select(func.count())
+                .select_from(digest.outbox)
+                .where(digest.outbox.c.status == "Pending")
+            )
+            if user == "manager"
+            else 0
+        )
+        due_count = (
+            sum(
+                x["stage"] not in ("Converted", "Closed") and x["due"] <= today()
+                for x in ops.pipeline(c, user)
+            )
+            if not user.masked
+            else 0
+        )
+    return {
+        "deadlines": deadline_count,
+        "approval": approval_count,
+        "inquiries": due_count,
+        "today": today(),
+        "pending": pending(user),
+    }
+
+
+@app.get("/api/mail")
+def inbox(
+    user=current_user,
+    offset: int = 0,
+    status: Literal["Pending", "Linked", "Dismissed"] = "Pending",
+):
+    user.allow(user.full)
+    table = mail.messages
+    columns = [col for col in table.c if col.name != "payload"]
+    with db.engine.connect() as c:
+        counts = dict(
+            c.execute(
+                select(table.c.status, func.count()).group_by(table.c.status)
+            ).all()
+        )
+        items = c.execute(
+            select(*columns)
+            .where(table.c.status == status)
+            .order_by(table.c.id.desc())
+            .limit(25)
+            .offset(max(offset, 0))
+        ).all()
+    return {
+        "items": [mail.summary(row) for row in items],
+        "counts": counts,
+        "account": mail.public_account(),
+        "hosts": mail.HOSTS,
+        "google": mail.google_ready(),
+        "cloud": gateway.config()["mail"],
+    }
+
+
+@app.post("/api/mail/demo")
+def sample_mail(request: Request, user=current_user):
+    if not session(request)["demo"]:
+        raise PermissionError("Samples are available in demo mode only")
+    if user == "manager":
+        raise PermissionError("Use the reporting assistant or merchandiser role")
+    return {"added": mail.demo_batch()}
+
+
+@app.post("/api/mail/connect")
+def connect_mail(body: mail.Connection, authorized=manager):
+    mail.connect(body)
+    return mail.public_account()
+
+
+@app.post("/api/mail/sync")
+def sync_mail(authorized=manager):
+    result = mail.sync(True)
+    require(result, "Connect or resume the mailbox first")
+    if result["error"]:
+        raise ValueError(result["error"])
+    return result
+
+
+@app.post("/api/mail/control/{action}")
+def control(action: Literal["pause", "resume", "disconnect"], authorized=manager):
+    with mail.sync_lock:
+        a = vault.read("account")
+        require(a, "No connected mailbox")
+        a["paused"] = action == "pause"
+        a["next"] = 0
+        vault.save("account", None if action == "disconnect" else a)
+    return mail.public_account()
+
+
+# The callback query can contain a single-use code. Do not include it in access logs.
+class CallbackFilter(logging.Filter):
+    def filter(self, record):
+        return "/api/google/callback" not in record.getMessage()
+
+
+logging.getLogger("uvicorn.access").addFilter(CallbackFilter())
+
+
+@app.post("/api/google/start")
+def google_start(request: Request, body: mail.Folder, authorized=manager):
+    state = secrets.token_urlsafe()
+    public = os.getenv("ERP_PUBLIC_ORIGIN", "").rstrip("/")
+    callback = (
+        public + "/api/google/callback"
+        if public
+        else str(request.url_for("google_return"))
+    )
+    request.session["connect"] = [state, callback, body.folder, time.time()]
+    return {"url": mail.oauth_url(state, callback)}
+
+
+@app.get("/api/google/callback")
+def google_return(
+    request: Request, state: str = "", code: str = "", authorized=manager
+):
+    item = request.session.pop("connect", None)
+    success = False
+    if (
+        item
+        and state.isascii()
+        and secrets.compare_digest(state, item[0])
+        and time.time() - item[3] < 600
+        and code
+    ):
+        try:
+            mail.google_connect(code, item[1], item[2])
+            success = True
+        except ValueError:
+            pass
+    return RedirectResponse("/#Mailbox/" + ("connected" if success else "failed"), 303)
+
+
+@app.get("/api/mail/{mid}")
+def message(mid: int, user=current_user):
+    user.allow(user.full)
+    with db.engine.connect() as c:
+        return mail.get_item(c, mid)
+
+
+@app.post("/api/mail/{mid}/{decision}")
+def dismiss(mid: int, decision: Literal["dismiss", "restore"], user=current_user):
+    if user == "manager":
+        raise PermissionError("Read only")
+    user.allow(user.full)
+    t = mail.messages
+    with db.engine.begin() as c:
+        if decision == "dismiss":
+            mail.claim(c, mid, user.actor, status="Dismissed")
+        elif (
+            c.execute(
+                t.update()
+                .where(t.c.id == mid, t.c.status == "Dismissed")
+                .values(status="Pending", actor=user.actor, acted=now())
+            ).rowcount
+            != 1
+        ):
+            raise RuntimeError("Message status changed")
+    return {"ok": True}
+
+
+@app.post("/api/merch/read")
+def merch_read(body: merch.Scope, user=current_user):
+    with db.engine.connect() as c:
+        key, version, info, _line = merch.context(c, user, body)
+        rows = merch.history(c, key)
+        return {
+            "forms": merch.forms,
+            "version": version,
+            "rows": rows,
+            "finance": merch.finance_summary(rows, info.get("currency")),
+            "profiles": merch.history(c, "Factories")
+            if body.inquiry and user.full
+            else [],
+        }
+
+
+@app.post("/api/merch/save")
+def merch_save(body: merch.Entry, request: Request, user=current_user):
+    with db.engine.begin() as c:
+        result = merch.save(c, user, body)
+        request.state.event = f"{body.data.kind} / PO {body.order} / IN {body.inquiry} / line {body.line + 1}"
+        return result
+
+
+@app.post("/api/merch/print")
+def merch_print(body: merch.PrintRecord, user=current_user):
+    with db.engine.connect() as c:
+        key, _, info, _line = merch.context(c, user, body)
+        row = next(
+            (
+                r
+                for r in merch.history(c, key)
+                if r["revision"] == body.revision
+                and r["kind"] in ("Proforma invoice", "Financial invoice")
+            ),
+            None,
+        )
+        require(row, "Choose a printable invoice")
+        account = user.order(c, body.order) if body.order else info
+        content = merch.invoice_pdf(row, account, info)
+    return Response(
+        content,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f"attachment; filename=MerchPilot-invoice-{body.revision}.pdf"
+        },
+    )
+
+
+@app.get("/api/advanced")
+def advanced_read(user=current_user):
+    with db.engine.connect() as c:
+        return advanced.read(c, user)
+
+
+@app.post("/api/advanced")
+def advanced_write(body: advanced.Write, request: Request, user=current_user):
+    with db.engine.begin() as c:
+        row = advanced.save(c, user, body)
+        request.state.event = "Advanced / " + row["kind"]
+        return row
+
+
+@app.get("/api/bi")
+def bi_read(user=current_user):
+    with db.engine.connect() as c:
+        return advanced.bi(c, user)
+
+
+@app.post("/api/copilot")
+def copilot_query(body: advanced.Query, user=current_user):
+    with db.engine.connect() as c:
+        return advanced.copilot(c, user, body)
+
+
+@app.get("/api/company")
+def company_info(user=current_user):
+    return {
+        "slug": os.getenv("MERCH_COMPANY_SLUG", "default"),
+        "name": os.getenv("MERCH_COMPANY_NAME", "MerchPilot"),
+        "isolated_company": bool(os.getenv("MERCH_COMPANY_SLUG")),
+    }
+
+
+@app.get("/api/portal/admin")
+def portal_admin(request: Request, user=current_user):
+    admin(request)
+    with db.engine.connect() as c:
+        return portal.account_list(c)
+
+
+@app.post("/api/portal/admin")
+def portal_account(body: portal.Account, request: Request, user=current_user):
+    admin(request)
+    with vault.mutex, db.engine.begin() as c:
+        result = portal.save_account(c, body)
+    request.state.event = "Portal account " + body.login
+    return result
+
+
+@app.post("/api/portal/login")
+def portal_login(body: portal.Login, request: Request):
+    info = portal.authenticate(request, body)
+    request.session.clear()
+    request.session["portal"] = {"login": info["login"], "version": info["version"]}
+    return {"account": info}
+
+
+@app.post("/api/portal/logout")
+def portal_logout(request: Request):
+    request.session.clear()
+    return {"ok": True}
+
+
+def external_user(request: Request):
+    info = portal.signed_in(request)
+    if not info:
+        raise HTTPException(401, "Sign in to the partner portal")
+    return info
+
+
+portal_user = Depends(external_user)
+
+
+@app.get("/api/portal/data")
+def portal_data(info=portal_user):
+    with db.engine.connect() as c:
+        return portal.data(c, info)
+
+
+@app.post("/api/portal/submit")
+def portal_submit(body: portal.Submission, info=portal_user):
+    with db.engine.begin() as c:
+        return {"id": portal.submit(c, info, body)}
+
+
+@app.get("/api/portal/review")
+def portal_queue(user=current_user):
+    user.allow(not user.masked)
+    with db.engine.connect() as c:
+        return portal.queue(c, user)
+
+
+@app.post("/api/portal/review")
+def portal_review(body: portal.Review, request: Request, user=current_user):
+    with db.engine.begin() as c:
+        result = portal.review(c, user, body)
+    request.state.event = f"Portal {body.decision} #{body.id}"
+    return result
+
+
+@app.post("/api/carrier/read")
+def carrier_read(body: carrier.Request, user=current_user):
+    with db.engine.connect() as c:
+        return carrier.read(c, user, body)
+
+
+@app.post("/api/carrier/sync")
+def carrier_sync(body: carrier.Request, request: Request, user=current_user):
+    with db.engine.begin() as c:
+        result = carrier.sync(c, user, body)
+    request.state.event = f"Carrier sync PO {body.order} line {body.line + 1}"
+    return result
+
+
+@app.get("/api/work")
+def work(user=current_user):
+    with db.engine.connect() as c:
+        orders = user.orders(c)
+        result = {"calendar": ops.calendar(orders)}
+        if not user.masked:
+            result.update(
+                inquiries=ops.pipeline(c, user),
+                quality=ops.quality(orders),
+                tasks=ops.worklist(orders),
+                letters=digest.listing(c, user, "mail"),
+                reports=digest.listing(c, user, "reports"),
+                smtp=digest.configured(),
+                schedule=vault.read("schedule", digest.default_schedule)
+                if user == "manager"
+                else None,
+                cloud=user.full and gateway.config()["documents"],
+            )
+        return result
+
+
+@app.post("/api/inquiries")
+def intake(body: ops.Inquiry, request: Request, user=current_user):
+    with db.engine.begin() as c:
+        i = ops.save_inquiry(c, user, body)
+        request.state.event = f"Inquiry {i} • {body.stage}"
+        return {"id": i}
+
+
+@app.post("/api/inquiries/{i}/convert")
+def conversion(i: int, body: ops.Conversion, user=current_user):
+    with db.engine.begin() as c:
+        return {"id": ops.convert(c, user, i, body)}
+
+
+@app.post("/api/plan")
+def save_plan(body: ops.Plan, request: Request, user=current_user):
+    with db.engine.begin() as c:
+        ops.plan(c, user, body)
+    request.state.event = f"T&A • order {body.oid} • line {body.line + 1}"
+    return {"ok": True}
+
+
+@app.post("/api/assistant")
+def analyze(body: ops.Message, user=current_user):
+    return ops.assist(user, body)
+
+
+@app.post("/api/draft")
+def draft(body: digest.Draft, user=current_user):
+    with db.engine.connect() as c:
+        return digest.draft(c, user, body)
+
+
+@app.post("/api/letters")
+def letter(body: digest.Letter, user=current_user):
+    with db.engine.begin() as c:
+        digest.queue(c, user, body)
+    return {"ok": True}
+
+
+@app.post("/api/outbox/{rid}")
+def decide(rid: int, body: digest.Decision, request: Request, user=current_user):
+    if body.action == "send":
+        admin(request)
+    request.state.event = f"Outbox {rid} • {body.action}"
+    return digest.decide(user, rid, body)
+
+
+@app.post("/api/schedule")
+def schedule(body: digest.Schedule, user=current_user):
+    user.allow(user == "manager")
+    if body.recipient:
+        digest.address(body.recipient)
+    vault.save("schedule", body.model_dump())
+    return {"ok": True}
+
+
+@app.post("/api/brief/{days}")
+def brief(days: int, user=current_user):
+    user.allow(user.full)
+    require(days in (1, 7), "Choose daily or weekly")
+    digest.generate(days, user)
+    return {"ok": True}
+
+
+@app.get("/api/brief/{rid}/download")
+def brief_download(rid: int, user=current_user):
+    with db.engine.connect() as c:
+        return office.download(
+            digest.book(c, user, rid), f"MerchPilot-monitoring-{rid}"
+        )
+
+
+@app.get("/api/excel/template")
+def template(user=current_user):
+    user.allow(not user.masked)
+    return office.template()
+
+
+@app.post("/api/excel/{action}")
+def excel(
+    action: Literal["preview", "exceptions", "import"],
+    request: Request,
+    file: UploadFile,
+    user=current_user,
+):
+    raw = file.file.read(3000001)
+    with db.engine.begin() as c:
+        result = office.inspect(c, user, raw, action == "import")
+    if action == "exceptions":
+        return office.download(
+            {
+                "Exceptions": [
+                    r for r in result["rows"] if r["Status"] in ("Exception", "Blocked")
+                ]
+            },
+            "MerchPilot-exceptions",
+        )
+    if action == "import":
+        request.state.event = f"Excel import • {result['orders']} new orders"
+    return result
+
+
+if os.path.isdir("dist"):
+    app.mount("/", StaticFiles(directory="dist", html=True))

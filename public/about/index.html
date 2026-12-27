@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MerchPilot · Apparel merchandising ERP</title>
+    <meta
+      name="description"
+      content="MerchPilot helps garment buying houses verify orders against emails and Excel sheets, follow production and prepare daily and weekly reports."
+    />
+    <meta name="theme-color" content="#08775f" />
+    <link rel="icon" href="media/mark.svg" />
+    <link rel="stylesheet" href="site.css" />
+    <script defer src="site.js"></script>
+  </head>
+  <body id="top">
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      width="0"
+      height="0"
+      class="symbols"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h16m-7-7 7 7-7 7" />
+      </symbol>
+      <symbol id="i-up" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-globe" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" />
+        <ellipse cx="12" cy="12" rx="4" ry="9" />
+        <path d="M3 12h18" />
+      </symbol>
+      <symbol id="i-menu" viewBox="0 0 24 24">
+        <path d="M3 8h18M3 16h18" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24">
+        <path d="M12 4v16M5 13l7 7 7-7" />
+      </symbol>
+      <symbol id="i-warning" viewBox="0 0 24 24">
+        <path
+          d="M10.4 4a1.8 1.8 0 0 1 3.2 0L22 18a1.8 1.8 0 0 1-1.6 2.6H3.6A1.8 1.8 0 0 1 2 18Z"
+        />
+        <path d="M12 9v4m0 3h.01" />
+      </symbol>
+      <symbol id="i-mail" viewBox="0 0 24 24">
+        <rect x="2" y="5" width="20" height="14" rx="2" />
+        <path d="m3 6 9 7 9-7" />
+      </symbol>
+      <symbol id="i-factory" viewBox="0 0 24 24">
+        <path d="M3 21V4h4l1 10 7-5v5l6-5v12zM7 18h1m4 0h1m4 0h1" />
+      </symbol>
+      <symbol id="i-screen" viewBox="0 0 24 24">
+        <rect x="2" y="4" width="20" height="16" rx="2" />
+        <path d="M3 9h18M9 9v11" />
+      </symbol>
+      <symbol id="i-checklist" viewBox="0 0 24 24">
+        <rect x="5" y="5" width="14" height="16" rx="2" />
+        <rect x="9" y="2.5" width="6" height="5" rx="2" fill="white" />
+        <path d="m9 14 2 2 4-5" />
+      </symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 6v6l4 2" />
+      </symbol>
+      <symbol id="i-zoom" viewBox="0 0 24 24">
+        <circle cx="10" cy="10" r="7" />
+        <path d="m15 15 6 6M7 10h6m-3-3v6" />
+      </symbol>
+      <symbol id="i-close" viewBox="0 0 24 24">
+        <path d="M5 5l14 14M5 19 19 5" />
+      </symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24">
+        <path d="M12 4v16M4 12h16" />
+      </symbol>
+      <symbol id="i-download" viewBox="0 0 24 24">
+        <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />
+      </symbol>
+      <symbol id="i-check" viewBox="0 0 24 24">
+        <path d="m5 12 5 5 10-11" />
+      </symbol>
+    </svg>
+    <a href="#main" class="skip" data-bn="মূল অংশে যান">Skip to content</a>
+    <header>
+      <div class="wrap bar">
+        <a class="logo" href="#top"
+          ><img
+            width="36"
+            height="36"
+            alt=""
+            src="media/mark.svg"
+          />MerchPilot</a
+        >
+        <nav id="nav">
+          <a href="#tour" data-bn="সফটওয়্যারটি দেখুন">Product tour</a>
+          <a href="#example" data-bn="কাজের ধরন">How it works</a>
+          <a href="#features" data-bn="ফিচার">Features</a>
+          <a href="#faq" data-bn="প্রশ্নোত্তর">FAQ</a>
+        </nav>
+        <div class="tools">
+          <button class="language" type="button">
+            <svg aria-hidden="true" class="icon"><use href="#i-globe" /></svg
+            ><span lang="bn">বাংলা</span>
+          </button>
+          <a href="/?login" class="login action"
+            ><span data-bn="লগইন">Log in</span
+            ><svg aria-hidden="true" class="icon"><use href="#i-up" /></svg
+          ></a>
+          <button
+            type="button"
+            class="toggle"
+            aria-expanded="false"
+            aria-controls="nav"
+            aria-label="Menu"
+            data-label="মেনু"
+          >
+            <svg aria-hidden="true" class="icon"><use href="#i-menu" /></svg
+            ><svg aria-hidden="true" class="icon"><use href="#i-close" /></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+    <main id="main">
+      <section class="wrap hero">
+        <div class="pitch">
+          <h1>
+            <span data-bn="প্রতিটি পোশাকের">Keep every</span
+            ><span data-bn="অর্ডার রাখুন">garment order</span
+            ><em data-bn="নিয়ন্ত্রণে।">on track.</em>
+          </h1>
+          <p
+            data-bn="MerchPilot দিয়ে বায়ারের ইমেইল ও ফ্যাক্টরির উত্তর মিলিয়ে দেখুন। অর্ডারের ভুল ধরুন আর উৎপাদন থেকে শিপমেন্ট পর্যন্ত প্রতিটি ধাপের খবর রাখুন।"
+          >
+            MerchPilot helps buying houses check buyer emails against factory
+            replies, catch order errors and track production through shipment.
+          </p>
+          <div class="buttons">
+            <a class="action login" href="/?login"
+              ><span data-bn="MerchPilot-এ লগইন করুন">Log in to MerchPilot</span
+              ><svg aria-hidden="true" class="icon">
+                <use href="#i-arrow" /></svg></a
+            ><a href="#tour" class="text-action"
+              ><span data-bn="ঘুরে দেখুন">Take a tour</span
+              ><svg aria-hidden="true" class="icon"><use href="#i-down" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="photo">
+          <img
+            class="polo"
+            src="media/polo.webp"
+            width="1254"
+            height="1254"
+            fetchpriority="high"
+            alt="Navy polo with purchase order tag PO-7801 and fabric swatches"
+            data-alt="কাপড়ের নমুনা আর PO-7801 ট্যাগ লাগানো নেভি পোলো শার্ট"
+          />
+          <a class="ticket" href="#example">
+            <div class="ticket-title">
+              <strong>PO-7801</strong
+              ><span data-bn="অর্ডার যাচাই">Order check</span>
+            </div>
+            <div>
+              <svg aria-hidden="true" class="icon"><use href="#i-mail" /></svg
+              ><span data-bn="বায়ারের চাহিদা">Buyer request</span
+              ><b data-bn="১,২০০ পিস">1,200 pcs</b>
+            </div>
+            <div>
+              <svg aria-hidden="true" class="icon">
+                <use href="#i-factory" /></svg
+              ><span data-bn="ফ্যাক্টরির উত্তর">Factory reply</span
+              ><b data-bn="১,০০০ পিস">1,000 pcs</b>
+            </div>
+            <div class="notice">
+              <svg aria-hidden="true" class="icon">
+                <use href="#i-warning" /></svg
+              ><span data-bn="২০০ পিস কম">200 pieces short</span
+              ><svg aria-hidden="true" class="icon">
+                <use href="#i-arrow" />
+              </svg>
+            </div>
+          </a>
+        </div>
+      </section>
+      <section id="tour">
+        <div class="wrap">
+          <div class="tour-header">
+            <h2 data-bn="MerchPilot-এর ভেতরে">Inside MerchPilot</h2>
+            <p data-bn="নমুনা অর্ডার দিয়ে কাজের স্ক্রিনগুলো ঘুরে দেখুন।">
+              Explore the workspace with sample orders.
+            </p>
+          </div>
+          <div class="walkthrough">
+            <div class="views">
+              <button
+                type="button"
+                class="view"
+                aria-pressed="true"
+                aria-controls="screens"
+              >
+                <svg aria-hidden="true" class="icon">
+                  <use href="#i-screen" /></svg
+                ><strong data-bn="অর্ডারের সারসংক্ষেপ">Order overview</strong
+                ><span
+                  data-bn="উৎপাদন ও প্যাকিং কতদূর এগিয়েছে এবং কোন অর্ডারে সমস্যা আছে একসঙ্গে দেখুন।"
+                  >Check what’s in production, how many pieces are packed and
+                  which orders need attention.</span
+                ></button
+              ><button
+                type="button"
+                class="view"
+                aria-pressed="false"
+                aria-controls="screens"
+              >
+                <svg aria-hidden="true" class="icon">
+                  <use href="#i-checklist" /></svg
+                ><strong data-bn="অর্ডার যাচাই">Order verification</strong
+                ><span
+                  data-bn="মূল অর্ডারের সঙ্গে বায়ার ও ফ্যাক্টরির মেসেজ মিলিয়ে সাইজ, দাম ও ডেলিভারির তারিখ যাচাই করুন।"
+                  >Compare the purchase order with buyer and factory messages,
+                  down to each size, price and delivery date.</span
+                ></button
+              ><button
+                type="button"
+                class="view"
+                aria-pressed="false"
+                aria-controls="screens"
+              >
+                <svg aria-hidden="true" class="icon"><use href="#i-mail" /></svg
+                ><strong data-bn="অর্ডারের ইমেইল">Order mailbox</strong
+                ><span
+                  data-bn="কোন অর্ডারে পরিবর্তন এসেছে তা দেখে ইমেইলটি সঠিক অর্ডারের সঙ্গে যুক্ত করুন।"
+                  >Review a revised quantity in the original email before
+                  linking it to the right order.</span
+                ></button
+              ><button
+                type="button"
+                class="view"
+                aria-pressed="false"
+                aria-controls="screens"
+              >
+                <svg aria-hidden="true" class="icon">
+                  <use href="#i-clock" /></svg
+                ><strong data-bn="ফলোআপ">Follow-ups</strong
+                ><span
+                  data-bn="কোন স্যাম্পল বা অনুমোদনে দেরি হচ্ছে দেখুন। দায়িত্বে থাকা ব্যক্তির জন্য রিমাইন্ডার লিখুন।"
+                  >Find overdue samples and approvals, see who owns the next
+                  step and draft a reminder.</span
+                >
+              </button>
+            </div>
+            <button
+              class="screen"
+              id="screens"
+              type="button"
+              aria-label="Enlarge workspace screenshot"
+              data-label="স্ক্রিনশট বড় করে দেখুন"
+            >
+              <img
+                loading="lazy"
+                src="media/preview.png"
+                alt="Production, order status and open issues"
+                data-alt="উৎপাদন, অর্ডার ও সমস্যার তালিকা"
+              /><img
+                loading="lazy"
+                src="media/verification.png"
+                alt="Comparison of the original PO, buyer request and supplier reply"
+                data-alt="মূল অর্ডার, বায়ারের অনুরোধ ও সরবরাহকারীর উত্তরের তুলনা"
+                hidden
+              /><img
+                loading="lazy"
+                src="media/mailbox.png"
+                alt="Sample factory email confirming 1,200 pieces"
+                data-alt="১,২০০ পিস নিশ্চিত করে ফ্যাক্টরির নমুনা ইমেইল"
+                hidden
+              /><img
+                loading="lazy"
+                src="media/follow.png"
+                alt="Overdue tasks, owners and due dates"
+                data-alt="বাকি কাজ, দায়িত্ব ও সময়সীমা"
+                hidden
+              />
+              <span class="zoom"
+                ><svg aria-hidden="true" class="icon">
+                  <use href="#i-zoom" /></svg
+                ><span data-bn="বড় করুন">Enlarge</span></span
+              >
+            </button>
+          </div>
+        </div>
+      </section>
+      <section id="example">
+        <div class="wrap story">
+          <div>
+            <h2 data-bn="ফ্যাক্টরি ২০০ পিস কম নিশ্চিত করলে কী করবেন?">
+              What if the factory confirms 200 fewer pieces?
+            </h2>
+            <p
+              data-bn="বায়ার ১,০০০ থেকে বাড়িয়ে ১,২০০টি নেভি পোলো চেয়েছেন। ফ্যাক্টরি এখনও পুরোনো পরিমাণই জানিয়েছে। কীভাবে অমিলটি মেটাবেন ধাপে ধাপে দেখুন।"
+            >
+              The buyer raised an order from 1,000 to 1,200 navy polos. The
+              factory still has the old quantity. Follow the change from the
+              first warning to approval.
+            </p>
+            <small
+              data-bn="এটি একটি কাল্পনিক উদাহরণ। এখান থেকে ইমেইল যাবে না বা আসল অর্ডার বদলাবে না।"
+              >This example uses fictional orders. It sends no email and changes
+              no records.</small
+            >
+          </div>
+          <div class="example-paper">
+            <div class="reference">
+              <strong>PO-7801</strong
+              ><span data-bn="ক্লাসিক পোলো · নেভি">Classic Polo · Navy</span>
+            </div>
+            <div aria-live="polite" aria-atomic="true">
+              <div class="step">
+                <h3 data-bn="পরিমাণে অমিল">Quantity mismatch</h3>
+                <p
+                  data-bn="বায়ার চেয়েছেন ১,২০০ পিস। ফ্যাক্টরি নিশ্চিত করেছে ১,০০০। বাকি ২০০ পিসের বিষয়ে নিশ্চিত হয়ে তারপর অনুমোদন দিন।"
+                >
+                  The buyer wants 1,200 pieces. The factory confirmed 1,000.
+                  Hold the change and ask the factory to confirm the extra 200.
+                </p>
+              </div>
+              <div class="step" hidden>
+                <h3 data-bn="ফ্যাক্টরির জন্য খসড়া">Draft to the factory</h3>
+                <p
+                  data-bn="“PO-7801-এর জন্য বায়ার ১,২০০টি নেভি পোলো চেয়েছেন। বাড়তি ২০০ পিস কি আগের তারিখেই দিতে পারবেন?”"
+                >
+                  “The buyer has requested 1,200 navy polos for PO-7801. Can you
+                  confirm the extra 200 pieces and the same delivery date?”
+                </p>
+              </div>
+              <div class="step" hidden>
+                <h3 data-bn="যাচাইয়ের জন্য প্রস্তুত">Ready for review</h3>
+                <p
+                  data-bn="“আমরা আগের তারিখেই ১,২০০ পিস দিতে পারব।” দুই পক্ষের পরিমাণ এখন মিলেছে। মার্চেন্ডাইজার পরিবর্তনটি অনুমোদন করতে পারেন।"
+                >
+                  “We confirm 1,200 pieces with the same delivery date.” Both
+                  quantities now match. The merchandiser can approve the change.
+                </p>
+              </div>
+              <div class="step" hidden>
+                <h3 data-bn="১,২০০ পিস অনুমোদিত">1,200 pieces approved</h3>
+                <p
+                  data-bn="অর্ডারে এখন ১,২০০ পিস দেখা যাচ্ছে। আগের ১,০০০ পিস এবং পরিবর্তনের ইমেইলগুলো অর্ডারের ইতিহাসে রয়ে গেছে।"
+                >
+                  The order now shows 1,200 pieces. The original 1,000 and the
+                  messages behind the change remain in its history.
+                </p>
+              </div>
+            </div>
+            <div class="step-footer">
+              <button class="action" id="next" type="button">
+                <span data-bn="খসড়া ইমেইল দেখুন">View follow-up draft</span
+                ><span data-bn="ফ্যাক্টরির উত্তর দেখুন" hidden
+                  >See the factory reply</span
+                ><span data-bn="ডেমোতে অনুমোদন দিন" hidden>Approve in demo</span
+                ><span data-bn="আবার দেখুন" hidden>Try again</span
+                ><svg aria-hidden="true" class="icon">
+                  <use href="#i-arrow" />
+                </svg>
+              </button>
+              <span class="position">1 / 4</span>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="wrap split" id="features">
+        <div>
+          <h2 data-bn="ইনকোয়ারি থেকে শিপমেন্ট">From inquiry to shipment</h2>
+          <p
+            data-bn="প্রতিটি স্টাইল ও রঙের তথ্যের সঙ্গে রাখুন পরের কাজ আর তার দায়িত্বে থাকা ব্যক্তির নাম।"
+          >
+            Keep the details of each style and colour with the people
+            responsible for the next step.
+          </p>
+          <a
+            download="MerchPilot-practice.xlsx"
+            class="text-action"
+            href="media/MerchPilot-practice.xlsx"
+            ><svg aria-hidden="true" class="icon">
+              <use href="#i-download" /></svg
+            ><span data-bn="নমুনা এক্সেল ফাইল নিন"
+              >Download sample Excel file</span
+            ></a
+          >
+        </div>
+        <dl>
+          <dt data-bn="ইনকোয়ারি ও কোটেশন">Inquiries and quotations</dt>
+          <dd
+            data-bn="বায়ারের টার্গেট প্রাইস, ফ্যাক্টরির কোটেশন আর চূড়ান্ত দর একসঙ্গে রাখুন। নিশ্চিত ইনকোয়ারি থেকে পারচেজ অর্ডার তৈরি করুন।"
+          >
+            Keep buyer targets, supplier quotes and negotiated prices together.
+            Turn a confirmed inquiry into a purchase order.
+          </dd>
+          <dt data-bn="এক্সেল যাচাই">Excel checks</dt>
+          <dd
+            data-bn="ফাইল ইমপোর্টের আগে একই অর্ডার দুবার এসেছে কি না, খরচ বাদ পড়েছে কি না আর সাইজের যোগফল ঠিক আছে কি না দেখুন।"
+          >
+            Preview rows before importing. Flag duplicate orders, missing costs
+            and size totals that do not match the order quantity.
+          </dd>
+          <dt data-bn="স্যাম্পল ও উৎপাদন">Samples and production</dt>
+          <dd
+            data-bn="কাপড় ও স্যাম্পলের অনুমোদন, কাজের সময়সীমা, সেলাই, প্যাকিং ও শিপমেন্টের পরিমাণ লিখে রাখুন।"
+          >
+            Track fabric and sample approvals, plan deadlines and record sewing,
+            packing and shipment quantities.
+          </dd>
+          <dt data-bn="দৈনিক ও সাপ্তাহিক রিপোর্ট">Daily and weekly reports</dt>
+          <dd
+            data-bn="কাজের অগ্রগতি ও বাকি কাজের তালিকা এক্সেল বা পিডিএফে নিন। কে কখন পরিবর্তন অনুমোদন করেছেন দেখুন।"
+          >
+            Export progress and outstanding work to Excel or PDF. Check who
+            approved a change and when.
+          </dd>
+        </dl>
+      </section>
+      <section class="wrap split" id="faq">
+        <h2 data-bn="সাধারণ প্রশ্ন">Common questions</h2>
+        <div>
+          <details>
+            <summary>
+              <span data-bn="MerchPilot কাদের জন্য?">Who is MerchPilot for?</span
+              ><svg aria-hidden="true" class="icon"><use href="#i-plus" /></svg>
+            </summary>
+            <p
+              data-bn="গার্মেন্টস বায়িং হাউসের রিপোর্টিং অ্যাসিস্ট্যান্ট, মার্চেন্ডাইজার, ম্যানেজার ও প্রোডাকশন টিমের জন্য। সবার কাজ অনুযায়ী আলাদা অনুমতি থাকে।"
+            >
+              Garment buying houses can use it to coordinate reporting
+              assistants, merchandisers, managers and production staff. Each
+              role has its own permissions.
+            </p>
+          </details>
+          <details>
+            <summary>
+              <span data-bn="Gmail বা IMAP যুক্ত করা যাবে?"
+                >Can I connect Gmail or IMAP?</span
+              ><svg aria-hidden="true" class="icon"><use href="#i-plus" /></svg>
+            </summary>
+            <p
+              data-bn="হ্যাঁ। ওয়ার্কস্পেস সুরক্ষিত করার পর ম্যানেজার নির্দিষ্ট Gmail লেবেল বা IMAP ফোল্ডার যুক্ত করতে পারেন। সেখান থেকে শুধু মেইল পড়া হয়। উত্তর পাঠাতে আলাদা সেটআপ ও অনুমোদন লাগে।"
+            >
+              Yes. A manager can connect a dedicated Gmail label or IMAP folder
+              after protecting the workspace. Incoming mail is read-only.
+              Sending a follow-up requires separate setup and approval.
+            </p>
+          </details>
+          <details>
+            <summary>
+              <span data-bn="AI কি নিশ্চিত অর্ডার বদলাতে পারে?"
+                >Can AI change confirmed orders?</span
+              ><svg aria-hidden="true" class="icon"><use href="#i-plus" /></svg>
+            </summary>
+            <p
+              data-bn="না। AI মেসেজ থেকে অর্ডারের তথ্য প্রস্তাব করতে পারে। প্রমাণ মিলিয়ে পরিবর্তন অনুমোদন করেন মার্চেন্ডাইজার। বাইরের AI সেবা ছাড়াও সফটওয়্যারের নিজস্ব নিয়ম দিয়ে কাজ করা যায়।"
+            >
+              No. AI can suggest order details from a message. A merchandiser
+              checks the evidence and approves changes. You can also use the
+              built-in rules without an external AI provider.
+            </p>
+          </details>
+          <details>
+            <summary>
+              <span data-bn="লগইন করব কীভাবে?">How do I get access?</span
+              ><svg aria-hidden="true" class="icon"><use href="#i-plus" /></svg>
+            </summary>
+            <p
+              data-bn="লগইন বাটনে চাপুন। ম্যানেজারের দেওয়া অ্যাকাউন্ট ব্যবহার করুন। ডেমো ওয়ার্কস্পেসে একটি রোল বেছে নিয়ে নমুনা অর্ডার দেখতে পারবেন। ডেমোতে শুধু কাল্পনিক তথ্য ব্যবহার করুন।"
+            >
+              Choose Log in to open your team’s workspace. Use the account your
+              manager provided. In a demo workspace, select a role to explore
+              sample orders. Use fictional data in demo mode.
+            </p>
+          </details>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <div class="wrap">
+        <div>
+          <a class="logo" href="#top"
+            ><img
+              width="36"
+              height="36"
+              alt=""
+              src="media/mark.svg"
+            />MerchPilot</a
+          >
+          <p>Your AI-Powered Merchandising Partner.</p>
+        </div>
+        <a class="action login" href="/?login"
+          ><span data-bn="MerchPilot-এ লগইন করুন">Log in to MerchPilot</span
+          ><svg aria-hidden="true" class="icon"><use href="#i-arrow" /></svg
+        ></a>
+      </div>
+    </footer>
+    <dialog
+      id="viewer"
+      aria-label="Workspace screenshot"
+      data-label="সফটওয়্যারের স্ক্রিনশট"
+    >
+      <div class="viewer-head">
+        <strong></strong
+        ><button type="button" autofocus>
+          <span data-bn="বন্ধ করুন">Close</span
+          ><svg aria-hidden="true" class="icon"><use href="#i-close" /></svg>
+        </button>
+      </div>
+      <div class="pan" tabindex="0"></div>
+    </dialog>
+    <dialog id="offline" aria-labelledby="access-title">
+      <h3 id="access-title" data-bn="আপনার ওয়ার্কস্পেসে লগইন করুন">
+        Log in to your workspace
+      </h3>
+      <p
+        data-bn="এটি পরিচিতি পেজের অফলাইন কপি। লগইন করতে ম্যানেজারের দেওয়া ওয়ার্কস্পেস লিংক ব্যবহার করুন। এই কম্পিউটারে MerchPilot চালু থাকলে নিচের লিংকে যান।"
+      >
+        This is a standalone tour. Use the workspace link from your manager to
+        sign in. If MerchPilot is running on this computer, open the local login
+        below.
+      </p>
+      <div class="buttons">
+        <a
+          class="action"
+          href="http://127.0.0.1:8127/?login"
+          data-bn="লোকাল লগইন খুলুন"
+          >Open local login</a
+        ><button type="button" data-bn="বন্ধ করুন">Close</button>
+      </div>
+    </dialog>
+  </body>
+</html>

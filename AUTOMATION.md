@@ -1,0 +1,77 @@
+# MerchPilot automation guide
+
+[Mailbox](http://127.0.0.1:8127/#Mailbox) · [AI gateway](http://127.0.0.1:8127/#AI%20gateway) · [Main guide](README.md)
+
+An order email arrives in a dedicated folder. MerchPilot reads the message, suggests a PO and fields, and highlights issues. The reporting assistant checks the source and saves evidence. The merchandiser reviews the proposed changes in Verification. An incoming email alone cannot change confirmed order values, approve a sample, or send a reply.
+
+## Try it with no account
+
+Open **Mailbox → Load sample mail** from the reporting assistant account. The three sample emails are fictional. The first suggests 1,200 pieces for PO-7801. The second has no matching PO and asks for confirmation. The third has a fabric weight for PO-7802. Select an email to see the source and check each suggestion. Loading the same examples twice leaves a single copy of each.
+
+![Sample order mailbox](mailbox.png)
+
+In **AI gateway → Extraction sandbox**, select **Local rules → Run test**. Change the sample text and retest. This demo uses no external provider. You can use the mailbox without enabling AI.
+
+![Local extraction test](gateway.png)
+
+## Protect the workspace first
+
+1. For a clean pilot, start a separate database with `SEED_DEMO=0` before the first start. Set `DATABASE_URL` to a new database. The existing local demo contains fictional orders. Password setup keeps those orders.
+2. On a trusted local PC, choose the profile at the bottom of the sidebar. Choose **Maya Karim · Manager → Mailbox → Set passwords**. Choose a different password for each role, at least 12 characters each. Keep them in a password manager. This disables demo switching, signs out old sessions and has no self-service recovery. Use the same steps in **AI gateway** if preferred.
+3. Sign back in as **Manager** to connect services. Use **Reporting assistant** for processing, **Merchandiser** for approvals. The shared mailbox is available to unrestricted non-production accounts. Staff with assigned buyers can review the evidence linked to their own orders. Use a dedicated test mailbox with permission.
+4. Administrators can instead configure `ERP_PASSWORDS` before first setup as described in the [main guide](README.md). Database passwords set via the UI take precedence. Keep environment credentials available when restarting a workspace that relies on them.
+
+## Connect one order mailbox
+
+Create a label or folder named **MerchPilot** in the email account first. Add a filter that labels only incoming order correspondence. Start with a few fictional messages. Pick one of these connections.
+
+### Gmail with Google sign-in
+
+1. In [Google Cloud](https://console.cloud.google.com/), enable the Gmail API and configure the OAuth consent screen, audience and test users as appropriate. Create a web application OAuth client. See [OAuth web applications](https://developers.google.com/identity/protocols/oauth2/web-server).
+2. Register the exact callback shown in **Connect mailbox**. The default is `http://127.0.0.1:8127/api/google/callback`. With the supplied Docker port use `http://127.0.0.1:8128/api/google/callback`. Keep the hostname and port consistent.
+3. Supply `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` to the server process using secure environment configuration. Restart MerchPilot. Never put client secrets in the frontend, source archive or chat.
+4. As Manager, open **Mailbox → Connect mailbox → Gmail · Google sign-in**. Enter the existing label name, choose **Continue to Google**, and consent in Google. The app requests `gmail.readonly`. This permission covers the mailbox. The application narrows its [message listing](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list) to your chosen label.
+
+### Gmail with an app password
+
+1. If the account allows app passwords, follow [Google’s app password instructions](https://support.google.com/accounts/answer/185833?hl=en). Check that IMAP is allowed by your administrator. See [Gmail IMAP](https://developers.google.com/workspace/gmail/imap/imap-smtp).
+2. Choose **Mailbox → Connect mailbox → Gmail · imap.gmail.com (IMAP)**. Enter the account email, a dedicated app password and the exact label. Use **Verify and connect**. Keep your normal account password private.
+3. For another approved IMAP server, set `ERP_IMAP_HOST` to its hostname on the server, restart and select **IMAP**. This connector requires TLS on port 993 and password-based IMAP login. Providers requiring OAuth-only access need a supported OAuth connector.
+
+### What gets imported
+
+- One account and one existing folder per workspace. The first scan reads up to 20 recent messages, then checks about every five minutes in batches of up to 20 while the server is running. Errors delay the next check to about 15 minutes. Windows sleep or stopping the server pauses background checks.
+- Use **Sync now**, pause, resume or disconnect as Manager. Disconnect removes the stored connection and preserves imported records. Revoke OAuth access or the app password at the provider to invalidate credentials there too.
+- Gmail access is read-only. IMAP selects the folder in read-only mode with BODY.PEEK. The connector does not delete, mark as read or send. A separate [SMTP workflow](OPERATIONS.md) handles approved outbound reminders and reports. The ERP deduplicates by mailbox plus Message-ID, falling back to a provider identifier.
+- The importer reads plain text or cleaned HTML and extracts text from up to five attachments if they are readable PDFs. It skips oversized raw messages above 4,500,000 bytes. Each PDF is limited to 3 MB and 25 pages. Extracted message text is capped at 58,000 characters. Review the source mailbox for truncated text, scanned files, other file types or skipped messages.
+- **Pending** lists incoming mail. The app checks PO reference, line colour and partner email. A sender match is a hint. Verify the actual sender, original date and terms. Multiple quantities, prices, dates or fabric weights can leave fields blank. Check packaging charges, conditional commitments and requests separately.
+- **Review & link** saves evidence against a selected line. **Create PO** requires a person to complete and save the new order. **Dismiss** removes a message from Pending and **Restore** returns it. Check **Linked** to see who filed it and which order received it. No action here changes the provider inbox.
+
+## Configure the AI gateway
+
+1. As Manager open **AI gateway → Add provider**. Select OpenAI or Gemini. Enter a provider API key in the app and choose **Load models**, or type a model ID. Use a model that can return JSON through the chat completions interface. See [OpenAI chat completions](https://platform.openai.com/docs/api-reference/chat/create) and [Gemini compatibility](https://ai.google.dev/gemini-api/docs/openai).
+2. Choose **Verify and save**. This makes a small live generation request that may incur charges. A failed test keeps the prior routing order. Up to five verified routes are supported. To use an approved compatible provider, set the HTTPS API base, including its version path, in `ERP_AI_BASE_URL` and restart the server. The base must use port 443.
+3. The first route is primary. Add another for fallback. Promote a verified route, reorder backups or change a model. Test **Test primary** or **Test fallback** with fictional text. Explicit model tests send the test text to a provider even with automatic cloud processing off. **Test fallback** skips the primary.
+4. In **Cloud processing**, opt in separately for manual documents and new synced emails. Both default to off. Up to the first 10,000 characters of extracted text, including PDF text, can go to any enabled route. Adding a route to an active chain makes it eligible immediately. Only use providers approved for the data.
+5. **Route activity** shows the latest 40 attempts with model, status, time, latency and tokens when provided. Keys and message text are excluded. A failed route goes into cooldown. The gateway tries the next eligible model and retains local rules on failure. AI suggestions must cite a matching passage. Human review is still required.
+
+## Operations and limits
+
+- Run one application worker. Its background thread handles polling. Use separate, monitored job workers with durable checkpoints before scaling to multiple application instances.
+- Live credentials and staged message bodies are encrypted. By default the key lives in `.private/merchtrack.key` or the Docker `keys` volume. Alternatively provide a stable Fernet key in `ERP_VAULT_KEY` before setup. Securely back up the key separately from the database. Losing it can make encrypted data unreadable.
+- Sender, subject, file names and routing metadata are stored as ordinary database fields. Once linked, extracted evidence is also stored in the order database. Restrict database, backup and filesystem access. Do not share the working directory or copy the live database into a portfolio.
+- This is a single-workspace pilot. Set up individual employee accounts, authenticator login and buyer permissions as described in [Operations](OPERATIONS.md). Before handling confidential company data, configure HTTPS, attachment isolation, retention controls, backups and a tested restore procedure. Use HTTPS-only cookies and a managed secret store for deployment. Test against a dedicated mailbox before allowing real order data.
+
+## Further improvements
+
+| Priority | Feature | What success looks like |
+|---|---|---|
+| 1 | T&A scheduling | Extend the current calendar with factory holidays, working days and dependent lead times. |
+| 2 | PO revision comparison | Compare a revised PO with the last approved version by style, colour, size, price and shipment date. Require a reason for changes and show the original evidence. |
+| 3 | Costing and margin | Combine bill of materials, consumption, wastage, sewing, packaging, freight and exchange rates. Show margin before and after a buyer price change. Flag missing costs. |
+| 4 | Supplier scorecard | Show on-time, in-full deliveries, rejection rate and sample lead time per supplier. Make each metric traceable to its orders. |
+| 5 | Quality inspections and corrective actions | Capture defects by batch, inspection outcome, photos, owner and deadline. Require a passed reinspection before releasing a blocked shipment. |
+| 6 | Buyer and factory portals | Restrict every external user to assigned orders. Give them a controlled upload and approval workflow with an audit trail. |
+| 7 | Reply tracking | Associate responses to approved reminders by message thread and notify the owner. |
+
+For an interview demo, open the T&A calendar. Show an overdue sample, its effect on a shipment and the person who must act today. Track how many risks were found before the promised delivery date.

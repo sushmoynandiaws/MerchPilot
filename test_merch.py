@@ -1,0 +1,426 @@
+from domain import today
+from test_automation import login
+
+pytest_plugins = ("test_automation",)
+
+
+def post(c, data, status=200, **scope):
+    view = c.post("/api/merch/read", json=scope).json()
+    r = c.post(
+        "/api/merch/save",
+        json=dict(
+            scope, revision=len(view["rows"]), version=view["version"], data=data
+        ),
+    )
+    assert r.status_code == status, r.text[:300]
+    return r.json()
+
+
+def test_costing_sourcing(c):
+    i = c.post(
+        "/api/inquiries",
+        json={
+            "buyer": "Northline",
+            "owner": "Lia",
+            "style": "Top",
+            "color": "Red",
+            "qty": 100,
+            "currency": "USD",
+            "spec": "Pocket",
+            "stage": "Inquiry",
+            "due": today(),
+        },
+    ).json()["id"]
+    post(
+        c,
+        {
+            "kind": "Capacity",
+            "factory": "Delta Knits",
+            "specialization": "Tee",
+            "certificates": "Audit",
+            "expiry": today(90),
+            "rating": 4,
+            "start": today(),
+            "end": today(30),
+            "capacity": 500,
+            "attachment": "data:application/pdf;base64,JVBERi0xLjQKJSVFT0Y=",
+        },
+    )
+    post(
+        c,
+        {
+            "kind": "Quotation",
+            "factory": "Delta Knits",
+            "price": 5,
+            "delivery": today(20),
+        },
+        inquiry=i,
+    )
+    award = {"kind": "Select quote", "quotation": 1}
+    post(c, award, 403, inquiry=i)
+    login(c, "reviewer")
+    post(c, award, inquiry=i)
+    assert c.get("/api/work").json()["inquiries"][0]["factory"] == "Delta Knits"
+    mat = {
+        "category": "Fabric",
+        "item": "Jersey",
+        "supplier": "Mill",
+        "unit": "kg",
+        "consumption": "0.5",
+        "waste_pct": 10,
+        "rate": 4,
+        "available": 35,
+    }
+    b = post(c, {"kind": "BOM", "materials": [mat]}, inquiry=i)
+    assert float(b["requirements"][0]["shortage"]) == 20
+    result = post(
+        c,
+        {"kind": "Costing", "cm": "1.8", "margin_pct": 15, "commission_pct": 5},
+        inquiry=i,
+    )
+    assert result["FOB"] == "5.0000"
+    assert result["yarn"] == "0"
+    post(c, {"kind": "Costing", "margin_pct": 100}, 422, inquiry=i)
+    login(c, "manager")
+    post(c, {"kind": "Costing"}, 403, inquiry=i)
+
+
+def test_hold_and_partial(c):
+    qc = {
+        "kind": "Inspection",
+        "stage": "Final",
+        "plan": "Buyer plan",
+        "sample": 50,
+        "rejected": 1,
+        "critical": 1,
+        "major_aql": 2.5,
+        "minor_aql": 4,
+        "accept_major": 3,
+        "accept_minor": 5,
+        "measurement": "Chest",
+        "target": 34,
+        "actual": 34,
+        "tolerance": 1,
+        "defects": "Hole",
+        "corrective_action": "Replace",
+        "responsible": "Lia",
+        "due": today(),
+    }
+    assert post(c, qc, order=2)["result"] == "Fail"
+
+    def legacy():
+        view = c.post("/api/merch/read", json={"order": 2}).json()
+        return c.post(
+            "/api/orders/2",
+            json={
+                "action": "production",
+                "stage": "Shipped",
+                "version": view["version"],
+                "count": 180,
+            },
+        )
+
+    assert "QC hold" in legacy().text
+    for name in ["A", "B"]:
+        post(
+            c,
+            {
+                "kind": "Booking",
+                "quantity": 90,
+                "consignment": name,
+                "forwarder": "Port",
+                "mode": "Sea",
+                "vessel_flight": "SS",
+                "booking": name,
+                "etd": today(),
+                "eta": today(10),
+            },
+            order=2,
+        )
+    post(
+        c,
+        {
+            "kind": "Tracking",
+            "consignment": "A",
+            "location": "Port",
+            "status": "Delayed",
+            "eta": today(-1),
+        },
+        422,
+        order=2,
+    )
+    ship = {"kind": "Dispatch", "consignment": "A", "departed": today()}
+    post(c, ship, 422, order=2)
+    qc.update(critical=0, rejected=0)
+    post(c, qc, 403, order=2)
+    login(c, "reviewer")
+    post(c, qc, order=2)
+    assert "Shipment Management" in legacy().text
+    post(c, ship, order=2)
+    post(c, ship, 422, order=2)
+    post(c, dict(ship, consignment="B"), order=2)
+    post(
+        c,
+        {
+            "kind": "Delivery",
+            "consignment": "A",
+            "received": today(),
+            "confirmed_by": "Buyer",
+            "proof": "Signed",
+        },
+        order=2,
+    )
+    assert (
+        c.get("/api/data").json()["orders"][1]["lines"][0]["counts"]["Shipped"] == 180
+    )
+
+
+def test_phase1_tech_samples_conversion(c):
+    inquiry = {
+        "buyer": "Northline",
+        "owner": "Lia",
+        "style": "Top",
+        "color": "Red",
+        "qty": 100,
+        "currency": "USD",
+        "spec": "Pocket",
+        "stage": "Quotation",
+        "factory": "Delta Knits",
+        "due": today(),
+        "delivery": today(30),
+        "quote": "4.2",
+        "agreed": "5",
+    }
+    r = c.post("/api/inquiries", json=inquiry)
+    assert r.is_success, r.text
+    i = r.json()["id"]
+    scope = {"inquiry": i}
+    pack = post(
+        c,
+        {
+            "kind": "Tech pack",
+            "title": "Polo",
+            "season": "SS",
+            "garment_type": "Knit",
+            "fabric": "Cotton",
+            "gsm": 180,
+            "colorway": "Red",
+            "sizes": "M,L",
+            "construction": "Overlock seams",
+            "care": "30 degrees",
+            "measurements": [
+                {
+                    "point": "Chest",
+                    "size": "M",
+                    "unit": "cm",
+                    "target": 50,
+                    "tolerance": 1,
+                }
+            ],
+            "materials": [
+                {
+                    "category": "Fabric",
+                    "item": "Jersey",
+                    "supplier": "Mill",
+                    "unit": "kg",
+                    "consumption": "0.5",
+                    "rate": "4",
+                }
+            ],
+        },
+        **scope,
+    )
+    approval = {
+        "kind": "Approve tech pack",
+        "tech_revision": pack["revision"],
+        "evidence": "Signed tech pack",
+    }
+    post(c, approval, 403, **scope)
+    login(c, "reviewer")
+    post(c, approval, **scope)
+    bom = post(c, {"kind": "Generate BOM", "tech_revision": pack["revision"]}, **scope)
+    assert bom["kind"] == "BOM" and bom["tech_revision"] == pack["revision"]
+    assert float(bom["materials_cost"]) == 2
+    req = post(
+        c,
+        {
+            "kind": "Sample request",
+            "sample_type": "PP",
+            "round": 1,
+            "tech_revision": pack["revision"],
+            "quantity": 2,
+            "factory": "Delta Knits",
+            "due": today(5),
+        },
+        **scope,
+    )
+    event = {
+        "kind": "Sample update",
+        "sample_request": req["revision"],
+        "event_date": today(),
+    }
+    post(c, {**event, "status": "Received"}, 422, **scope)
+    post(c, {**event, "status": "Made"}, **scope)
+    post(
+        c,
+        {**event, "status": "Sent", "courier": "DHL", "tracking": "SAMPLE-123"},
+        **scope,
+    )
+    post(c, {**event, "status": "Received"}, **scope)
+    post(
+        c,
+        {
+            "kind": "Sample decision",
+            "sample_request": req["revision"],
+            "decision": "Approved",
+            "event_date": today(),
+            "feedback": "Buyer sign-off",
+        },
+        **scope,
+    )
+    pi = post(
+        c,
+        {
+            "kind": "Proforma invoice",
+            "reference": "PI-001",
+            "issued": today(),
+            "valid_until": today(10),
+            "quantity": 100,
+            "unit_price": "5",
+            "payment_terms": "LC",
+            "incoterm": "FOB",
+        },
+        **scope,
+    )
+    assert pi["amount"] == "500.0000"
+    assert c.post(
+        "/api/merch/print", json={**scope, "revision": pi["revision"]}
+    ).content.startswith(b"%PDF-")
+    ver = c.post("/api/merch/read", json=scope).json()["version"]
+    converted = c.post(
+        f"/api/inquiries/{i}/convert",
+        json={"version": ver, "ref": "PHASE1-PO", "date": today(), "proof": "Signed"},
+    )
+    assert converted.is_success, converted.text
+    o = converted.json()["id"]
+    after = c.post("/api/merch/read", json={"order": o}).json()["rows"]
+    assert after[-1]["source_inquiry"] == i and after[-1]["reference"] == "PI-001"
+    post(
+        c,
+        {
+            "kind": "Release production",
+            "sample_request": req["revision"],
+            "evidence": "PP approval verified",
+        },
+        order=o,
+    )
+    order = next(x for x in c.get("/api/data").json()["orders"] if x["id"] == o)
+    assert order["lines"][0]["sample"] == "Approved"
+    revise = {
+        k: pack[k]
+        for k in (
+            "kind",
+            "title",
+            "season",
+            "garment_type",
+            "fabric",
+            "gsm",
+            "colorway",
+            "sizes",
+            "construction",
+            "care",
+            "measurements",
+            "materials",
+            "attachment",
+            "photo",
+        )
+    }
+    revise["gsm"] = 190
+    v2 = post(c, revise, order=o)
+    post(c, {"kind": "Costing", "cm": "1"}, 422, order=o)
+    post(
+        c,
+        {
+            "kind": "Approve tech pack",
+            "tech_revision": v2["revision"],
+            "evidence": "Revised approval",
+        },
+        order=o,
+    )
+    post(c, {"kind": "Generate BOM", "tech_revision": v2["revision"]}, order=o)
+    assert post(c, {"kind": "Costing", "cm": "1"}, order=o)["unit_cost"] == "3.0000"
+
+
+def test_phase1_finance(c):
+    order = c.get("/api/data").json()["orders"][1]
+    scope = {"order": order["id"]}
+    login(c, "reviewer")
+    credit = post(
+        c,
+        {
+            "kind": "Letter of credit",
+            "reference": "LC-9",
+            "lc_type": "Master",
+            "bank": "Local bank",
+            "issued": today(-5),
+            "last_shipment": today(20),
+            "expiry": today(30),
+            "amount": "5000",
+        },
+        **scope,
+    )
+    amend = {
+        "kind": "LC amendment",
+        "lc_revision": credit["revision"],
+        "amendment_ref": "A1",
+        "issued": today(),
+        "last_shipment": today(30),
+        "expiry": today(40),
+        "amount": "6000",
+        "reason": "Shipment extension",
+    }
+    post(c, amend, **scope)
+    post(c, amend, 422, **scope)
+    invoice = {
+        "kind": "Financial invoice",
+        "invoice_type": "Buyer receivable",
+        "reference": "INV-1",
+        "party": order["buyer"],
+        "issued": today(-10),
+        "due": today(-1),
+        "amount": "1000",
+    }
+    inv = post(c, invoice, **scope)
+    post(c, invoice, 422, **scope)
+    post(
+        c,
+        {
+            "kind": "Financial invoice",
+            "invoice_type": "Factory payable",
+            "reference": "F-1",
+            "party": order["factory"],
+            "issued": today(-2),
+            "due": today(10),
+            "amount": "600",
+        },
+        **scope,
+    )
+    settlement = {
+        "kind": "Settlement",
+        "invoice_revision": inv["revision"],
+        "transaction_ref": "BANK-1",
+        "event_date": today(),
+        "amount": "250",
+        "method": "Bank transfer",
+    }
+    post(c, settlement, **scope)
+    post(c, {**settlement, "transaction_ref": "BANK-2", "amount": "751"}, 422, **scope)
+    f = c.post("/api/merch/read", json=scope).json()["finance"]
+    assert f["receivable"] == "750.0000" and f["overdue_receivable"] == "750.0000"
+    assert f["aging"]["1-30 days"] == "750.0000"
+    assert f["payable"] == "600.0000" and f["invoiced_contribution"] == "400.0000"
+    pdf = c.post("/api/merch/print", json={**scope, "revision": inv["revision"]})
+    assert (
+        pdf.content.startswith(b"%PDF-")
+        and pdf.headers["content-type"] == "application/pdf"
+    )

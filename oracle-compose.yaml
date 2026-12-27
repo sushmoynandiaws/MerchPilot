@@ -1,0 +1,44 @@
+name: merchpilot
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    restart: unless-stopped
+    env_file:
+      - .private/oracle.env
+    environment:
+      MERCH_PRODUCTION: "1"
+      HTTPS_ONLY: "1"
+      SEED_DEMO: "0"
+      ERP_HOSTS: "${API_HOST:?Set API_HOST},localhost,127.0.0.1,merchpilot-ashen.vercel.app"
+      ERP_PUBLIC_ORIGIN: https://merchpilot-ashen.vercel.app
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD","python","-c","from urllib.request import urlopen;urlopen('http://127.0.0.1:8127/api/health',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      API_HOST: "${API_HOST:?Set API_HOST}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - tls:/data
+      - config:/config
+volumes:
+  tls:
+  config:

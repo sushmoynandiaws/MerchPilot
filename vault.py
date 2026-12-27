@@ -1,0 +1,108 @@
+"""Single-workspace configuration. Credentials are encrypted separately from the database."""
+
+import base64
+import hashlib
+import json
+import os
+import secrets
+from pathlib import Path
+from threading import RLock
+
+from cryptography.fernet import Fernet, InvalidToken
+from sqlalchemy import JSON, Column, String, Table, select
+
+import store
+from domain import ROLES, require
+
+config = Table(
+    "settings",
+    store.meta,
+    Column("name", String, primary_key=True),
+    Column("value", JSON, nullable=False),
+)
+mutex = RLock()
+
+
+def read(name, default=None):
+    with store.engine.connect() as c:
+        v = c.scalar(select(config.c.value).where(config.c.name == name))
+    return default if v is None else v
+
+
+def save(name, value):
+    with mutex, store.engine.begin() as c:
+        if not c.execute(
+            config.update().where(config.c.name == name).values(value=value)
+        ).rowcount:
+            c.execute(config.insert().values(name=name, value=value))
+
+
+def cipher():
+    key = os.getenv("ERP_VAULT_KEY")
+    if not key:
+        path = Path(os.getenv("ERP_KEY_FILE", ".private/merchtrack.key"))
+        if not path.exists():
+            if read("routes", {}).get("items") or read("account"):
+                raise RuntimeError(
+                    "Restore the original vault key before reconnecting."
+                )
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with os.fdopen(
+                os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb"
+            ) as f:
+                f.write(Fernet.generate_key())
+        key = path.read_bytes().strip()
+    try:
+        return Fernet(key)
+    except ValueError:
+        raise RuntimeError("Invalid vault configuration.") from None
+
+
+def seal(value):
+    with mutex:
+        return cipher().encrypt(json.dumps(value).encode()).decode()
+
+
+def unlock(value):
+    try:
+        return json.loads(cipher().decrypt(value.encode()))
+    except InvalidToken:
+        raise RuntimeError("Vault locked. Check the original encryption key.") from None
+
+
+def digest(password, salt):
+    return hashlib.scrypt(
+        password.encode(),
+        salt=bytes.fromhex(salt),
+        n=2**15,
+        r=8,
+        p=2,
+        maxmem=128 * 1024 * 1024,
+    ).hex()
+
+
+def protect(values):
+    require(
+        set(values) == set(ROLES)
+        and all(12 <= len(v) <= 160 and v.strip() == v for v in values.values())
+        and len(set(values.values())) == 3,
+        "Use three different passwords, each 12 to 160 characters.",
+    )
+    with mutex:
+        if read("access"):
+            raise RuntimeError("Workspace already protected")
+        cipher()
+        data = {"epoch": secrets.token_hex(16)}
+        for name, pw in values.items():
+            salt = secrets.token_hex(16)
+            data[name] = {"salt": salt, "hash": digest(pw, salt)}
+        save("access", data)
+
+
+def check(access, user, password):
+    row = access[user]
+    return secrets.compare_digest(row["hash"], digest(password, row["salt"]))
+
+
+def fingerprint(value):
+    return base64.urlsafe_b64encode(hashlib.sha256(value.encode()).digest()).decode()

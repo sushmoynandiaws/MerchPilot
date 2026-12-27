@@ -1,0 +1,257 @@
+aside nav {
+  flex: 1;
+  min-height: 80px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #dfe8e9 transparent;
+  padding: 0 12px 12px;
+}
+aside .bottom {
+  background: #fff;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+aside .workspace {
+  margin-top: 14px;
+  margin-bottom: 0;
+}
+aside .brand,
+aside .workspace,
+aside .bottom {
+  flex-shrink: 0;
+}
+aside nav h4 {
+  margin: 16px 12px 7px;
+}
+aside nav button {
+  margin-bottom: 1px;
+  padding: 7px 11px;
+  min-height: 34px;
+  font-size: 13px;
+}
+aside .demo {
+  margin: 2px 22px 8px;
+}
+.work {
+  min-width: 0;
+}
+.work form,
+.work fieldset,
+.work .stack {
+  min-width: 0;
+}
+.work .metric {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.work .metric b {
+  font-size: 26px;
+}
+.work .heading,
+.work .between,
+.work footer {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.work .query {
+  display: flex;
+  position: relative;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+.work .query input {
+  padding-left: 34px;
+  width: 240px;
+  max-width: 100%;
+}
+.work .query svg {
+  position: absolute;
+  left: 11px;
+  color: var(--sub);
+  width: 15px;
+}
+.work .entry {
+  padding: 16px;
+  background: #f6f9fa;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.work .entry small {
+  margin-top: 6px;
+}
+.work pre,
+.work code {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: #f3f6f8;
+  padding: 16px;
+  border-radius: 9px;
+  max-height: 320px;
+  overflow: auto;
+  font: inherit;
+  line-height: 1.6;
+}
+.work summary {
+  cursor: pointer;
+  color: var(--teal);
+}
+.work .week {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(126px, 1fr));
+  min-height: 340px;
+  border-top: 1px solid var(--line);
+}
+.work .week > div {
+  padding: 12px 7px;
+  border-right: 1px solid var(--line);
+  font-size: 12px;
+}
+.work .week .today {
+  background: #edf9f6;
+  color: #08684c;
+}
+.work .week button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 9px;
+  margin-top: 10px;
+  background: #edf4ff;
+  border: 1px solid #dfe8fa;
+  color: #244a8b;
+  white-space: normal;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.work .week strong {
+  display: block;
+}
+.work .week .completed {
+  background: #e8f7ee;
+  color: #146043;
+  border-color: #c7e7db;
+}
+.work .week .behind {
+  background: #fff3eb;
+  color: #a13d0e;
+  border-color: #ffe7d9;
+}
+.work .qualitybar {
+  height: 10px;
+  border-radius: 10px;
+  background: #edf1f4;
+  margin: 15px 0;
+  overflow: hidden;
+}
+.work .qualitybar div {
+  height: 100%;
+  border-radius: 10px;
+  background: #059777;
+}
+.work .checkline {
+  margin: 4px 0;
+}
+.work .drop {
+  border: 1px dashed #98b6b0;
+  border-radius: 12px;
+  background: #f7fbfa;
+  padding: 24px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  gap: 13px;
+  overflow-wrap: anywhere;
+}
+.work .drop label {
+  max-width: 100%;
+  text-align: center;
+}
+.work a.dl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
+  color: var(--teal);
+  font-weight: 600;
+  font-size: 13px;
+}
+.work a.dl:hover {
+  text-decoration: underline;
+}
+.work legend {
+  color: var(--sub);
+  font-size: 12px;
+}
+.work .inline input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  accent-color: var(--teal);
+}
+.work td.wrap,
+.work p {
+  overflow-wrap: anywhere;
+}
+.work button.link {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.work .pad label input,
+.work .pad label select {
+  min-width: 0;
+}
+.work .pad textarea {
+  height: auto;
+  line-height: 1.5;
+  min-height: 100px;
+}
+@media (max-height: 840px) {
+  aside .workspace {
+    display: none;
+  }
+  aside nav h4 {
+    margin: 11px 12px 6px;
+  }
+  aside nav button {
+    padding: 6px 10px;
+    min-height: 32px;
+  }
+}
+@media (max-width: 720px) {
+  .work .heading,
+  .work .pad {
+    padding: 14px;
+  }
+  .work .row,
+  .work .query,
+  .work .query input {
+    max-width: 100%;
+  }
+  .work .metric {
+    padding: 12px;
+  }
+  .work .tiles {
+    gap: 9px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .work .entry {
+    padding: 11px;
+  }
+  .work .drop {
+    padding: 16px;
+  }
+  .work .between {
+    align-items: flex-start;
+  }
+  .work .pad button {
+    white-space: normal;
+  }
+  .work h2 {
+    flex-wrap: wrap;
+  }
+}

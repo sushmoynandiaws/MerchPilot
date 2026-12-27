@@ -1,0 +1,41 @@
+name: merchtrack
+services:
+  database:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: merchtrack
+      POSTGRES_DB: merchtrack
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-local-demo-only}
+    volumes:
+      - orders:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U merchtrack"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:8128:8127"
+    environment:
+      DATABASE_URL: postgresql+psycopg://merchtrack:${PG_PASSWORD:-local-demo-only}@database/merchtrack
+      ERP_PASSWORDS: ${ERP_PASSWORDS:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      SEED_DEMO: "0"
+      ERP_VAULT_KEY: ${ERP_VAULT_KEY:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      ERP_SMTP_HOST: ${ERP_SMTP_HOST:-}
+      ERP_SMTP_USER: ${ERP_SMTP_USER:-}
+      ERP_SMTP_PASSWORD: ${ERP_SMTP_PASSWORD:-}
+      ERP_SMTP_PORT: ${ERP_SMTP_PORT:-465}
+      ERP_IMAP_HOST: ${ERP_IMAP_HOST:-}
+      ERP_AI_BASE_URL: ${ERP_AI_BASE_URL:-}
+    volumes:
+      - keys:/erp/.private
+    depends_on:
+      database:
+        condition: service_healthy
+volumes:
+  orders:
+  keys:
