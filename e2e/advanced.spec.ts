@@ -55,3 +55,61 @@ test("Phase 2-4 screens and grounded copilot", async ({ page }) => {
     page.getByText("Partner sign-in", { exact: true }),
   ).toBeVisible();
 });
+
+test("ledger posting and warehouse registers are reachable from their modules", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Account and roles" }).click();
+  await page.getByRole("button", { name: /Arif Hasan/ }).click();
+  await page
+    .locator("nav")
+    .getByRole("button", { name: "Commercial & Finance", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "General ledger", exact: true })
+    .click();
+  await page.getByLabel("Reference", { exact: true }).fill("UI-OPENING");
+  await page.getByLabel("Memo", { exact: true }).fill("Opening cash");
+  await page
+    .getByLabel("Currency", { exact: true })
+    .filter({ visible: true })
+    .last()
+    .fill("BDT");
+  await page
+    .getByRole("combobox", { name: "Account 1", exact: true })
+    .selectOption("1010");
+  await page.getByLabel("Debit 1", { exact: true }).fill("250");
+  await page
+    .getByRole("combobox", { name: "Account 2", exact: true })
+    .selectOption("3100");
+  await page.getByLabel("Credit 2", { exact: true }).fill("250");
+  await page.getByRole("button", { name: "Save journal", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Account journal", exact: true })
+    .click();
+  await expect(
+    page.getByRole("row").filter({ hasText: "UI-OPENING" }),
+  ).toHaveCount(2);
+  await page
+    .getByRole("button", { name: "Procurement", exact: true })
+    .last()
+    .click();
+  await page
+    .getByRole("button", { name: "Warehouse bin", exact: true })
+    .click();
+  await page.getByLabel(/Location/).fill("MAIN/UI01");
+  await page.getByLabel(/^Name/).fill("Browser rack");
+  await page
+    .getByRole("button", { name: "Save Warehouse bin", exact: true })
+    .click();
+  await expect(page.getByText(/Warehouse bin \/ Browser rack/)).toBeVisible();
+  await page
+    .getByRole("button", { name: "Goods receipt", exact: true })
+    .click();
+  await expect(
+    page
+      .getByRole("combobox", { name: /^Bin/ })
+      .locator("option", { hasText: "MAIN/UI01" }),
+  ).toHaveCount(1);
+});

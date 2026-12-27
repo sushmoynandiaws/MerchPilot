@@ -30,6 +30,8 @@ FILES = [
     "merch",
     "portal",
     "file_store",
+    "ledger",
+    "warehouse",
 ]
 
 

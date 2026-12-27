@@ -104,6 +104,367 @@ function orderRefs(p: Panel) {
     })),
   );
 }
+export function GeneralLedger(p: Panel) {
+  const [end, setEnd] = useState(p.d.today),
+    [start, setStart] = useState(""),
+    [currency, setCurrency] = useState(""),
+    [section, choose] = useState("Trial balance"),
+    [mode, setMode] = useState("Journal"),
+    [lines, setLines] = useState([
+      { account: "", debit: "", credit: "" },
+      { account: "", debit: "", credit: "" },
+    ]);
+  const params = new URLSearchParams({ end });
+  if (start) params.set("start", start);
+  const { data, error, refresh } = useLoad("ledger?" + params, p.d.revision);
+  const names = {
+    "Trial balance": "trial",
+    "Account journal": "journal",
+    "Profit and loss": "pnl",
+    "Balance sheet": "summary",
+    "Chart of accounts": "accounts",
+    "Posting history": "history",
+  } as const;
+  const columnSets: Record<string, string[]> = {
+    "Trial balance": ["currency", "account", "name", "type", "debit", "credit"],
+    "Account journal": [
+      "date",
+      "source",
+      "reference",
+      "order",
+      "line",
+      "currency",
+      "account",
+      "name",
+      "debit",
+      "credit",
+      "net_debit",
+      "memo",
+    ],
+    "Profit and loss": ["currency", "account", "name", "type", "amount"],
+    "Balance sheet": [
+      "currency",
+      "assets",
+      "liabilities",
+      "equity",
+      "inventory",
+      "period_profit",
+      "balance_check",
+    ],
+    "Chart of accounts": ["code", "name", "type", "control"],
+    "Posting history": [
+      "id",
+      "kind",
+      "date",
+      "through",
+      "reference",
+      "by",
+      "memo",
+    ],
+  };
+  const [account, selectAccount] = useState("");
+  const canWrite = p.id.role === "reviewer" || p.id.role === "manager";
+  const formTypes =
+    p.id.role === "reviewer"
+      ? ["Journal", "Reverse journal", "Account"]
+      : ["Close period", "Account"];
+  const posting = formTypes.includes(mode) ? mode : formTypes[0];
+  const rows = (data?.[names[section as keyof typeof names]] || []) as Values[];
+  const shown = rows.filter(
+    (x) =>
+      (!currency || !x.currency || x.currency === currency) &&
+      (!account || section !== "Account journal" || x.account === account),
+  );
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = Object.fromEntries(new FormData(form));
+    p.run(async () => {
+      await api("ledger", {
+        data: {
+          kind: posting,
+          ...values,
+          ...(posting === "Journal"
+            ? {
+                lines: lines.map((x) => ({
+                  account: x.account,
+                  debit: x.debit || "0",
+                  credit: x.credit || "0",
+                })),
+              }
+            : {}),
+        },
+      });
+      form.reset();
+      setLines([
+        { account: "", debit: "", credit: "" },
+        { account: "", debit: "", credit: "" },
+      ]);
+      await p.reload();
+      await refresh();
+      p.notify("Ledger record posted");
+    });
+  };
+  return (
+    <div className="stack merch">
+      <section className="card sheet stack">
+        <div className="row">
+          <h3>General ledger</h3>
+          <button onClick={() => p.go("Commercial & Finance")}>
+            Order finance
+          </button>
+          <button onClick={() => p.go("Procurement")}>Procurement</button>
+        </div>
+        <p>
+          {data?.closed_through
+            ? "Posting closed through " + data.closed_through
+            : "Posting periods are open"}
+        </p>
+        <div className="inputs">
+          <label>
+            From date
+            <input
+              type="date"
+              value={start}
+              max={end}
+              onChange={(e) => setStart(e.target.value)}
+            />
+          </label>
+          <label>
+            As of
+            <input
+              type="date"
+              value={end}
+              max={p.d.today}
+              onChange={(e) => setEnd(e.target.value || p.d.today)}
+            />
+          </label>
+          <label>
+            Currency
+            <select
+              value={currency}
+              onChange={(e) => setCurrency(e.target.value)}
+            >
+              <option value="">All currencies</option>
+              {data?.summary.map((r: Values) => (
+                <option key={r.currency}>{r.currency}</option>
+              ))}
+            </select>
+          </label>
+          {section === "Account journal" && (
+            <label>
+              Account
+              <select
+                value={account}
+                onChange={(e) => selectAccount(e.target.value)}
+              >
+                <option value="">All accounts</option>
+                {data?.accounts.map((a: Values) => (
+                  <option key={a.code} value={a.code}>
+                    {a.code} · {a.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+        <div className="row">
+          {Object.keys(names).map((x) => (
+            <button
+              className={x === section ? "primary" : ""}
+              key={x}
+              onClick={() => choose(x)}
+            >
+              {x}
+            </button>
+          ))}
+          <button
+            disabled={!shown.length}
+            onClick={() => CSV(shown, "MerchPilot-" + section)}
+          >
+            Export CSV
+          </button>
+        </div>
+        {error ? (
+          <p role="alert">
+            {error} <button onClick={refresh}>Retry</button>
+          </p>
+        ) : data ? (
+          <Report rows={shown} columns={columnSets[section]} />
+        ) : (
+          <p>Loading ledger…</p>
+        )}
+      </section>
+      {data && canWrite && (
+        <form key={posting} className="card sheet stack" onSubmit={submit}>
+          <h3>Ledger posting</h3>
+          <label>
+            Operation
+            <select value={posting} onChange={(e) => setMode(e.target.value)}>
+              {formTypes.map((k) => (
+                <option key={k}>{k}</option>
+              ))}
+            </select>
+          </label>
+          <div className="inputs">
+            {posting === "Account" ? (
+              <>
+                <label>
+                  Code
+                  <input name="code" pattern="[1-9][0-9]{3,7}" required />
+                </label>
+                <label>
+                  Account name
+                  <input name="name" required maxLength={90} />
+                </label>
+                <label>
+                  Type
+                  <select name="type">
+                    {["Asset", "Liability", "Equity", "Income", "Expense"].map(
+                      (x) => (
+                        <option key={x}>{x}</option>
+                      ),
+                    )}
+                  </select>
+                </label>
+              </>
+            ) : (
+              <>
+                <label>
+                  {posting === "Close period"
+                    ? "Close through"
+                    : "Posting date"}
+                  <input
+                    name={posting === "Close period" ? "through" : "date"}
+                    type="date"
+                    defaultValue={p.d.today}
+                    max={p.d.today}
+                    required
+                  />
+                </label>
+                {posting !== "Close period" && (
+                  <label>
+                    Reference
+                    <input name="reference" required maxLength={90} />
+                  </label>
+                )}
+                <label>
+                  Memo
+                  <input name="memo" required maxLength={90} />
+                </label>
+                {posting === "Reverse journal" && (
+                  <label>
+                    Original journal
+                    <select name="journal" required>
+                      <option value="">Choose…</option>
+                      {data.history
+                        .filter(
+                          (r: Values) =>
+                            r.kind === "Journal" &&
+                            !data.history.some(
+                              (x: Values) => x.reversal_of === r.id,
+                            ),
+                        )
+                        .map((r: Values) => (
+                          <option key={r.id} value={r.id}>
+                            {r.reference}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                )}
+                {posting === "Journal" && (
+                  <label>
+                    Currency
+                    <input
+                      name="currency"
+                      placeholder="USD"
+                      pattern="[A-Z]{3}"
+                      required
+                    />
+                  </label>
+                )}
+              </>
+            )}
+          </div>
+          {posting === "Journal" && (
+            <>
+              {lines.map((line, i) => (
+                <div key={i} className="inputs">
+                  <label>
+                    Account {i + 1}
+                    <select
+                      value={line.account}
+                      required
+                      onChange={(e) =>
+                        setLines(
+                          lines.map((r, n) =>
+                            n === i ? { ...r, account: e.target.value } : r,
+                          ),
+                        )
+                      }
+                    >
+                      <option value="">Choose…</option>
+                      {data.accounts
+                        .filter((a: Values) => !a.control)
+                        .map((a: Values) => (
+                          <option key={a.code} value={a.code}>
+                            {a.code} · {a.name}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                  {(["debit", "credit"] as const).map((k) => (
+                    <label key={k}>
+                      {label(k)} {i + 1}
+                      <input
+                        type="number"
+                        value={line[k]}
+                        min="0"
+                        step="0.00000001"
+                        onChange={(e) =>
+                          setLines(
+                            lines.map((r, n) =>
+                              n === i ? { ...r, [k]: e.target.value } : r,
+                            ),
+                          )
+                        }
+                      />
+                    </label>
+                  ))}
+                  {lines.length > 2 && (
+                    <button
+                      type="button"
+                      onClick={() => setLines(lines.filter((_, n) => i !== n))}
+                    >
+                      Remove line {i + 1}
+                    </button>
+                  )}
+                </div>
+              ))}
+              <button
+                type="button"
+                disabled={lines.length >= 40}
+                onClick={() =>
+                  setLines([...lines, { account: "", debit: "", credit: "" }])
+                }
+              >
+                Add journal line
+              </button>
+            </>
+          )}
+          {posting === "Close period" && (
+            <p>Closing locks all posting dates through the selected day.</p>
+          )}
+          <button className="primary" disabled={p.busy}>
+            Save {posting.toLowerCase()}
+          </button>
+        </form>
+      )}
+    </div>
+  );
+}
+
 export function Advanced(p: Panel) {
   if (p.screen === "BI Dashboard" || p.screen === "AI Copilot")
     return <Analytics key={p.screen} {...p} />;
@@ -118,8 +479,14 @@ function Register(p: Panel) {
     ? [
         "Supplier",
         "Purchase order",
+        "Warehouse bin",
         "Goods receipt",
         "Stock reservation",
+        "Bin transfer",
+        "Stock adjustment",
+        "Material return",
+        "Supplier bill",
+        "Supplier payment",
         "Material issue",
         "Release reservation",
       ]
@@ -177,6 +544,46 @@ function Register(p: Panel) {
     setDraft({});
   };
   const selectOptions = (k: string): [any, string][] | null => {
+    if (["bin", "from_bin", "to_bin"].includes(k))
+      return data.bins.map((bin: string) => [bin, bin]);
+    if (k === "issue")
+      return rows
+        .filter((r) => r.kind === "Material issue")
+        .map((r) => [
+          r.revision,
+          "#" + r.revision + " · " + r.quantity + " issued",
+        ]);
+    if (k === "receipt") {
+      const source = rows.find(
+        (r) =>
+          r.revision ===
+          Number(kind === "Material return" ? draft.issue : draft.purchase),
+      );
+      return data.receipts
+        .filter((r: Values) => {
+          if (!source) return true;
+          if (kind === "Material return")
+            return source.allocations?.some(
+              (a: Values) => a.receipt === r.receipt,
+            );
+          if (kind === "Stock reservation")
+            return ["item", "unit", "supplier"].every(
+              (key) => source[key] === r[key],
+            );
+          return true;
+        })
+        .map((r: Values) => [
+          r.receipt,
+          "#" + r.receipt + " " + r.lot + " · " + r.item,
+        ]);
+    }
+    if (k === "bill")
+      return data.supplier_balances
+        .filter((r: Values) => Number(r.balance) > 0)
+        .map((r: Values) => [
+          r.bill,
+          r.reference + " · " + r.currency + " " + r.balance,
+        ]);
     if (k === "supplier" && kind === "Purchase order")
       return rows
         .filter((r) => r.kind === "Supplier")
@@ -267,6 +674,47 @@ function Register(p: Panel) {
                 "on_hand",
                 "reserved",
                 "available",
+                "expired",
+              ]}
+            />
+            <div className="row">
+              <h3>Lot and bin balances</h3>
+              <button
+                disabled={!data.lots.length}
+                onClick={() => CSV(data.lots, "Warehouse-lots")}
+              >
+                Export lot balances
+              </button>
+            </div>
+            <Report
+              rows={data.lots}
+              columns={[
+                "receipt",
+                "lot",
+                "bin",
+                "item",
+                "supplier",
+                "unit",
+                "expiry",
+                "on_hand",
+                "reserved",
+                "available",
+                "currency",
+                "value",
+              ]}
+            />
+            <h3>Supplier bills and payments</h3>
+            <Report
+              rows={data.supplier_balances}
+              columns={[
+                "bill",
+                "reference",
+                "supplier",
+                "currency",
+                "due",
+                "amount",
+                "paid",
+                "balance",
               ]}
             />
           </>
@@ -595,6 +1043,30 @@ function Analytics(p: Panel) {
           </div>
         ))}
       </section>
+      {p.id.full && (
+        <section className="card sheet stack">
+          <div className="row">
+            <h3>Ledger and warehouse reconciliation</h3>
+            <button onClick={() => p.go("Commercial & Finance/ledger")}>
+              General ledger
+            </button>
+          </div>
+          <Report
+            rows={data.accounting}
+            columns={[
+              "currency",
+              "assets",
+              "liabilities",
+              "equity",
+              "period_profit",
+              "inventory",
+              "warehouse_value",
+              "inventory_difference",
+              "balance_check",
+            ]}
+          />
+        </section>
+      )}
       <section className="card sheet stack">
         <div className="row">
           <h3>Order-level evidence</h3>

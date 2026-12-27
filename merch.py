@@ -10,6 +10,7 @@ from pydantic import Field
 from sqlalchemy import JSON, Column, Integer, String, Table, UniqueConstraint, select
 
 import file_store
+import ledger
 import operations as ops
 import store as db
 from domain import Model, Short, now, require, today
@@ -305,6 +306,14 @@ class Settlement(Model):
     notes: Note = ""
 
 
+class FinanceCorrection(Model):
+    kind: Literal["Void invoice", "Reverse settlement"]
+    target_revision: Positive
+    event_date: date
+    reference: Short
+    reason: Short
+
+
 class Scope(Model):
     order: Count = 0
     inquiry: Count = 0
@@ -342,13 +351,14 @@ class Entry(Scope):
         | LetterCredit
         | LCAmendment
         | Invoice
-        | Settlement,
+        | Settlement
+        | FinanceCorrection,
         Field(discriminator="kind"),
     ]
 
 
 forms = {
-    m.model_json_schema()["properties"]["kind"]["const"]: m.model_json_schema()
+    kind: m.model_json_schema()
     for m in (
         BOM,
         Cost,
@@ -374,7 +384,10 @@ forms = {
         LCAmendment,
         Invoice,
         Settlement,
+        FinanceCorrection,
     )
+    for field in [m.model_json_schema()["properties"]["kind"]]
+    for kind in field.get("enum", [field.get("const")])
 }
 forms["Material"] = Material.model_json_schema()
 forms["Measurement"] = Measurement.model_json_schema()
@@ -635,6 +648,10 @@ def sample_events(rows, req):
         if r.get("sample_request") == req["revision"]
         and r["kind"] in ("Sample update", "Sample decision")
     ]
+
+
+def corrected(rows, kind):
+    return {r["target_revision"] for r in rows if r["kind"] == kind}
 
 
 def scope_record(c, u, s, v, rows, info, line):
@@ -924,12 +941,64 @@ def scope_record(c, u, s, v, rows, info, line):
             )
         validate_pdf(v.attachment)
         extra = {"currency": currency}
+    elif isinstance(v, FinanceCorrection):
+        u.allow(u == "reviewer")
+        is_void = v.kind == "Void invoice"
+        source = find_kind(
+            rows, "Financial invoice" if is_void else "Settlement", v.target_revision
+        )
+        require(
+            line and source and v.target_revision not in corrected(rows, v.kind),
+            "Choose an active source entry on this order line",
+        )
+        require(
+            not any(
+                r["kind"] in ("Void invoice", "Reverse settlement")
+                and r["reference"].casefold() == v.reference.casefold()
+                for r in rows
+            ),
+            "Correction reference already exists",
+        )
+        cutoff = source["issued"] if is_void else source["event_date"]
+        if is_void:
+            payments = [
+                r
+                for r in rows
+                if r["kind"] == "Settlement"
+                and r["invoice_revision"] == v.target_revision
+            ]
+            require(
+                all(
+                    p["revision"] in corrected(rows, "Reverse settlement")
+                    for p in payments
+                ),
+                "Reverse active settlements before voiding the invoice",
+            )
+            payment_ids = {p["revision"] for p in payments}
+            cutoff = max(
+                [
+                    cutoff,
+                    *(
+                        r["event_date"]
+                        for r in rows
+                        if r["kind"] == "Reverse settlement"
+                        and r["target_revision"] in payment_ids
+                    ),
+                ]
+            )
+        require(
+            str(v.event_date) >= cutoff,
+            "Correction cannot precede the source or its settlement reversal",
+        )
+        extra = {"currency": source["currency"], "amount": source["amount"]}
     elif isinstance(v, Settlement):
         u.allow(u == "reviewer")
         invoice = find_kind(rows, "Financial invoice", v.invoice_revision)
         require(
-            line and invoice,
-            "Choose an invoice on this order line",
+            line
+            and invoice
+            and v.invoice_revision not in corrected(rows, "Void invoice"),
+            "Choose an active invoice on this order line",
         )
         require(
             invoice["issued"] <= str(v.event_date) <= today() and v.amount > 0,
@@ -948,7 +1017,12 @@ def scope_record(c, u, s, v, rows, info, line):
             "Duplicate transaction reference",
         )
         outstanding = D(invoice["amount"]) - sum(
-            (D(r["amount"]) for r in payments), D(0)
+            (
+                D(r["amount"])
+                for r in payments
+                if r["revision"] not in corrected(rows, "Reverse settlement")
+            ),
+            D(0),
         )
         require(v.amount <= outstanding, "Settlement exceeds outstanding amount")
         extra = {
@@ -970,10 +1044,16 @@ def finance_summary(rows, currency):
     invoices = [
         r
         for r in rows
-        if r["kind"] == "Financial invoice" and r["currency"] == currency
+        if r["kind"] == "Financial invoice"
+        and r["currency"] == currency
+        and r["revision"] not in corrected(rows, "Void invoice")
     ]
     payments = [
-        r for r in rows if r["kind"] == "Settlement" and r["currency"] == currency
+        r
+        for r in rows
+        if r["kind"] == "Settlement"
+        and r["currency"] == currency
+        and r["revision"] not in corrected(rows, "Reverse settlement")
     ]
     totals = {
         k: D(0)
@@ -1149,6 +1229,11 @@ def invoice_pdf(row, account, info):
 
 def save(c, u, s):
     u.edit()
+    if isinstance(s.data, (Invoice, Settlement, FinanceCorrection)):
+        _, closed = ledger.lock(c)
+        ledger.check_day(
+            s.data.issued if isinstance(s.data, Invoice) else s.data.event_date, closed
+        )
     key, version, info, line = context(c, u, s)
     rows = history(c, key)
     if version != s.version or len(rows) != s.revision:
@@ -1195,6 +1280,7 @@ def save(c, u, s):
                 LCAmendment,
                 Invoice,
                 Settlement,
+                FinanceCorrection,
             ),
         ):
             extra = scope_record(c, u, s, v, rows, info, line)

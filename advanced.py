@@ -1,5 +1,6 @@
 """Operational registers and authorized, evidence-grounded analytics."""
 
+from collections import defaultdict
 from datetime import date
 from decimal import Decimal as D
 from typing import Annotated, Literal
@@ -8,10 +9,12 @@ from pydantic import Field
 from sqlalchemy import JSON, Column, Integer, Table, select
 
 import gateway
+import ledger
 import merch
 import reports
 import store as db
 from domain import Action, Model, Short, now, require, today
+from warehouse import DEFAULT_BIN, Warehouse
 
 records = Table(
     "advanced_records",
@@ -49,18 +52,81 @@ class Purchase(OrderScope):
     due: date
 
 
+Bin = Annotated[
+    str, Field(pattern=r"^[A-Z0-9][A-Z0-9_-]{0,24}/[A-Z0-9][A-Z0-9_-]{0,24}$")
+]
+
+
+class Location(Model):
+    kind: Literal["Warehouse bin"]
+    location: Bin
+    name: Short
+
+
 class Receipt(Model):
     kind: Literal["Goods receipt"]
     purchase: Positive
     reference: Short
     quantity: Amount
     received: date
+    lot: Short | None = None
+    bin: Bin = DEFAULT_BIN
+    expiry: date | None = None
+
+
+class Transfer(Model):
+    kind: Literal["Bin transfer"]
+    receipt: Positive
+    from_bin: Bin
+    to_bin: Bin
+    quantity: Amount
+    reference: Short
+
+
+class Adjustment(Model):
+    kind: Literal["Stock adjustment"]
+    receipt: Positive
+    bin: Bin
+    direction: Literal["Increase", "Decrease"]
+    quantity: Amount
+    reference: Short
+    reason: Short
+
+
+class MaterialReturn(Model):
+    kind: Literal["Material return"]
+    issue: Positive
+    receipt: Positive
+    bin: Bin
+    quantity: Amount
+    reference: Short
+    reason: Short
+
+
+class SupplierBill(Model):
+    kind: Literal["Supplier bill"]
+    receipt: Positive
+    reference: Short
+    quantity: Amount
+    event_date: date
+    due: date
+
+
+class SupplierPayment(Model):
+    kind: Literal["Supplier payment"]
+    bill: Positive
+    reference: Short
+    amount: Amount
+    event_date: date
+    method: Literal["Bank transfer", "Cash"]
 
 
 class Reserve(OrderScope):
     kind: Literal["Stock reservation"]
     purchase: Positive
     quantity: Amount
+    receipt: Positive | None = None
+    bin: Bin | None = None
 
 
 class Issue(Model):
@@ -103,6 +169,12 @@ class Write(Model):
         Supplier
         | Purchase
         | Receipt
+        | Location
+        | Transfer
+        | Adjustment
+        | MaterialReturn
+        | SupplierBill
+        | SupplierPayment
         | Reserve
         | Issue
         | Milestone
@@ -122,6 +194,12 @@ for model in (
     Supplier,
     Purchase,
     Receipt,
+    Location,
+    Transfer,
+    Adjustment,
+    MaterialReturn,
+    SupplierBill,
+    SupplierPayment,
     Reserve,
     Issue,
     Milestone,
@@ -137,6 +215,12 @@ PROC = {
     "Supplier",
     "Purchase order",
     "Goods receipt",
+    "Warehouse bin",
+    "Bin transfer",
+    "Stock adjustment",
+    "Material return",
+    "Supplier bill",
+    "Supplier payment",
     "Stock reservation",
     "Material issue",
     "Release reservation",
@@ -166,61 +250,53 @@ def stock_key(row):
     return (row["supplier"], row["item"], row["unit"])
 
 
-def stock(rows):
+def stock(rows, warehouse=None):
+    warehouse = warehouse if warehouse is not None else Warehouse(rows)
     result = {}
-    for purchase in (r for r in rows if r["kind"] == "Purchase order"):
-        key = stock_key(purchase)
-        item = result.setdefault(
-            key,
-            {
-                "supplier": key[0],
-                "item": key[1],
-                "unit": key[2],
-                "ordered": D(0),
-                "received": D(0),
-                "issued": D(0),
-                "reserved": D(0),
-            },
-        )
-        item["ordered"] += D(purchase["quantity"])
-        item["received"] += sum(
-            (
-                D(r["quantity"])
-                for r in rows
-                if r["kind"] == "Goods receipt"
-                and r["purchase"] == purchase["revision"]
-            ),
-            D(0),
-        )
-        for reservation in (
-            r
-            for r in rows
-            if r["kind"] == "Stock reservation"
-            and r["purchase"] == purchase["revision"]
-        ):
-            used = sum(
-                (
-                    D(r["quantity"])
-                    for r in rows
-                    if r["kind"] == "Material issue"
-                    and r["reservation"] == reservation["revision"]
-                ),
-                D(0),
+    purchases = {}
+    for row in rows:
+        kind = row["kind"]
+        if kind == "Purchase order":
+            key = stock_key(row)
+            purchases[row["revision"]] = key
+            item = result.setdefault(
+                key,
+                {
+                    "supplier": key[0],
+                    "item": key[1],
+                    "unit": key[2],
+                    **dict.fromkeys(
+                        (
+                            "ordered",
+                            "received",
+                            "issued",
+                            "reserved",
+                            "on_hand",
+                            "available",
+                            "expired",
+                        ),
+                        D(0),
+                    ),
+                },
             )
-            released = sum(
-                (
-                    D(r["quantity"])
-                    for r in rows
-                    if r["kind"] == "Release reservation"
-                    and r["reservation"] == reservation["revision"]
-                ),
-                D(0),
+            item["ordered"] += D(row["quantity"])
+        elif kind == "Goods receipt":
+            result[purchases[row["purchase"]]]["received"] += D(row["quantity"])
+        elif kind == "Material issue":
+            for allocation in warehouse.issued[row["revision"]]:
+                item = result[stock_key(warehouse.lots[allocation["receipt"]])]
+                item["issued"] += D(allocation["quantity"])
+        elif kind == "Material return":
+            result[stock_key(warehouse.lots[row["receipt"]])]["issued"] -= D(
+                row["quantity"]
             )
-            item["issued"] += used
-            item["reserved"] += D(reservation["quantity"]) - used - released
+    for lot in warehouse.balances():
+        item = result[stock_key(lot)]
+        for key in ("on_hand", "available", "reserved"):
+            item[key] += D(lot[key])
+        if lot["expired"]:
+            item["expired"] += D(lot["on_hand"])
     for item in result.values():
-        item["on_hand"] = item["received"] - item["issued"]
-        item["available"] = item["on_hand"] - item["reserved"]
         item["incoming"] = item["ordered"] - item["received"]
     return result
 
@@ -245,6 +321,28 @@ def bom_need(c, order, line, item, unit):
     return need
 
 
+def material_commitment(rows, order, line, purchase):
+    indexed = {r["revision"]: r for r in rows}
+    committed = D(0)
+    for row in rows:
+        if row["kind"] == "Stock reservation":
+            reservation, sign = row, 1
+        elif row["kind"] == "Release reservation":
+            reservation, sign = indexed[row["reservation"]], -1
+        elif row["kind"] == "Material return":
+            reservation, sign = indexed[indexed[row["issue"]]["reservation"]], -1
+        else:
+            continue
+        source = indexed[reservation["purchase"]]
+        if (
+            reservation["order"] == order
+            and reservation["line"] == line
+            and stock_key(source)[1:] == stock_key(purchase)[1:]
+        ):
+            committed += sign * D(row["quantity"])
+    return committed
+
+
 def same_line(r, v):
     return r.get("order") == v.order and r.get("line") == v.line
 
@@ -263,17 +361,173 @@ def production_actuals(c, orders):
     return result
 
 
+def warehouse_action(user, v, rows, warehouse):
+    if isinstance(v, Transfer):
+        require(
+            v.receipt in warehouse.lots
+            and v.to_bin in warehouse.bins
+            and v.to_bin != v.from_bin,
+            "Choose a lot and two different registered bins",
+        )
+        require(
+            v.quantity > 0 and v.quantity <= warehouse.free((v.receipt, v.from_bin)),
+            "Only unreserved stock can be transferred",
+        )
+    else:
+        user.allow(user == "reviewer")
+    if isinstance(v, Adjustment):
+        require(
+            v.receipt in warehouse.lots and v.bin in warehouse.bins and v.quantity > 0,
+            "Choose a lot, bin and positive adjustment quantity",
+        )
+        delta = v.quantity if v.direction == "Increase" else -v.quantity
+        require(
+            delta >= 0 or -delta <= warehouse.free((v.receipt, v.bin)),
+            "Adjustment would consume reserved stock",
+        )
+        extra = {"delta": str(delta)}
+    elif isinstance(v, MaterialReturn):
+        by_id(rows, v.issue, "Material issue")
+        original = sum(
+            (
+                D(a["quantity"])
+                for a in warehouse.issued[v.issue]
+                if a["receipt"] == v.receipt
+            ),
+            D(0),
+        )
+        returned = sum(
+            (
+                D(r["quantity"])
+                for r in rows
+                if r["kind"] == v.kind
+                and r["issue"] == v.issue
+                and r["receipt"] == v.receipt
+            ),
+            D(0),
+        )
+        require(
+            v.quantity > 0
+            and returned + v.quantity <= original
+            and v.bin in warehouse.bins,
+            "Return quantity exceeds this issued lot, or bin is invalid",
+        )
+        extra = {}
+    elif isinstance(v, SupplierBill):
+        receipt = by_id(rows, v.receipt, "Goods receipt")
+        lot = warehouse.lots[v.receipt]
+        billed = sum(
+            (
+                D(r["quantity"])
+                for r in rows
+                if r["kind"] == v.kind and r["receipt"] == v.receipt
+            ),
+            D(0),
+        )
+        require(
+            v.quantity > 0 and billed + v.quantity <= D(receipt["quantity"]),
+            "Bill quantity exceeds unbilled receipt",
+        )
+        require(
+            receipt["received"] <= str(v.event_date) <= str(v.due),
+            "Check bill date and due date",
+        )
+        extra = {
+            "supplier": lot["supplier"],
+            "currency": lot["currency"],
+            "amount": str(v.quantity * D(lot["unit_price"])),
+        }
+    elif isinstance(v, SupplierPayment):
+        bill = by_id(rows, v.bill, "Supplier bill")
+        paid = sum(
+            (
+                D(r["amount"])
+                for r in rows
+                if r["kind"] == v.kind and r["bill"] == v.bill
+            ),
+            D(0),
+        )
+        require(
+            v.amount > 0 and paid + v.amount <= D(bill["amount"]),
+            "Payment exceeds bill balance",
+        )
+        require(str(v.event_date) >= bill["event_date"], "Payment cannot precede bill")
+        extra = {"supplier": bill["supplier"], "currency": bill["currency"]}
+    else:
+        extra = {}
+    require(
+        not any(
+            r["kind"] == v.kind
+            and r.get("supplier") == extra.get("supplier")
+            and r.get("reference", "").casefold() == v.reference.casefold()
+            for r in rows
+        ),
+        "Reference already exists",
+    )
+    return {
+        "event_date": today()
+        if isinstance(v, (Transfer, Adjustment, MaterialReturn))
+        else str(v.event_date),
+        **extra,
+    }
+
+
+def supplier_balances(rows):
+    paid = defaultdict(D)
+    for row in rows:
+        if row["kind"] == "Supplier payment":
+            paid[row["bill"]] += D(row["amount"])
+    return [
+        {
+            "bill": r["revision"],
+            "receipt": r["receipt"],
+            "supplier": r["supplier"],
+            "reference": r["reference"],
+            "currency": r["currency"],
+            "due": r["due"],
+            "amount": r["amount"],
+            "paid": str(paid[r["revision"]]),
+            "balance": str(D(r["amount"]) - paid[r["revision"]]),
+        }
+        for r in rows
+        if r["kind"] == "Supplier bill"
+    ]
+
+
 def save(c, u, body):
     u.edit()
+    v = body.data
+    posted = (
+        isinstance(
+            v, (Receipt, Adjustment, MaterialReturn, SupplierBill, SupplierPayment)
+        )
+        or v.kind == "Material issue"
+    )
+    if posted:
+        _, closed = ledger.lock(c)
+        ledger.check_day(
+            v.received
+            if isinstance(v, Receipt)
+            else today()
+            if isinstance(v, (Adjustment, MaterialReturn))
+            else v.event_date,
+            closed,
+        )
     rows = all_rows(c)
     version = rows[-1]["revision"] if rows else 0
     if body.version != version:
         raise RuntimeError("Workspace changed. Refresh and retry.")
-    v = body.data
     extra = {}
     if v.kind in PROC:
         u.allow(u.full)
-        if isinstance(v, Supplier):
+        warehouse = Warehouse(rows) if not isinstance(v, (Supplier, Purchase)) else None
+        if isinstance(v, Location):
+            require(v.location not in warehouse.bins, "Bin already registered")
+        elif isinstance(
+            v, (Transfer, Adjustment, MaterialReturn, SupplierBill, SupplierPayment)
+        ):
+            extra = warehouse_action(u, v, rows, warehouse)
+        elif isinstance(v, Supplier):
             require(
                 not any(
                     r["kind"] == v.kind and r["name"].casefold() == v.name.casefold()
@@ -322,6 +576,11 @@ def save(c, u, body):
             }
         elif isinstance(v, Receipt):
             purchase = by_id(rows, v.purchase, "Purchase order")
+            require(v.bin in warehouse.bins, "Choose a registered bin")
+            require(
+                v.expiry is None or v.expiry >= v.received,
+                "Expiry cannot precede receipt",
+            )
             require(
                 v.quantity > 0 and str(v.received) <= today(),
                 "Check receipt quantity and date",
@@ -345,44 +604,16 @@ def save(c, u, body):
             purchase = by_id(rows, v.purchase, "Purchase order")
             order_line(c, u, v.order, v.line)
             need = bom_need(c, v.order, v.line, purchase["item"], purchase["unit"])
-            used = sum(
-                (
-                    D(r["quantity"])
-                    for r in rows
-                    if r["kind"] == "Stock reservation"
-                    and same_line(r, v)
-                    and stock_key(by_id(rows, r["purchase"], "Purchase order"))[1:]
-                    == stock_key(purchase)[1:]
-                ),
-                D(0),
-            )
-            released = sum(
-                (
-                    D(r["quantity"])
-                    for r in rows
-                    if r["kind"] == "Release reservation"
-                    and same_line(by_id(rows, r["reservation"], "Stock reservation"), v)
-                    and stock_key(
-                        by_id(
-                            rows,
-                            by_id(rows, r["reservation"], "Stock reservation")[
-                                "purchase"
-                            ],
-                            "Purchase order",
-                        )
-                    )[1:]
-                    == stock_key(purchase)[1:]
-                ),
-                D(0),
-            )
+            committed = material_commitment(rows, v.order, v.line, purchase)
             require(
-                v.quantity > 0 and used - released + v.quantity <= need,
+                v.quantity > 0 and committed + v.quantity <= need,
                 "Reservation exceeds BOM requirement",
             )
-            require(
-                stock(rows)[stock_key(purchase)]["available"] >= v.quantity,
-                "Insufficient available stock",
-            )
+            extra = {
+                "allocations": warehouse.allocate(
+                    purchase, v.quantity, v.receipt, v.bin
+                )
+            }
         else:
             reservation = by_id(rows, v.reservation, "Stock reservation")
             used = sum(
@@ -400,6 +631,26 @@ def save(c, u, body):
                 and str(v.event_date) <= today(),
                 "Check reservation balance and event date",
             )
+            if v.kind == "Material issue":
+                require(
+                    str(v.event_date) == today(),
+                    "Record warehouse issues on the current posting date",
+                )
+                purchase = by_id(rows, reservation["purchase"], "Purchase order")
+                target_order, target_line = reservation["order"], reservation["line"]
+                need = bom_need(
+                    c, target_order, target_line, purchase["item"], purchase["unit"]
+                )
+                require(
+                    material_commitment(rows, target_order, target_line, purchase)
+                    <= need,
+                    "Release excess reservations before issuing against the revised BOM",
+                )
+            extra = {
+                "allocations": warehouse.consume(
+                    v.reservation, v.quantity, issue=v.kind == "Material issue"
+                )
+            }
     else:
         o, line = order_line(c, u, v.order, v.line)
         line_rows = [r for r in rows if same_line(r, v)]
@@ -608,13 +859,22 @@ def read(c, u):
             (row["order"], row["line"], row["stage"], row["event_date"]), 0
         )
         row["variance"] = row["actual"] - row["target"]
+    warehouse = Warehouse(rows) if u.full else None
+    if warehouse:
+        for r in visible:
+            if r["kind"] == "Material issue":
+                r["allocations"] = warehouse.issued[r["revision"]]
     return {
         "version": rows[-1]["revision"] if rows else 0,
         "forms": forms,
+        "bins": sorted(warehouse.bins) if warehouse else [],
+        "lots": warehouse.balances() if warehouse else [],
+        "receipts": list(warehouse.lots.values()) if warehouse else [],
+        "supplier_balances": supplier_balances(rows) if warehouse else [],
         "rows": visible,
         "stock": [
             {k: str(v) if isinstance(v, D) else v for k, v in x.items()}
-            for x in stock(rows).values()
+            for x in stock(rows, warehouse).values()
         ]
         if u.full
         else [],
@@ -739,7 +999,28 @@ def bi(c, u):
                 )
                 for k in a:
                     a[k] += D(f[k])
+    procurement = all_rows(c) if u.full else []
+    warehouse = Warehouse(procurement) if u.full else None
+    books = (
+        ledger.report(c, procurement, warehouse, today(), detail=False)
+        if warehouse
+        else None
+    )
+    if books:
+        for item in books["summary"]:
+            value = sum(
+                (
+                    D(r["value"])
+                    for r in warehouse.balances()
+                    if r["currency"] == item["currency"]
+                ),
+                D(0),
+            )
+            item["warehouse_value"] = str(value)
+            item["inventory_difference"] = str(D(item["inventory"]) - value)
     return {
+        "accounting": books["summary"] if books else [],
+        "warehouse": warehouse.balances() if warehouse else [],
         "lines": entries,
         "factories": [
             {

@@ -34,6 +34,7 @@ import carrier
 import digest
 import file_store
 import gateway
+import ledger
 import mail_sync as mail
 import merch
 import office
@@ -56,6 +57,7 @@ from domain import (
     today,
 )
 from extract import extract, pdf_text
+from warehouse import Warehouse
 
 
 @asynccontextmanager
@@ -396,6 +398,7 @@ def workspace(c, user, orders):
         carrier_versions,
         register_versions,
         portal_versions,
+        ledger.settings(c)[0] if user.full else 0,
     ]
     alerts = {
         "login": user.login,
@@ -816,11 +819,26 @@ def merch_read(body: merch.Scope, user=current_user):
         rows = merch.history(c, key)
         bom = merch.current_bom(rows, info.get("qty"), info.get("currency"))
         cost = merch.find_kind(rows, "Costing")
-        stock = (
-            advanced.stock(advanced.all_rows(c)).values()
-            if body.order and user.full and bom
-            else ()
-        )
+        procurement = advanced.all_rows(c) if body.order and user.full else []
+        warehouse = Warehouse(procurement) if procurement else None
+        stock = advanced.stock(procurement, warehouse).values() if warehouse else ()
+        purchases = {
+            r["revision"]
+            for r in procurement
+            if r["kind"] == "Purchase order"
+            and r["order"] == body.order
+            and r["line"] == body.line
+        }
+        receipts = {
+            r["revision"]
+            for r in procurement
+            if r["kind"] == "Goods receipt" and r["purchase"] in purchases
+        }
+        vendor_bills = [
+            bill
+            for bill in advanced.supplier_balances(procurement)
+            if bill["receipt"] in receipts
+        ]
         availability = [
             {
                 "item": material["item"],
@@ -853,6 +871,17 @@ def merch_read(body: merch.Scope, user=current_user):
             if cost and bom and cost["bom"] == bom["revision"]
             else None,
             "availability": availability,
+            "lots": [
+                lot
+                for lot in warehouse.balances()
+                if any(
+                    (lot["item"], lot["unit"]) == (item["item"], item["unit"])
+                    for item in availability
+                )
+            ]
+            if warehouse
+            else [],
+            "supplier_bills": vendor_bills,
             "carrier": carrier_status,
             "finance_by_currency": merch.finance_summaries(rows, info.get("currency")),
             "forms": merch.forms,
@@ -886,7 +915,12 @@ def merch_print(body: merch.PrintRecord, user=current_user):
             ),
             None,
         )
-        require(row, "Choose a printable invoice")
+        require(
+            row
+            and row["revision"]
+            not in merch.corrected(merch.history(c, key), "Void invoice"),
+            "Choose an active printable invoice",
+        )
         account = user.order(c, body.order) if body.order else info
         content = merch.invoice_pdf(row, account, info)
     return Response(
@@ -910,6 +944,29 @@ def advanced_write(body: advanced.Write, request: Request, user=current_user):
         row = advanced.save(c, user, body)
         request.state.event = "Advanced / " + row["kind"]
         return row
+
+
+@app.get("/api/ledger")
+def ledger_read(user=current_user, end: date | None = None, start: date | None = None):
+    user.allow(user.full)
+    as_of = str(end) if end else today()
+    require(
+        as_of <= today() and (start is None or str(start) <= as_of),
+        "Check report date range",
+    )
+    with db.engine.connect() as c:
+        rows = advanced.all_rows(c)
+        return ledger.report(
+            c, rows, Warehouse(rows), as_of, str(start) if start else None
+        )
+
+
+@app.post("/api/ledger")
+def ledger_write(body: ledger.Write, request: Request, user=current_user):
+    with db.engine.begin() as c:
+        posted = ledger.save(c, user, body.data)
+        request.state.event = f"Ledger / {posted['kind']} / #{posted['id']}"
+        return posted
 
 
 @app.get("/api/bi")

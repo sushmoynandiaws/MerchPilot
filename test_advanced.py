@@ -548,3 +548,379 @@ def test_portal_buyer_approval_and_factory_progress(c):
     )
     actual = next(x for x in c.get("/api/data").json()["orders"] if x["id"] == o["id"])
     assert actual["lines"][idx]["counts"][stage] == count
+
+
+def test_lot_warehouse_and_accounting(c):
+    from decimal import Decimal
+
+    order = c.get("/api/data").json()["orders"][1]
+    oid = order["id"]
+    post(
+        c,
+        {
+            "kind": "BOM",
+            "materials": [
+                {
+                    "category": "Fabric",
+                    "item": "Knit",
+                    "supplier": "Test Mill",
+                    "unit": "kg",
+                    "consumption": "0.5",
+                    "rate": "4",
+                }
+            ],
+        },
+        order=oid,
+    )
+    write(
+        c,
+        {
+            "kind": "Supplier",
+            "name": "Test Mill",
+            "contact": "Office",
+            "category": "Fabric",
+        },
+    )
+    write(c, {"kind": "Warehouse bin", "location": "MAIN/A01", "name": "Fabric rack"})
+    po = write(
+        c,
+        {
+            "kind": "Purchase order",
+            "order": oid,
+            "reference": "TEXT-1",
+            "supplier": "Test Mill",
+            "item": "Knit",
+            "unit": "kg",
+            "quantity": "50",
+            "unit_price": "4",
+            "due": today(9),
+        },
+    )
+    receipt = write(
+        c,
+        {
+            "kind": "Goods receipt",
+            "purchase": po["revision"],
+            "reference": "GR-1",
+            "lot": "DYE-01",
+            "bin": "MAIN/RECEIVING",
+            "quantity": "30",
+            "received": today(),
+            "expiry": today(9),
+        },
+    )
+    transfer = {
+        "kind": "Bin transfer",
+        "receipt": receipt["revision"],
+        "from_bin": "MAIN/RECEIVING",
+        "to_bin": "MAIN/A01",
+        "quantity": "20",
+        "reference": "MOVE-1",
+    }
+    write(c, transfer)
+    reservation = write(
+        c,
+        {
+            "kind": "Stock reservation",
+            "purchase": po["revision"],
+            "order": oid,
+            "bin": "MAIN/A01",
+            "receipt": receipt["revision"],
+            "quantity": "15",
+        },
+    )
+    write(
+        c,
+        transfer
+        | {
+            "from_bin": "MAIN/A01",
+            "to_bin": "MAIN/RECEIVING",
+            "quantity": "6",
+            "reference": "MOVE-2",
+        },
+        422,
+    )
+    material_issue = write(
+        c,
+        {
+            "kind": "Material issue",
+            "reservation": reservation["revision"],
+            "event_date": today(),
+            "quantity": "5",
+        },
+    )
+    write(
+        c,
+        {
+            "kind": "Release reservation",
+            "reservation": reservation["revision"],
+            "event_date": today(),
+            "quantity": "2",
+        },
+    )
+
+    login(c, "reviewer")
+    material_return = {
+        "kind": "Material return",
+        "issue": material_issue["revision"],
+        "receipt": receipt["revision"],
+        "bin": "MAIN/RECEIVING",
+        "quantity": "2",
+        "reference": "RETURN-1",
+        "reason": "Unused material",
+    }
+    write(c, material_return)
+    write(c, material_return | {"reference": "RETURN-2", "quantity": "4"}, 422)
+    write(
+        c,
+        {
+            "kind": "Stock adjustment",
+            "receipt": receipt["revision"],
+            "bin": "MAIN/A01",
+            "direction": "Decrease",
+            "quantity": "2",
+            "reference": "COUNT-1",
+            "reason": "Count correction",
+        },
+    )
+    bill = write(
+        c,
+        {
+            "kind": "Supplier bill",
+            "receipt": receipt["revision"],
+            "reference": "BILL-1",
+            "quantity": "24",
+            "event_date": today(),
+            "due": today(30),
+        },
+    )
+    write(
+        c,
+        {
+            "kind": "Supplier bill",
+            "receipt": receipt["revision"],
+            "reference": "BILL-2",
+            "quantity": "7",
+            "event_date": today(),
+            "due": today(30),
+        },
+        422,
+    )
+    payment = {
+        "kind": "Supplier payment",
+        "bill": bill["revision"],
+        "reference": "PAY-1",
+        "amount": "40",
+        "event_date": today(),
+        "method": "Bank transfer",
+    }
+    write(c, payment)
+    write(c, payment | {"reference": "PAY-2", "amount": "60"}, 422)
+    supplier = c.post("/api/merch/read", json={"order": oid}).json()
+    assert Decimal(supplier["availability"][0]["available"]) == 17
+    assert Decimal(supplier["supplier_bills"][0]["balance"]) == 56
+    assert {r["bin"] for r in supplier["lots"]} == {"MAIN/A01", "MAIN/RECEIVING"}
+    bi = c.get("/api/bi").json()["accounting"][0]
+    assert Decimal(bi["inventory"]) == Decimal(bi["warehouse_value"]) == 100
+    assert Decimal(bi["balance_check"]) == Decimal(bi["inventory_difference"]) == 0
+    ledger = c.get("/api/ledger").json()
+    assert {r["memo"] for r in ledger["journal"]} == {
+        "Goods receipt",
+        "Material issue",
+        "Material return",
+        "Stock adjustment",
+        "Supplier bill",
+        "Supplier payment",
+    }
+    assert sum(Decimal(r["debit"]) - Decimal(r["credit"]) for r in ledger["trial"]) == 0
+
+
+def test_general_ledger_posting_and_close(c):
+    from decimal import Decimal
+
+    oid = c.get("/api/data").json()["orders"][1]["id"]
+    order = c.get("/api/data").json()["orders"][1]
+    invoice = {
+        "kind": "Financial invoice",
+        "invoice_type": "Buyer receivable",
+        "reference": "GL-SALE",
+        "party": order["buyer"],
+        "issued": today(-2),
+        "due": today(30),
+        "amount": "100",
+    }
+    record = post(c, invoice, order=oid)
+    assert (
+        c.post(
+            "/api/ledger",
+            json={
+                "data": {"kind": "Close period", "through": today(-1), "memo": "Test"}
+            },
+        ).status_code
+        == 403
+    )
+    login(c, "reviewer")
+    post(
+        c,
+        {
+            "kind": "Settlement",
+            "invoice_revision": record["revision"],
+            "transaction_ref": "CASH-1",
+            "event_date": today(-1),
+            "amount": "30",
+            "method": "Cash",
+        },
+        order=oid,
+    )
+    journal = {
+        "kind": "Journal",
+        "date": today(-2),
+        "currency": "USD",
+        "reference": "START-1",
+        "memo": "Opening funds",
+        "lines": [
+            {"account": "1000", "debit": "250"},
+            {"account": "3100", "credit": "250"},
+        ],
+    }
+    assert (
+        c.post(
+            "/api/ledger",
+            json={
+                "data": journal
+                | {
+                    "lines": [
+                        {"account": "1000", "debit": "249"},
+                        {"account": "3100", "credit": "250"},
+                    ]
+                }
+            },
+        ).status_code
+        == 422
+    )
+    posted = c.post("/api/ledger", json={"data": journal})
+    assert posted.is_success, posted.text
+    login(c, "manager")
+    locked = c.post(
+        "/api/ledger",
+        json={
+            "data": {
+                "kind": "Close period",
+                "through": today(-1),
+                "memo": "Close reviewed books",
+            }
+        },
+    )
+    assert locked.is_success
+    login(c, "reviewer")
+    post(c, invoice | {"reference": "BACKDATED"}, 422, order=oid)
+    assert (
+        c.post(
+            "/api/ledger", json={"data": journal | {"reference": "BACKDATED-J"}}
+        ).status_code
+        == 422
+    )
+    reversal = {
+        "kind": "Reverse journal",
+        "date": today(),
+        "journal": posted.json()["id"],
+        "reference": "REV-1",
+        "memo": "Fix opening entry",
+    }
+    assert c.post("/api/ledger", json={"data": reversal}).is_success
+    assert (
+        c.post(
+            "/api/ledger", json={"data": reversal | {"reference": "REV-2"}}
+        ).status_code
+        == 422
+    )
+    report = c.get("/api/ledger").json()
+    assert report["closed_through"] == today(-1)
+    balances = {
+        r["account"]: Decimal(r["debit"]) - Decimal(r["credit"])
+        for r in report["trial"]
+    }
+    assert balances["1000"] == 0 and balances["1010"] == 30 and balances["1100"] == 70
+    assert Decimal(report["summary"][0]["balance_check"]) == 0
+    prior = c.get("/api/ledger", params={"end": today(-1)}).json()
+    assert Decimal(prior["summary"][0]["assets"]) == 350
+
+
+def test_commercial_reversal_reconciles_subledger_and_trial_balance(c):
+    from decimal import Decimal
+
+    order = c.get("/api/data").json()["orders"][1]
+    scope = {"order": order["id"]}
+    login(c, "reviewer")
+    invoice = post(
+        c,
+        {
+            "kind": "Financial invoice",
+            "invoice_type": "Buyer receivable",
+            "reference": "CHECK-INV",
+            "party": order["buyer"],
+            "issued": today(-1),
+            "due": today(4),
+            "amount": "100",
+        },
+        **scope,
+    )
+    original_payment = {
+        "kind": "Settlement",
+        "invoice_revision": invoice["revision"],
+        "transaction_ref": "CHECK-PAY",
+        "event_date": today(-1),
+        "amount": "80",
+        "method": "Bank transfer",
+    }
+    paid = post(c, original_payment, **scope)
+    void = {
+        "kind": "Void invoice",
+        "target_revision": invoice["revision"],
+        "event_date": today(),
+        "reference": "VOID-INV",
+        "reason": "Duplicate invoice",
+    }
+    post(c, void, 422, **scope)
+    reverse = {
+        "kind": "Reverse settlement",
+        "target_revision": paid["revision"],
+        "event_date": today(),
+        "reference": "REV-PAY",
+        "reason": "Returned payment",
+    }
+    post(c, reverse, **scope)
+    post(c, reverse | {"reference": "REV-AGAIN"}, 422, **scope)
+    assert (
+        Decimal(c.post("/api/merch/read", json=scope).json()["finance"]["receivable"])
+        == 100
+    )
+    post(c, void, **scope)
+    post(
+        c,
+        original_payment | {"transaction_ref": "NEW-PAY", "event_date": today()},
+        422,
+        **scope,
+    )
+    assert (
+        c.post(
+            "/api/merch/print", json=scope | {"revision": invoice["revision"]}
+        ).status_code
+        == 422
+    )
+    assert (
+        Decimal(c.post("/api/merch/read", json=scope).json()["finance"]["receivable"])
+        == 0
+    )
+    assert all(
+        Decimal(r["debit"]) == Decimal(r["credit"]) == 0
+        for r in c.get("/api/ledger").json()["trial"]
+    )
+    assert (
+        Decimal(
+            c.get("/api/ledger", params={"end": today(-1)}).json()["summary"][0][
+                "assets"
+            ]
+        )
+        == 100
+    )

@@ -25,7 +25,9 @@ test("pre-order conversion, calendar, quality, follow-up, brief and assistant", 
   await tab("Inquiries");
   const monitor = await page.context().newPage();
   await monitor.goto("/#Follow-ups");
-  await expect(monitor.getByText("Open actions")).toBeVisible();
+  await expect(
+    monitor.getByText("Open actions", { exact: true }),
+  ).toBeVisible();
   await page.bringToFront();
   await click("New inquiry");
   await field("buyer").selectOption({ label: "Northline" });

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, timestamp, type Values } from "./data";
 import type { Panel } from "./work";
+import { GeneralLedger } from "./advanced";
 import "./merch.css";
 
 const labels: Values = {
@@ -76,6 +77,12 @@ function fileData(f: File) {
 }
 
 export function Merch(p: Panel) {
+  if (
+    p.screen === "Commercial & Finance" &&
+    p.id.full &&
+    location.hash.endsWith("/ledger")
+  )
+    return <GeneralLedger {...p} />;
   return <Workspace key={p.screen} {...p} />;
 }
 function Workspace(p: Panel) {
@@ -108,6 +115,8 @@ function Workspace(p: Panel) {
               "LC amendment",
               "Financial invoice",
               "Settlement",
+              "Reverse settlement",
+              "Void invoice",
             ]
           : screen === "Tech Pack"
             ? ["Tech pack", "Approve tech pack", "Generate BOM"]
@@ -157,6 +166,11 @@ function Workspace(p: Panel) {
       className={"stack merch " + (screen === "Mobile QC" ? "mobile-qc" : "")}
     >
       <div className="row">
+        {screen === "Commercial & Finance" && id.full && (
+          <button onClick={() => p.go("Commercial & Finance/ledger")}>
+            General ledger
+          </button>
+        )}
         {options.map((k) => (
           <button
             key={k}
@@ -263,7 +277,14 @@ function Sheet({
   const pack = last("Tech pack");
   const techs = rows.filter((r) => r.kind === "Tech pack");
   const samples = rows.filter((r) => r.kind === "Sample request");
-  const invoices = rows.filter((r) => r.kind === "Financial invoice");
+  const cancelled = new Set(
+    rows
+      .filter((r) => ["Void invoice", "Reverse settlement"].includes(r.kind))
+      .map((r) => r.target_revision),
+  );
+  const invoices = rows.filter(
+    (r) => r.kind === "Financial invoice" && !cancelled.has(r.revision),
+  );
   const credits = rows.filter((r) => r.kind === "Letter of credit");
   const financeByCurrency = Object.values(
     data.finance_by_currency || {},
@@ -309,7 +330,16 @@ function Sheet({
                     ? credits.map((x) => x.revision)
                     : k === "invoice_revision"
                       ? invoices.map((x) => x.revision)
-                      : null);
+                      : k === "target_revision"
+                        ? (kind === "Void invoice"
+                            ? invoices
+                            : rows.filter(
+                                (x) =>
+                                  x.kind === "Settlement" &&
+                                  !cancelled.has(x.revision),
+                              )
+                          ).map((x) => x.revision)
+                        : null);
       const numeric = ["number", "integer"].includes(t.type);
       const props = {
         name: k,
@@ -405,6 +435,8 @@ function Sheet({
       "Letter of credit",
       "LC amendment",
       "Settlement",
+      "Reverse settlement",
+      "Void invoice",
     ].includes(kind) ||
       id.role === "reviewer");
   const profiles: Values[] = data.profiles;
@@ -465,6 +497,24 @@ function Sheet({
         )}
         <button onClick={() => bump(refresh + 1)}>Refresh</button>
       </section>
+      {screen === "Commercial & Finance" && data.supplier_bills?.length > 0 && (
+        <section className="card sheet stack">
+          <h3>Material supplier balances</h3>
+          {data.supplier_bills.map((bill: Values) => (
+            <div className="facts" key={bill.bill}>
+              <strong>
+                {bill.reference} · {bill.supplier}
+              </strong>
+              <span>
+                {bill.currency} {bill.balance} outstanding · Due {bill.due}
+              </span>
+            </div>
+          ))}
+          <button onClick={() => go("Procurement")}>
+            Open supplier bills in Procurement
+          </button>
+        </section>
+      )}
       {kind === "Costing" && (
         <section className="card facts">
           <b>
@@ -740,6 +790,26 @@ function Sheet({
               </span>
             </div>
           ))}
+        </section>
+      )}
+      {screen === "BOM" && data.lots?.length > 0 && (
+        <section className="card sheet stack">
+          <h3>Matching lots and bins</h3>
+          {data.lots.map((lot: Values) => (
+            <div className="facts" key={lot.receipt + "-" + lot.bin}>
+              <strong>
+                {lot.item} · {lot.lot}
+              </strong>
+              <span>{lot.bin}</span>
+              <span>
+                {lot.available} {lot.unit} available{" "}
+                {lot.expired ? "· Expired" : ""}
+              </span>
+            </div>
+          ))}
+          <button onClick={() => go("Procurement")}>
+            Open warehouse register
+          </button>
         </section>
       )}
       {bookings.length > 0 && (
