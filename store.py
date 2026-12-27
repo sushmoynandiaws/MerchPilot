@@ -66,6 +66,27 @@ partners = Table(
     Column("contact", String),
     UniqueConstraint("kind", "name"),
 )
+partner_profiles = Table(
+    "partner_profiles",
+    meta,
+    Column("partner", Integer, primary_key=True),
+    Column("kind", String, nullable=False),
+    Column("name_key", String, nullable=False),
+    Column("code_key", String),
+    Column("version", Integer, nullable=False),
+    Column("body", JSON, nullable=False),
+    UniqueConstraint("kind", "name_key"),
+    UniqueConstraint("kind", "code_key"),
+)
+partner_events = Table(
+    "partner_events",
+    meta,
+    Column("id", Integer, primary_key=True),
+    Column("partner", Integer, nullable=False),
+    Column("version", Integer, nullable=False),
+    Column("body", JSON, nullable=False),
+    UniqueConstraint("partner", "version"),
+)
 orders = Table(
     "orders",
     meta,
@@ -109,15 +130,145 @@ def log(c, oid, version, actor, action, reason, previous, current, line=0, at=No
     )
 
 
+def partner_rows(c):
+    query = (
+        select(partners, partner_profiles.c.version, partner_profiles.c.body)
+        .outerjoin(partner_profiles, partner_profiles.c.partner == partners.c.id)
+        .order_by(partners.c.name)
+    )
+    return [
+        {
+            "id": r.id,
+            "name": r.name,
+            "kind": r.kind,
+            "contact": r.contact,
+            "version": r.version or 0,
+            "status": "Active",
+            "display_name": "",
+            "country": "",
+            "code": "",
+            **(r.body or {}),
+        }
+        for r in c.execute(query)
+    ]
+
+
+def require_partner(c, kind, name, active=True):
+    row = c.execute(
+        select(partners.c.id)
+        .where(partners.c.kind == kind, partners.c.name == name)
+        .with_for_update()
+    ).first()
+    if not row:
+        raise ValueError("Select an existing " + kind)
+    profile = c.scalar(
+        select(partner_profiles.c.body).where(partner_profiles.c.partner == row.id)
+    )
+    if active and profile and profile["status"] != "Active":
+        raise ValueError(kind + " is archived. Choose an active partner.")
+    return row.id
+
+
+def save_partner(c, data, actor, pid=None):
+    from domain import require
+
+    if pid is None:
+        name_key = " ".join(data.name.split()).casefold()
+        require(
+            not any(
+                r["kind"] == data.kind
+                and " ".join(r["name"].split()).casefold() == name_key
+                for r in partner_rows(c)
+            ),
+            "Partner already exists with this name",
+        )
+        pid = c.execute(
+            partners.insert().values(**data.model_dump())
+        ).inserted_primary_key[0]
+        profile = {"display_name": "", "country": "", "code": "", "status": "Active"}
+        previous = {}
+        version = 1
+        name, kind, contact, reason = (
+            data.name,
+            data.kind,
+            data.contact,
+            "Partner created",
+        )
+    else:
+        row = c.execute(
+            select(partners).where(partners.c.id == pid).with_for_update()
+        ).first()
+        if not row:
+            raise LookupError("Partner not found")
+        previous = next(r for r in partner_rows(c) if r["id"] == pid)
+        if previous["version"] != data.version:
+            raise RuntimeError("Partner changed. Refresh before saving.")
+        name, kind, contact, reason = row.name, row.kind, data.contact, data.reason
+        name_key = " ".join(name.split()).casefold()
+        profile = data.model_dump(include={"display_name", "country", "code", "status"})
+        if profile["code"]:
+            require(
+                not any(
+                    r["id"] != pid
+                    and r["kind"] == kind
+                    and r["code"].casefold() == profile["code"].casefold()
+                    for r in partner_rows(c)
+                ),
+                "Partner code is already assigned",
+            )
+        version = data.version + 1
+        c.execute(partners.update().where(partners.c.id == pid).values(contact=contact))
+    values = {
+        "version": version,
+        "body": profile,
+        "code_key": profile["code"].casefold() or None,
+    }
+    if version == 1:
+        c.execute(
+            partner_profiles.insert().values(
+                partner=pid, kind=kind, name_key=name_key, **values
+            )
+        )
+    elif (
+        c.execute(
+            partner_profiles.update()
+            .where(
+                partner_profiles.c.partner == pid,
+                partner_profiles.c.version == version - 1,
+            )
+            .values(**values)
+        ).rowcount
+        != 1
+    ):
+        raise RuntimeError("Partner changed. Refresh before saving.")
+    current = {
+        "id": pid,
+        "name": name,
+        "kind": kind,
+        "contact": contact,
+        "version": version,
+        **profile,
+    }
+    c.execute(
+        partner_events.insert().values(
+            partner=pid,
+            version=version,
+            body={
+                "before": previous,
+                "after": current,
+                "reason": reason,
+                "by": actor,
+                "at": now(),
+            },
+        )
+    )
+    return current
+
+
 def create(c, data, actor):
     o = new_order(data, actor)
     for kind, name in [("Buyer", data.buyer), ("Factory", data.factory)]:
-        if not c.scalar(
-            select(partners.c.id).where(
-                partners.c.kind == kind, partners.c.name == name
-            )
-        ):
-            raise ValueError("Select an existing " + kind)
+        require_partner(c, kind, name)
     oid = c.execute(
         orders.insert().values(
             body=o,

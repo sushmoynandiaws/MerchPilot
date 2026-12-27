@@ -1,5 +1,7 @@
 """Validate workbooks against the current order book before any commit."""
 
+import hashlib
+import json
 import os
 from collections import Counter, defaultdict
 from datetime import date, datetime
@@ -11,9 +13,10 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from pydantic import ValidationError
+from sqlalchemy import JSON, Column, Integer, Table, select
 
 import store as db
-from domain import Line, NewOrder, require, today
+from domain import Line, NewOrder, now, require, today
 
 HEAD = [
     "Buyer",
@@ -32,6 +35,28 @@ HEAD = [
     "Line total",
 ]
 MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+batches = Table(
+    "excel_import_batches",
+    db.meta,
+    Column("id", Integer, primary_key=True),
+    Column("body", JSON, nullable=False),
+)
+
+
+def recent_batches(c, u):
+    items = []
+    for row in c.execute(select(batches).order_by(batches.c.id.desc()).limit(150)):
+        body = row.body
+        if u.full or (
+            body["login"] == u.login
+            and all(u.can_see(o["buyer"]) for o in body["created"])
+        ):
+            items.append(
+                {k: v for k, v in body.items() if k != "login"} | {"id": row.id}
+            )
+        if len(items) == 30:
+            break
+    return items
 
 
 def workbook(sheets):
@@ -43,7 +68,7 @@ def workbook(sheets):
             rows = [{"Status": "No records in this period"}]
         sheet.append(list(rows[0]))
         for item in rows:
-            sheet.append(list(item.values()))
+            sheet.append([item.get(key) for key in rows[0]])
         widths = [14] * len(rows[0])
         for i, row in enumerate(sheet.rows):
             for j, cell in enumerate(row):
@@ -177,12 +202,14 @@ def parse_sizes(raw):
     return values
 
 
-def inspect(c, u, raw, commit=False):
+def inspect(
+    c, u, raw, commit=False, preview=None, strict=False, filename="Workbook.xlsx"
+):
     u.allow(not u.masked)
     if commit:
         u.edit()
     data = rows(raw)
-    partners = {(p.kind, p.name) for p in c.execute(db.partners.select())}
+    partners = {(r["kind"], r["name"]): r for r in db.partner_rows(c)}
     existing = {(o["buyer"].casefold(), o["ref"].casefold()): o for o in u.orders(c)}
 
     def key(r):
@@ -207,6 +234,11 @@ def inspect(c, u, raw, commit=False):
             errors.append("Unknown or unassigned buyer")
         if ("Factory", r["Factory"]) not in partners:
             errors.append("Unknown factory")
+        if not old:
+            for kind in ("Buyer", "Factory"):
+                partner = partners.get((kind, r[kind]))
+                if partner and partner["status"] == "Archived":
+                    errors.append(kind + " is archived")
         try:
             line = Line(
                 style=r["Style"],
@@ -278,6 +310,7 @@ def inspect(c, u, raw, commit=False):
                 "PO": r["PO"][:100],
                 "Buyer": r["Buyer"][:100],
                 "Style": r["Style"][:100],
+                "Order ID": old["id"] if old else None,
                 "Status": "Exception" if errors else "Matched" if old else "Ready",
                 "Details": " | ".join(errors)
                 or ("Already recorded" if old else "New order line"),
@@ -301,12 +334,66 @@ def inspect(c, u, raw, commit=False):
             lines=[line for _, line in items],
         )
         ready.append(order)
-    if commit:
-        require(ready, "No new valid orders. Refresh the preview.")
-        for order in ready:
-            db.create(c, order, u.actor)
-    return {
+    exceptions = sum(r["Status"] in ("Exception", "Blocked") for r in results)
+    digest = hashlib.sha256(raw).hexdigest()
+    fingerprint = hashlib.sha256(
+        (digest + json.dumps(results, sort_keys=True)).encode()
+    ).hexdigest()
+    result = {
         "rows": results,
         "orders": len(ready),
-        "exceptions": sum(r["Status"] in ("Exception", "Blocked") for r in results),
+        "exceptions": exceptions,
+        "preview": fingerprint,
     }
+    if commit:
+        if preview is not None and preview != fingerprint:
+            raise RuntimeError(
+                "Workbook or ERP records changed. Check the workbook again before importing."
+            )
+        require(
+            not strict or not exceptions,
+            "Resolve workbook exceptions before importing in all-or-nothing mode",
+        )
+        require(ready, "No new valid orders. Refresh the preview.")
+        for kind, name in sorted(
+            {
+                pair
+                for order in ready
+                for pair in (("Buyer", order.buyer), ("Factory", order.factory))
+            }
+        ):
+            db.require_partner(c, kind, name)
+        batch = {
+            "digest": digest,
+            "file": filename,
+            "checked": len(results),
+            "exceptions": exceptions,
+            "login": u.login,
+            "by": u.actor,
+            "at": now(),
+            "created": [],
+        }
+        bid = c.execute(batches.insert().values(body=batch)).inserted_primary_key[0]
+        created = {}
+        for order in ready:
+            order.text = f"Excel batch #{bid} · {order.ref}"
+            oid = db.create(c, order, u.actor)
+            batch["created"].append(
+                {
+                    "id": oid,
+                    "ref": order.ref,
+                    "buyer": order.buyer,
+                    "lines": len(order.lines),
+                }
+            )
+            created[(order.buyer.casefold(), order.ref.casefold())] = oid
+        c.execute(batches.update().where(batches.c.id == bid).values(body=batch))
+        for (_, raw_row), entry in zip(data, results, strict=True):
+            if entry["Status"] == "Ready":
+                entry.update(
+                    Status="Imported",
+                    Details=f"Imported in batch #{bid}",
+                    **{"Order ID": created[key(raw_row)[:2]]},
+                )
+        result.update(batch=bid, created=batch["created"])
+    return result

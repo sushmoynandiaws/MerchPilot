@@ -78,15 +78,13 @@ def save_account(c, v):
         ),
         "Choose a separate portal login",
     )
-    require(
-        c.scalar(
-            select(db.partners.c.id).where(
-                db.partners.c.kind == v.role, db.partners.c.name == v.partner
-            )
-        ),
-        "Choose a registered buyer or factory",
-    )
     row = c.execute(select(accounts).where(accounts.c.login == v.login)).first()
+    reassigned = (
+        not row or row.info["partner"] != v.partner or row.info["role"] != v.role
+    )
+    db.require_partner(
+        c, v.role, v.partner, active=reassigned or (v.active and not row.info["active"])
+    )
     if (row.info["version"] if row else 0) != v.version:
         raise RuntimeError("Portal account changed. Refresh.")
     info = {**v.model_dump(exclude={"password"}), "version": v.version + 1}

@@ -5,7 +5,7 @@ import os
 import secrets
 import time
 from contextlib import asynccontextmanager
-from datetime import date, timedelta
+from datetime import date
 from threading import Event, Thread
 from typing import Literal
 
@@ -52,6 +52,7 @@ from domain import (
     Model,
     NewOrder,
     Partner,
+    PartnerUpdate,
     now,
     require,
     role_names,
@@ -388,6 +389,11 @@ def workspace(c, user, orders):
             )
     versions = [
         today(),
+        [
+            (p["id"], p["version"])
+            for p in db.partner_rows(c)
+            if not user.masked and (p["kind"] == "Factory" or user.can_see(p["name"]))
+        ],
         user.login,
         str(user),
         user.masked,
@@ -427,11 +433,9 @@ def data(user=current_user):
         orders = user.orders(c)
         ids = [o["id"] for o in orders]
         partners = [
-            dict(p)
-            for p in c.execute(
-                select(db.partners).order_by(db.partners.c.name)
-            ).mappings()
-            if (p.kind == "Factory" or user.can_see(p.name))
+            p
+            for p in db.partner_rows(c)
+            if p["kind"] == "Factory" or user.can_see(p["name"])
         ]
         if user.masked:
             partners = []
@@ -467,6 +471,7 @@ def data(user=current_user):
             "orders": orders,
             "masked": user.masked,
             "partners": partners,
+            "importBatches": office.recent_batches(c, user) if not user.masked else [],
             "labels": {
                 k: v
                 for k, v in LABEL.items()
@@ -487,13 +492,36 @@ def history(oid: int, user=current_user):
 
 
 @app.post("/api/partners")
-def add(body: Partner, user=current_user):
+def add(body: Partner, request: Request, user=current_user):
     if user == "manager":
         raise PermissionError("Read only")
     user.allow(user.full)
     with db.engine.begin() as c:
-        c.execute(db.partners.insert().values(**body.model_dump()))
-    return {"ok": True}
+        partner = db.save_partner(c, body, user.actor)
+    request.state.event = f"Created {partner['kind']} partner #{partner['id']}"
+    return partner
+
+
+@app.post("/api/partners/{pid}")
+def update_partner(pid: int, body: PartnerUpdate, request: Request, user=current_user):
+    user.allow(user.full and user in ("reviewer", "manager"))
+    with db.engine.begin() as c:
+        partner = db.save_partner(c, body, user.actor, pid)
+    request.state.event = f"Partner #{pid} revised"
+    return partner
+
+
+@app.get("/api/partners/{pid}/history")
+def partner_history(pid: int, user=current_user):
+    user.allow(user.full)
+    with db.engine.connect() as c:
+        return list(
+            c.scalars(
+                select(db.partner_events.c.body)
+                .where(db.partner_events.c.partner == pid)
+                .order_by(db.partner_events.c.version.desc())
+            )
+        )
 
 
 @app.post("/api/orders")
@@ -545,30 +573,67 @@ def parse(
 class Report(Model):
     ids: list[int]
     end: date
-    days: Literal[1, 7]
-    format: Literal["json", "pdf", "xlsx"]
+    days: Literal[1, 7, 30] = 1
+    start: date | None = None
+    view: Literal[
+        "Monitoring", "Production movements", "Data exceptions", "Milestones"
+    ] = "Monitoring"
+    format: Literal["json", "pdf", "xlsx", "csv"]
+    preview: str | None = None
 
 
 @app.post("/api/report")
 def report(q: Report, request: Request, user=current_user):
     user.allow(not user.masked)
-    request.state.event = f"Report {q.format} • {q.days}d • {q.end}"
-    start = (q.end - timedelta(days=q.days - 1)).isoformat()
+    request.state.event = f"Report {q.view} • {q.format} • {q.end}"
+    first = q.start or date.fromordinal(max(1, q.end.toordinal() - q.days + 1))
+    require(
+        first <= q.end and (q.end - first).days <= 366,
+        "Choose a date range of up to 367 days",
+    )
+    start = first.isoformat()
     end = q.end.isoformat()
     with db.engine.connect() as c:
         orders = [o for o in user.orders(c) if o["id"] in q.ids]
-        log = c.execute(
-            select(db.events).where(db.events.c.oid.in_(q.ids)).order_by(db.events.c.id)
+        ids = [o["id"] for o in orders]
+        events = c.execute(
+            select(db.events).where(db.events.c.oid.in_(ids)).order_by(db.events.c.id)
         ).mappings()
-        result = reports.rows(orders, log, start, end)
-    title = f"MerchPilot   /   {start} to {end}   /   Asia/Dhaka"
+        checks = (
+            ops.quality(orders, db.partner_rows(c))
+            if q.view == "Data exceptions"
+            else []
+        )
+        milestones = (
+            (
+                ops.calendar(orders)
+                + advanced.milestone_calendar(orders, advanced.all_rows(c))
+            )
+            if q.view == "Milestones"
+            else []
+        )
+        result, links = reports.dataset(
+            q.view, orders, events, start, end, checks, milestones
+        )
+    label = f"{q.view}   /   " if q.view != "Monitoring" else ""
+    period = (
+        "Current exceptions" if q.view == "Data exceptions" else f"{start} to {end}"
+    )
+    title = f"MerchPilot   /   {label}{period}   /   Asia/Dhaka"
+    fingerprint = hashlib.sha256(
+        json.dumps([title, result, links], sort_keys=True).encode()
+    ).hexdigest()
     if q.format == "json":
-        return {"title": title, "rows": result}
+        return {"title": title, "rows": result, "links": links, "preview": fingerprint}
+    if q.preview and q.preview != fingerprint:
+        raise RuntimeError("Report changed. Refresh the preview before exporting.")
     if not result:
         raise ValueError("No report rows in this period")
     mime = (
         "application/pdf"
         if q.format == "pdf"
+        else "text/csv"
+        if q.format == "csv"
         else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     )
     return Response(
@@ -1115,7 +1180,7 @@ def work(user=current_user):
         if not user.masked:
             result.update(
                 inquiries=pipeline,
-                quality=ops.quality(orders),
+                quality=ops.quality(orders, db.partner_rows(c)),
                 tasks=ops.worklist(orders, pipeline, milestones),
                 letters=digest.listing(c, user, "mail"),
                 reports=digest.listing(c, user, "reports"),
@@ -1213,10 +1278,17 @@ def excel(
     request: Request,
     file: UploadFile,
     user=current_user,
+    preview: str | None = Form(None),
+    strict: bool = Form(False),
 ):
     raw = file.file.read(3000001)
+    filename = (
+        (file.filename or "Workbook.xlsx").replace("\\", "/").rsplit("/", 1)[-1][:160]
+    )
     with db.engine.begin() as c:
-        result = office.inspect(c, user, raw, action == "import")
+        result = office.inspect(
+            c, user, raw, action == "import", preview, strict, filename
+        )
     if action == "exceptions":
         return office.download(
             {
@@ -1227,7 +1299,9 @@ def excel(
             "MerchPilot-exceptions",
         )
     if action == "import":
-        request.state.event = f"Excel import • {result['orders']} new orders"
+        request.state.event = (
+            f"Excel batch #{result['batch']} • {result['orders']} new orders"
+        )
     return result
 
 

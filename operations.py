@@ -90,14 +90,7 @@ def save_inquiry(c, u, v):
     require(not old or old["buyer"] == v.buyer, "Keep the original buyer")
     for kind, name in (("Buyer", v.buyer), ("Factory", v.factory)):
         if name:
-            require(
-                c.scalar(
-                    select(db.partners.c.id).where(
-                        db.partners.c.kind == kind, db.partners.c.name == name
-                    )
-                ),
-                f"Choose a registered {kind}",
-            )
+            db.require_partner(c, kind, name, active=old.get(kind.lower()) != name)
     if v.stage in ("Quotation", "Negotiation", "Sample") or v.quote is not None:
         require(
             v.factory and v.quote is not None,
@@ -347,9 +340,10 @@ def worklist(orders, inquiries=(), milestones=()):
     return sorted(entries, key=lambda x: x["due"])
 
 
-def quality(orders):
+def quality(orders, partners=None):
     rows = []
     seen = set()
+    masters = {(m["kind"], m["name"]): m for m in (partners or [])}
     for o in orders:
         for i, l in enumerate(o["lines"]):
             key = tuple(
@@ -357,12 +351,26 @@ def quality(orders):
                 for s in (o["buyer"], o["ref"], l["style"], l["color"])
             )
             flags = [
-                {"category": j["category"], "detail": j["title"]}
+                {
+                    "category": j["category"],
+                    "detail": j["title"],
+                    "key": j["key"],
+                    "owner": j["owner"],
+                    "due": j["due"],
+                    "next": j["next"],
+                    "overdue": bool(j["overdue"]),
+                }
                 for j in l["issues"]
-                if j["category"] in ("Missing", "Conflict")
+                if j["category"] in ("Missing", "Conflict", "Approval")
             ]
             if key in seen:
-                flags.append({"category": "Duplicate", "detail": "Repeated PO line"})
+                flags.append(
+                    {
+                        "category": "Duplicate",
+                        "detail": "Repeated PO line",
+                        "next": "Compare style and colour on this PO.",
+                    }
+                )
             seen.add(key)
             signatures = set()
             for doc in l["docs"]:
@@ -379,9 +387,39 @@ def quality(orders):
                         {
                             "category": "Duplicate",
                             "detail": f"Repeated evidence #{doc['id']}",
+                            "key": f"archive{doc['id']}",
+                            "next": "Compare the evidence and reject the duplicate if it is unverified.",
                         }
                     )
                 signatures.add(sig)
+            if partners is not None:
+                complete = l["counts"]["Shipped"] >= l["confirmed"].get(
+                    "qty", l["buyer"]["qty"]
+                )
+                for k in ("Buyer", "Factory"):
+                    name = o[k.lower()]
+                    master = masters.get((k, name))
+                    if master is None:
+                        flags.append(
+                            {
+                                "category": "Master data",
+                                "detail": f"{k} is missing from Partners",
+                                "next": f"Review partner record for {name}.",
+                            }
+                        )
+                    elif master["status"] == "Archived" and not complete:
+                        flags.append(
+                            {
+                                "category": "Master data",
+                                "detail": f"{k} archived on open PO",
+                                "next": "Review existing commitments in Partners.",
+                                "partner": master["id"],
+                            }
+                        )
+            for flag in flags:
+                flag.setdefault("owner", o["owner"])
+                flag.setdefault("due", None)
+                flag.setdefault("overdue", False)
             rows.append({"oid": o["id"], "line": i, "flags": flags})
     return rows
 

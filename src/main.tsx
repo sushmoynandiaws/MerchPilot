@@ -53,6 +53,7 @@ import {
   summary,
   offset,
   type Identity,
+  type Partner,
   type Order,
   type Data,
   type Line,
@@ -392,7 +393,20 @@ function App() {
     : null;
   const [period, periodSet] = useState(1),
     [end, endSet] = useState(""),
-    [report, setReport] = useState<{ title: string; rows: Values[] }>();
+    [first, setFirst] = useState(""),
+    [reportView, setReportView] = useState(
+      decodeURIComponent(location.hash) === "#Reports/Data exceptions"
+        ? "Data exceptions"
+        : "Monitoring",
+    ),
+    [report, setReport] = useState<{
+      title: string;
+      rows: Values[];
+      links: [number, number][];
+      preview: string;
+    }>();
+  const [partnerType, setPartnerType] = useState("All"),
+    [partnerStatus, setPartnerStatus] = useState("All");
   const current =
       screen === "Orders" ? d?.orders.find((o) => o.id === +num) : undefined,
     l = current?.lines[+line];
@@ -401,6 +415,14 @@ function App() {
     review = role === "reviewer";
   const nextStatus = useRef("All");
   const go = (s: string, state = "All") => {
+    if (s === "Reports/Data exceptions") {
+      setReportView("Data exceptions");
+      filter({});
+    }
+    if (s.startsWith("Partners/")) {
+      setPartnerType("All");
+      setPartnerStatus("All");
+    }
     nextStatus.current = state;
     location.hash = s;
     setMobile(false);
@@ -573,12 +595,14 @@ function App() {
         .then((r) => {
           if (alive) setReport(r);
         })
-        .catch((e) => fail(e.message));
+        .catch((e) => {
+          if (alive) fail(e.message);
+        });
       return () => {
         alive = false;
       };
     }
-  }, [d, screen, filters, period, end]);
+  }, [d, screen, filters, period, end, first, reportView]);
   if (!d || !id?.role)
     return (
       <div className="login">
@@ -790,8 +814,11 @@ function App() {
   function reportRequest(format: string) {
     return {
       ids: orders.map((o) => o.id),
-      days: period,
+      days: period || 1,
+      ...(period === 0 && first ? { start: first } : {}),
       end: end || d!.today,
+      view: reportView,
+      ...(format !== "json" && report ? { preview: report.preview } : {}),
       format,
     };
   }
@@ -1765,52 +1792,141 @@ function App() {
                 </section>
               )}
               {screen === "Partners" && (
-                <section className="card scroll">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Name</th>
-                        <th>Type</th>
-                        <th>Contact</th>
-                        <th>Orders</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {d.partners.map((p) => (
-                        <tr key={p.kind + p.name}>
-                          <td>
-                            <strong>{p.name}</strong>
-                          </td>
-                          <td>
-                            <Badge
-                              text={p.kind}
-                              tone={p.kind === "Buyer" ? "blue" : "green"}
-                            />
-                          </td>
-                          <td>{p.contact || "—"}</td>
-                          <td>
-                            <button
-                              className="link"
-                              onClick={() => {
-                                filter({ [p.kind.toLowerCase()]: p.name });
-                                go("Orders");
-                              }}
-                            >
-                              {
-                                d.orders.filter(
-                                  (o) =>
-                                    o[
-                                      p.kind === "Buyer" ? "buyer" : "factory"
-                                    ] === p.name,
-                                ).length
-                              }{" "}
-                              orders <ChevronRight />
-                            </button>
-                          </td>
+                <section className="card">
+                  <div className="heading">
+                    <input
+                      type="search"
+                      aria-label="Search partners"
+                      placeholder="Name, code or country"
+                      value={query}
+                      onChange={(e) => search(e.target.value)}
+                    />
+                    <div className="row">
+                      <select
+                        aria-label="Partner type"
+                        value={partnerType}
+                        onChange={(e) => setPartnerType(e.target.value)}
+                      >
+                        {["All", "Buyer", "Factory"].map((x) => (
+                          <option key={x}>{x}</option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label="Partner status"
+                        value={partnerStatus}
+                        onChange={(e) => setPartnerStatus(e.target.value)}
+                      >
+                        {["All", "Active", "Archived"].map((x) => (
+                          <option key={x}>{x}</option>
+                        ))}
+                      </select>
+                      {+num > 0 && (
+                        <button onClick={() => go("Partners")}>
+                          Show all partners
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          {[
+                            "Partner",
+                            "Type",
+                            "Status",
+                            "Contact",
+                            "Orders",
+                            "",
+                          ].map((h) => (
+                            <th key={h}>{h}</th>
+                          ))}
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {d.partners
+                          .filter(
+                            (p) =>
+                              (!+num || p.id === +num) &&
+                              (partnerType === "All" ||
+                                p.kind === partnerType) &&
+                              (partnerStatus === "All" ||
+                                p.status === partnerStatus) &&
+                              [p.name, p.display_name, p.code, p.country]
+                                .join(" ")
+                                .toLowerCase()
+                                .includes(query.toLowerCase().trim()),
+                          )
+                          .map((p) => {
+                            const related = d.orders.filter(
+                              (o) =>
+                                o[p.kind === "Buyer" ? "buyer" : "factory"] ===
+                                p.name,
+                            );
+                            const openOrders = related.filter((o) =>
+                              o.lines.some(
+                                (l) =>
+                                  l.counts.Shipped <
+                                  (l.confirmed.qty || l.buyer.qty),
+                              ),
+                            ).length;
+                            return (
+                              <tr key={p.id}>
+                                <td>
+                                  <strong>{p.display_name || p.name}</strong>
+                                  <small>
+                                    {[
+                                      p.display_name && p.name,
+                                      p.code,
+                                      p.country,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" · ")}
+                                  </small>
+                                </td>
+                                <td>{p.kind}</td>
+                                <td>
+                                  <Badge
+                                    text={p.status}
+                                    tone={
+                                      p.status === "Active" ? "green" : "gray"
+                                    }
+                                  />
+                                </td>
+                                <td>{p.contact || "—"}</td>
+                                <td>
+                                  <button
+                                    className="link"
+                                    onClick={() => {
+                                      filter({
+                                        [p.kind.toLowerCase()]: p.name,
+                                      });
+                                      go("Orders");
+                                    }}
+                                  >
+                                    {related.length} orders <ChevronRight />
+                                  </button>
+                                  <small>{openOrders} open</small>
+                                </td>
+                                <td>
+                                  {id.full && (
+                                    <button
+                                      onClick={() =>
+                                        showModal("Partner details", {
+                                          partner: p,
+                                        })
+                                      }
+                                    >
+                                      Details
+                                    </button>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                      </tbody>
+                    </table>
+                  </div>
                 </section>
               )}
               {screen === "Reports" && (
@@ -1824,19 +1940,51 @@ function App() {
                       >
                         <option value={1}>Daily</option>
                         <option value={7}>Weekly</option>
+                        <option value={30}>30 days</option>
+                        <option value={0}>Custom range</option>
                       </select>
+                      <label className="inline">
+                        Report
+                        <select
+                          aria-label="Report type"
+                          value={reportView}
+                          onChange={(e) => setReportView(e.target.value)}
+                        >
+                          {[
+                            "Monitoring",
+                            "Production movements",
+                            "Data exceptions",
+                            "Milestones",
+                          ].map((v) => (
+                            <option key={v}>{v}</option>
+                          ))}
+                        </select>
+                      </label>
+                      {period === 0 && (
+                        <label className="inline">
+                          Starting
+                          <input
+                            type="date"
+                            value={first}
+                            max={end || d.today}
+                            onChange={(e) => setFirst(e.target.value)}
+                          />
+                        </label>
+                      )}
                       <label className="inline">
                         Ending
                         <input
                           type="date"
                           value={end || d.today}
-                          max={d.today}
+                          max={
+                            reportView === "Milestones" ? undefined : d.today
+                          }
                           onChange={(e) => endSet(e.target.value)}
                         />
                       </label>
                     </div>
                     <div className="row">
-                      {["xlsx", "pdf"].map((f) => (
+                      {["xlsx", "pdf", "csv"].map((f) => (
                         <button
                           key={f}
                           disabled={!report?.rows.length || busy}
@@ -1860,6 +2008,7 @@ function App() {
                               {Object.keys(report.rows[0]).map((k) => (
                                 <th key={k}>{k}</th>
                               ))}
+                              <th>Open</th>
                             </tr>
                           </thead>
                           <tbody>
@@ -1870,6 +2019,27 @@ function App() {
                                     {v}
                                   </td>
                                 ))}
+                                <td>
+                                  <button
+                                    className="link"
+                                    onClick={() => {
+                                      const [oid, idx] = report.links[i];
+                                      const selected = d.orders.find(
+                                        (o) => o.id === oid,
+                                      );
+                                      if (selected)
+                                        detail(
+                                          selected,
+                                          idx,
+                                          reportView === "Production movements"
+                                            ? "Production"
+                                            : "Verification",
+                                        );
+                                    }}
+                                  >
+                                    Order
+                                  </button>
+                                </td>
                               </tr>
                             ))}
                           </tbody>
@@ -1963,6 +2133,20 @@ function App() {
                   detail(o);
                 }}
               />
+            ) : modal === "Partner details" ? (
+              <PartnerDetails
+                partner={selected.partner}
+                editable={review || role === "manager"}
+                busy={busy}
+                save={(body) =>
+                  attempt(async () => {
+                    await api("partners/" + selected.partner.id, body);
+                    await reload();
+                    open("");
+                    notify("Partner saved");
+                  })
+                }
+              />
             ) : (
               <Forms
                 {...{
@@ -1982,7 +2166,7 @@ function App() {
                   let fresh = await reload();
                   open("");
                   notify("Saved");
-                  if (res.id) {
+                  if (path === "orders" && res.id) {
                     reset();
                     detail(fresh.orders.find((o) => o.id === res.id)!);
                   }
@@ -1992,6 +2176,127 @@ function App() {
           </div>
         </Modal>
       )}
+    </div>
+  );
+}
+function PartnerDetails({
+  partner: p,
+  editable,
+  busy,
+  save,
+}: {
+  partner: Partner;
+  editable: boolean;
+  busy: boolean;
+  save: (body: Values) => void;
+}) {
+  const [history, set] = useState<Values[]>(),
+    [error, fail] = useState("");
+  useEffect(() => {
+    let active = true;
+    api("partners/" + p.id + "/history")
+      .then((rows) => {
+        if (active) set(rows);
+      })
+      .catch((e) => {
+        if (active) fail(e.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [p.id]);
+  return (
+    <div className="stack">
+      <h3>{p.name}</h3>
+      <form
+        className="stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save({
+            version: p.version,
+            ...Object.fromEntries(new FormData(e.currentTarget)),
+          });
+        }}
+      >
+        <div className="grid">
+          <label>
+            Display name
+            <input
+              name="display_name"
+              defaultValue={p.display_name}
+              maxLength={90}
+              disabled={!editable}
+            />
+          </label>
+          <label>
+            Code
+            <input
+              name="code"
+              defaultValue={p.code}
+              maxLength={32}
+              disabled={!editable}
+            />
+          </label>
+          <label>
+            Country
+            <input
+              name="country"
+              defaultValue={p.country}
+              maxLength={56}
+              disabled={!editable}
+            />
+          </label>
+          <label>
+            Contact
+            <input
+              name="contact"
+              defaultValue={p.contact}
+              maxLength={180}
+              disabled={!editable}
+            />
+          </label>
+          <label>
+            Status
+            <select name="status" defaultValue={p.status} disabled={!editable}>
+              <option>Active</option>
+              <option>Archived</option>
+            </select>
+          </label>
+        </div>
+        {editable && (
+          <>
+            <label>
+              Reason for change
+              <input name="reason" required maxLength={90} />
+            </label>
+            <p>
+              Archived partners stay on their existing orders. New orders
+              require active partners.
+            </p>
+            <button className="primary" disabled={busy}>
+              Save partner
+            </button>
+          </>
+        )}
+      </form>
+      <h3>Change history</h3>
+      {error && <p role="alert">{error}</p>}
+      {history?.length === 0 && <p>No recorded changes.</p>}
+      {history?.map((r) => (
+        <details key={r.after.version}>
+          <summary>
+            {r.reason} · {r.by} · {r.at.slice(0, 10)}
+          </summary>
+          {["display_name", "code", "country", "contact", "status"]
+            .filter((k) => r.before[k] !== r.after[k])
+            .map((k) => (
+              <p key={k}>
+                {k.replaceAll("_", " ")} · {r.before[k] || "—"} →{" "}
+                {r.after[k] || "—"}
+              </p>
+            ))}
+        </details>
+      ))}
     </div>
   );
 }

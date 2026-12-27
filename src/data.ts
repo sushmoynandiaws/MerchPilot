@@ -56,6 +56,17 @@ export type Order = {
   created: string;
   lines: Line[];
 };
+export type Partner = {
+  id: number;
+  name: string;
+  kind: "Buyer" | "Factory";
+  contact: string;
+  version: number;
+  display_name: string;
+  code: string;
+  country: string;
+  status: "Active" | "Archived";
+};
 export type Data = {
   revision: string;
   login: string;
@@ -67,7 +78,8 @@ export type Data = {
   orders: Order[];
   stages: string[];
   today: string;
-  partners: { name: string; kind: string; contact: string }[];
+  partners: Partner[];
+  importBatches: Values[];
   changes: { date: string; id: number; values: Record<string, number> }[];
   role: string;
   labels: Record<string, string>;
@@ -143,10 +155,16 @@ export async function api(path: string, body?: unknown, blob = false) {
   }
   if (
     body !== undefined &&
-    /^(orders|inquiries|plan|partners|letters|outbox|login|logout|import|merch|mail|advanced|portal|carrier|ledger|finance-ops)(\/|$)/.test(
+    /^(orders|inquiries|plan|partners|letters|outbox|login|logout|import|excel|merch|mail|advanced|portal|carrier|ledger|finance-ops)(\/|$)/.test(
       path,
     ) &&
-    !["merch/read", "carrier/read", "merch/print"].includes(path)
+    ![
+      "merch/read",
+      "carrier/read",
+      "merch/print",
+      "excel/preview",
+      "excel/exceptions",
+    ].includes(path)
   )
     updates?.postMessage("refresh");
   return blob ? res.blob() : res.json();

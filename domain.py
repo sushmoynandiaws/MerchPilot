@@ -72,6 +72,16 @@ class Partner(Model):
     contact: str = Field(default="", max_length=180)
 
 
+class PartnerUpdate(Model):
+    version: int = Field(ge=0)
+    contact: str = Field(default="", max_length=180)
+    display_name: str = Field(default="", max_length=90)
+    code: str = Field(default="", max_length=32)
+    country: str = Field(default="", max_length=56)
+    status: Literal["Active", "Archived"]
+    reason: Short
+
+
 class Values(Model):
     ref: Short | None = None
     color: Short | None = None

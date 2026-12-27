@@ -364,7 +364,7 @@ export function Forms({
                 <select name={k.toLowerCase()} required>
                   <option value="">Select {k.toLowerCase()}</option>
                   {d.partners
-                    .filter((a) => a.kind === k)
+                    .filter((a) => a.kind === k && a.status === "Active")
                     .map((a) => (
                       <option key={a.name}>{a.name}</option>
                     ))}

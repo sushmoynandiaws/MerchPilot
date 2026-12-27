@@ -697,14 +697,7 @@ def scope_record(c, u, s, v, rows, info, line):
         )
         extra = {"pack_version": pack["pack_version"]}
     elif isinstance(v, SampleRequest):
-        require(
-            c.scalar(
-                select(db.partners.c.id).where(
-                    db.partners.c.kind == "Factory", db.partners.c.name == v.factory
-                )
-            ),
-            "Choose a registered factory",
-        )
+        db.require_partner(c, "Factory", v.factory, active=not s.order)
         latest_pack = find_kind(rows, "Tech pack")
         if latest_pack:
             require(
@@ -1266,14 +1259,7 @@ def save(c, u, s):
     v = s.data
     extra = {}
     if isinstance(v, (Profile, Quote)):
-        require(
-            c.scalar(
-                select(db.partners.c.id).where(
-                    db.partners.c.kind == "Factory", db.partners.c.name == v.factory
-                )
-            ),
-            "Select a registered factory",
-        )
+        db.require_partner(c, "Factory", v.factory)
     if isinstance(v, Profile):
         u.allow(u.full and key == "Factories")
         require(v.end >= v.start and v.booked <= v.capacity, "Check dates and capacity")
@@ -1347,6 +1333,7 @@ def save(c, u, s):
                     ),
                     "This quotation has already been selected",
                 )
+                db.require_partner(c, "Factory", q["factory"])
                 info.update(extra)
                 info["history"].append(
                     dict(extra, at=now(), by=u.actor, notes="Selected quotation")

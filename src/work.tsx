@@ -481,7 +481,11 @@ function Pipeline(p: Panel) {
   }, []);
   const partners = (kind: string) =>
     d.partners
-      .filter((t) => t.kind === kind)
+      .filter(
+        (t) =>
+          t.kind === kind &&
+          (t.status === "Active" || t.name === v[kind.toLowerCase()]),
+      )
       .map((t) => <option key={t.name}>{t.name}</option>);
   const locked = !can || v.stage === "Converted";
   return (
@@ -579,7 +583,12 @@ function Pipeline(p: Panel) {
                           !x.factory ||
                           !x.qty ||
                           !x.delivery ||
-                          x.stage === "Inquiry"
+                          x.stage === "Inquiry" ||
+                          d.partners.some(
+                            (p) =>
+                              p.status === "Archived" &&
+                              (p.name === x.buyer || p.name === x.factory),
+                          )
                         }
                         onClick={() => {
                           pick(x);
@@ -1097,7 +1106,8 @@ function Calendar(p: Panel) {
 function Quality(p: Panel) {
   const rows: Values[] = p.w.quality;
   const [tab, change] = useState("All"),
-    [q, set] = useState("");
+    [q, set] = useState(""),
+    [overdue, setOverdue] = useState(false);
   const is = (r: Values, k: string) =>
     r.flags.some((f: Values) => f.category === k);
   const count = (k: string) => rows.filter((r) => is(r, k)).length;
@@ -1106,6 +1116,10 @@ function Quality(p: Panel) {
     const o = orderOf(p.d, r);
     return (
       (tab === "All" || is(r, tab) || (tab === "Clear" && !r.flags.length)) &&
+      (!overdue ||
+        r.flags.some(
+          (f: Values) => f.overdue && (tab === "All" || f.category === tab),
+        )) &&
       matches(
         q,
         o?.ref,
@@ -1126,6 +1140,10 @@ function Quality(p: Panel) {
           ["Complete", complete, "No missing items"],
           ["Conflicting", count("Conflict")],
           ["Duplicate", count("Duplicate")],
+          [
+            "Past due",
+            rows.filter((r) => r.flags.some((f: Values) => f.overdue)).length,
+          ],
         ]}
       />
       <section className="card pad">
@@ -1145,12 +1163,31 @@ function Quality(p: Panel) {
       </section>
       <section className="card">
         <Tabs
-          options={["All", "Missing", "Conflict", "Duplicate", "Clear"]}
+          options={[
+            "All",
+            "Missing",
+            "Conflict",
+            "Approval",
+            "Duplicate",
+            "Master data",
+            "Clear",
+          ]}
           value={tab}
           change={change}
         />
         <div className="heading">
           <Query value={q} set={set} placeholder="Order, owner or issue" />
+          <label className="inline">
+            <input
+              type="checkbox"
+              checked={overdue}
+              onChange={(e) => setOverdue(e.target.checked)}
+            />{" "}
+            Overdue only
+          </label>
+          <button onClick={() => p.go("Reports/Data exceptions")}>
+            Exception report
+          </button>
           <button onClick={() => p.go("Excel import")}>
             <FileSpreadsheet />
             Compare spreadsheet
@@ -1166,11 +1203,42 @@ function Quality(p: Panel) {
               <td>{orderOf(p.d, r)?.owner}</td>
               <td>
                 {r.flags.length ? (
-                  r.flags.map((f: Values, j: number) => (
-                    <div className="checkline" key={j}>
-                      <Badge text={f.category} /> {f.detail}
-                    </div>
-                  ))
+                  r.flags
+                    .filter(
+                      (f: Values) =>
+                        (tab === "All" || f.category === tab) &&
+                        (!overdue || f.overdue),
+                    )
+                    .map((f: Values, j: number) => (
+                      <div className="checkline" key={j}>
+                        <Badge text={f.category} /> <strong>{f.detail}</strong>
+                        <small>
+                          {f.owner}
+                          {f.due ? " · Due " + day(f.due, true) : ""}{" "}
+                          {f.overdue && " · Overdue"}
+                        </small>
+                        <small>{f.next}</small>
+                        <button
+                          onClick={() => {
+                            const o = orderOf(p.d, r);
+                            if (f.category === "Master data")
+                              p.go(
+                                "Partners" + (f.partner ? "/" + f.partner : ""),
+                              );
+                            else if (o && f.key)
+                              p.openIssue(o, r.line, {
+                                key: f.key,
+                                category: f.category,
+                              });
+                            else if (o) p.detail(o, r.line);
+                          }}
+                        >
+                          {f.category === "Master data"
+                            ? "Open partner"
+                            : "Open issue"}
+                        </button>
+                      </div>
+                    ))
                 ) : (
                   <Badge text="Clear" tone="green" />
                 )}
@@ -1190,23 +1258,28 @@ function Quality(p: Panel) {
 function Excel(p: Panel) {
   const [file, pick] = useState<File>(),
     [result, set] = useState<Values>(),
-    [filter, select] = useState("All");
+    [filter, select] = useState("All"),
+    [strict, setStrict] = useState(false);
   const process = (action: string) =>
     p.run(async () => {
       const f = new FormData();
       f.append("file", file!);
+      if (action === "import") {
+        f.append("preview", result!.preview);
+        f.append("strict", String(strict));
+      }
       const r = await api("excel/" + action, f, action === "exceptions");
       if (action === "exceptions") {
         const a = document.createElement("a");
         a.href = URL.createObjectURL(r);
         a.download = "MerchPilot-exceptions.xlsx";
         a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+        setTimeout(() => URL.revokeObjectURL(a.href), 60000);
       } else if (action === "import") {
-        set(undefined);
-        pick(undefined);
+        set(r);
+        select("All");
         await p.reload();
-        p.notify(r.orders + " orders imported");
+        p.notify(r.orders + " orders imported · Batch #" + r.batch);
       } else set(r);
     });
   const data: Values[] = result?.rows || [];
@@ -1268,7 +1341,7 @@ function Excel(p: Panel) {
                 data.filter((r) => r.Status === "Matched").length,
               ],
               ["Exceptions", result.exceptions],
-              ["New POs", result.orders],
+              [result.batch ? "Imported POs" : "New POs", result.orders],
             ]}
           />
           <section className="card">
@@ -1278,24 +1351,43 @@ function Excel(p: Panel) {
                 value={filter}
                 onChange={(e) => select(e.target.value)}
               >
-                {["All", "Ready", "Matched", "Exception", "Blocked"].map(
-                  (t) => (
-                    <option key={t}>{t}</option>
-                  ),
-                )}
+                {[
+                  "All",
+                  "Ready",
+                  "Matched",
+                  "Exception",
+                  "Blocked",
+                  "Imported",
+                ].map((t) => (
+                  <option key={t}>{t}</option>
+                ))}
               </select>
               <div className="row">
+                {p.can && !result.batch && (
+                  <label className="inline">
+                    <input
+                      type="checkbox"
+                      checked={strict}
+                      onChange={(e) => setStrict(e.target.checked)}
+                    />{" "}
+                    All rows must pass
+                  </label>
+                )}
                 <button
-                  disabled={p.busy || !result.exceptions}
+                  disabled={p.busy || !result.exceptions || !file}
                   onClick={() => process("exceptions")}
                 >
                   <Download />
                   Exceptions
                 </button>
-                {p.can && (
+                {p.can && !result.batch && (
                   <button
                     className="primary"
-                    disabled={p.busy || !result.orders}
+                    disabled={
+                      p.busy ||
+                      !result.orders ||
+                      (strict && !!result.exceptions)
+                    }
                     onClick={() => process("import")}
                   >
                     Import {result.orders} new POs
@@ -1309,14 +1401,25 @@ function Excel(p: Panel) {
                 .map((r) => (
                   <tr key={r.Row}>
                     <td>{r.Row}</td>
-                    <td>{r.PO}</td>
+                    <td>
+                      {r["Order ID"] ? (
+                        <button
+                          className="link"
+                          onClick={() => p.go("Orders/" + r["Order ID"])}
+                        >
+                          {r.PO}
+                        </button>
+                      ) : (
+                        r.PO
+                      )}
+                    </td>
                     <td>{r.Buyer}</td>
                     <td>{r.Style}</td>
                     <td>
                       <Badge
                         text={r.Status}
                         tone={
-                          r.Status === "Ready"
+                          ["Ready", "Imported"].includes(r.Status)
                             ? "green"
                             : r.Status === "Matched"
                               ? "blue"
@@ -1329,12 +1432,51 @@ function Excel(p: Panel) {
                 ))}
             </Table>
             <footer>
-              Only new POs with every line valid are imported. Existing orders
-              remain unchanged.
+              Valid new POs can be imported as a batch. All rows must pass
+              blocks the batch if any exception remains.
             </footer>
           </section>
         </>
       )}
+      <section className="card">
+        <div className="heading">
+          <h2>Recent import batches</h2>
+          <button onClick={() => p.go("Data quality")}>Data quality</button>
+        </div>
+        <Table
+          heads={[
+            "Batch",
+            "Workbook",
+            "Imported by",
+            "Date",
+            "Rows checked",
+            "Exceptions",
+            "Purchase orders",
+          ]}
+        >
+          {(p.d.importBatches || []).map((b) => (
+            <tr key={b.id}>
+              <td>#{b.id}</td>
+              <td>{b.file}</td>
+              <td>{b.by}</td>
+              <td>{b.at.slice(0, 10)}</td>
+              <td>{b.checked}</td>
+              <td>{b.exceptions}</td>
+              <td>
+                {b.created.map((o: Values) => (
+                  <button
+                    key={o.id}
+                    className="link"
+                    onClick={() => p.go("Orders/" + o.id)}
+                  >
+                    {o.ref}
+                  </button>
+                ))}
+              </td>
+            </tr>
+          ))}
+        </Table>
+      </section>
     </>
   );
 }

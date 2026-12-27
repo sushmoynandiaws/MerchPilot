@@ -1659,7 +1659,11 @@ function PartnerAdmin(p: Panel) {
                     >
                       <option value="">Choose...</option>
                       {p.d.partners
-                        .filter((x) => x.kind === edit.role)
+                        .filter(
+                          (x) =>
+                            x.kind === edit.role &&
+                            (x.status === "Active" || x.name === edit.partner),
+                        )
                         .map((x) => (
                           <option key={x.name}>{x.name}</option>
                         ))}

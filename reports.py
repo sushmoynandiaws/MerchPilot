@@ -1,7 +1,9 @@
+import csv
 import re
+from collections import defaultdict
 from datetime import datetime
 from html import escape
-from io import BytesIO
+from io import BytesIO, StringIO
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
@@ -63,9 +65,108 @@ def rows(orders, events, start, end):
     return result
 
 
+def dataset(view, orders, events, start, end, checks=(), milestones=()):
+    if view == "Monitoring":
+        result = rows(orders, events, start, end)
+        lookup = {
+            (o["code"] + " / " + o["ref"], l["style"] + " / " + l["color"]): (
+                o["id"],
+                i,
+            )
+            for o in orders
+            for i, l in enumerate(o["lines"])
+        }
+        return result, [lookup[(r["Order"], r["Line"])] for r in result]
+    by_id = {o["id"]: o for o in orders}
+    result, links = [], []
+    if view == "Production movements":
+        quantities = defaultdict(lambda: defaultdict(int))
+        for event in events:
+            day = local(event["at"])
+            if event["action"] == "production" and start <= day <= end:
+                for stage, n in event["after"].items():
+                    quantities[(day, event["oid"], event["line"])][stage] += n - event[
+                        "before"
+                    ].get(stage, 0)
+        for (day, oid, i), stages in sorted(quantities.items()):
+            l = by_id[oid]["lines"][i]
+            result.append(
+                {
+                    "Date": day,
+                    "Order": by_id[oid]["code"],
+                    "PO": by_id[oid]["ref"],
+                    "Style / colour": l["style"] + " / " + l["color"],
+                    **{
+                        k: stages[k]
+                        for k in (
+                            "Cutting",
+                            "Sewing",
+                            "Finishing",
+                            "Packing",
+                            "Shipped",
+                        )
+                    },
+                }
+            )
+            links.append((oid, i))
+    elif view == "Data exceptions":
+        for check in checks:
+            o = by_id[check["oid"]]
+            l = o["lines"][check["line"]]
+            for f in check["flags"]:
+                result.append(
+                    {
+                        "Order": o["code"],
+                        "PO": o["ref"],
+                        "Style / colour": l["style"] + " / " + l["color"],
+                        "Category": f["category"],
+                        "Exception": f["detail"],
+                        "Owner": f["owner"],
+                        "Due": f["due"] or "—",
+                        "Overdue": "Yes" if f["overdue"] else "No",
+                        "Next action": f["next"],
+                    }
+                )
+                links.append((o["id"], check["line"]))
+    else:
+        for m in sorted(milestones, key=lambda r: (r["due"], r["oid"], r["line"])):
+            if not start <= m["due"] <= end:
+                continue
+            o = by_id[m["oid"]]
+            result.append(
+                {
+                    "Order": o["code"],
+                    "PO": o["ref"],
+                    "Line": m["line"] + 1,
+                    "Milestone": m["stage"],
+                    "Due": m["due"],
+                    "Owner": m["owner"],
+                    "Status": "Complete" if m["done"] else m.get("status", "Open"),
+                    "Outside target": "Yes" if m["latePlan"] else "No",
+                    "Delivery target": m["target"],
+                }
+            )
+            links.append((o["id"], m["line"]))
+    return result, links
+
+
 def export(data, title, fmt):
     buf = BytesIO()
     keys = list(data[0])
+    if fmt == "csv":
+        out = StringIO()
+        writer = csv.writer(out)
+        writer.writerow(keys)
+        for row in data:
+            writer.writerow(
+                [
+                    "'" + v
+                    if isinstance(v, str) and re.match(r"^[\s]*[=+@-]", v)
+                    else v
+                    for v in row.values()
+                ]
+            )
+        return out.getvalue().encode("utf-8-sig")
     if fmt == "xlsx":
         wb = Workbook()
         s = wb.active
@@ -93,10 +194,16 @@ def export(data, title, fmt):
             s.row_dimensions[i].height = min(
                 400, 36 + 20 * max(str(c.value).count("\n") for c in row)
             )
-        for j, w in enumerate([23, 28, 23, 13, 13, 13, 11, 11, 16, 72, 24], 1):
+        for j, w in enumerate(
+            [
+                min(62, max(13, len(k) + 4, max(len(str(r[k])) for r in data) + 2))
+                for k in keys
+            ],
+            1,
+        ):
             s.column_dimensions[get_column_letter(j)].width = w
         s.freeze_panes = "B3"
-        s.auto_filter.ref = f"A2:K{s.max_row}"
+        s.auto_filter.ref = f"A2:{get_column_letter(len(keys))}{s.max_row}"
         wb.save(buf)
     else:
         doc = SimpleDocTemplate(
@@ -116,10 +223,14 @@ def export(data, title, fmt):
                 styles["Normal"],
             )
 
+        weights = [
+            min(52, max(11, int(len(k) * 0.75), max(len(str(row[k])) for row in data)))
+            for k in keys
+        ]
         table = Table(
             [[para(k, True) for k in keys]]
             + [[para(v) for v in r.values()] for r in data],
-            colWidths=[68, 76, 70, 54, 46, 50, 43, 46, 64, 182, 80],
+            colWidths=[792 * w / sum(weights) for w in weights],
             repeatRows=1,
             splitInRow=1,
         )
@@ -141,7 +252,7 @@ def export(data, title, fmt):
             [
                 Paragraph(title, styles["Heading2"]),
                 Paragraph(
-                    "Current values for active lines and open issues. Quantities in pieces.",
+                    "Quantities are shown in pieces where applicable.",
                     styles["Normal"],
                 ),
                 Spacer(1, 12),

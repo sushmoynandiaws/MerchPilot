@@ -320,7 +320,13 @@ function Sheet({
       const opts =
         t.enum ||
         (k === "factory"
-          ? d.partners.filter((x) => x.kind === "Factory").map((x) => x.name)
+          ? d.partners
+              .filter(
+                (x) =>
+                  x.kind === "Factory" &&
+                  (x.status === "Active" || s.scope.order),
+              )
+              .map((x) => x.name)
           : k === "quotation"
             ? quotes.map((x) => x.revision)
             : k === "consignment" && kind !== "Booking"
