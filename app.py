@@ -236,7 +236,9 @@ class Login(Model):
 
 
 @app.get("/api/health")
-def health():
+def health(response: Response):
+    if release := os.getenv("MERCH_RELEASE"):
+        response.headers["X-MerchPilot-Release"] = release
     return {"ok": True}
 
 

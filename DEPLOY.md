@@ -14,6 +14,10 @@ As Manager open Mailbox and choose Connect mailbox. Use a dedicated Gmail label 
 
 ## Automatic deployment
 
+Every push to main also starts [Deploy MerchPilot backend](https://github.com/sushmoynandiaws/MerchPilot/actions/workflows/neon.yml). The workflow tests the locked Python dependencies on disposable SQLite, deploys merchapi to Neon main and checks the release header and public session through Vercel. Frontend and backend deployments run independently. A failed backend test prevents that backend release. If commits arrive together, deployments run one at a time and superseded revisions can be skipped.
+
+The GitHub Actions repository secret MERCHPILOT_NEON_API_KEY is a Neon API key scoped to this project. Keep ERP_VAULT_KEY and SESSION_SECRET in Neon. The workflow checks for those secret names before publishing. Restrict write access to trusted contributors who may change deployment code. For a retry, select Run workflow on the latest main revision. To roll back, revert the change and push the revert to main. A manual release with the private file above is reserved for provisioning or recovery.
+
 Vercel is connected directly to [sushmoynandiaws/MerchPilot](https://github.com/sushmoynandiaws/MerchPilot). A push to main triggers a production build. Use a Git identity with deployment access to arise-59e8/merchpilot. A push can succeed on GitHub while Vercel blocks an unauthorized commit author. Check the Vercel status on the commit and compare it with the active production deployment. No GitHub Actions workflow or static Vercel token is required.
 
 ## Connect the frontend

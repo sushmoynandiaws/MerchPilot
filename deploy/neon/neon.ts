@@ -9,8 +9,12 @@ export default defineConfig({
       source: "./api",
       entrypoint: "cloud:app",
       env: {
-        ERP_VAULT_KEY: { value: process.env.ERP_VAULT_KEY, required: true },
-        SESSION_SECRET: { value: process.env.SESSION_SECRET, required: true },
+        // CI updates code while retaining the existing write-only Neon secrets.
+        MERCH_RELEASE: { value: process.env.MERCH_RELEASE || "manual", type: "config" },
+        ...(process.env.MERCH_RELEASE ? {} : {
+          ERP_VAULT_KEY: { value: process.env.ERP_VAULT_KEY, required: true },
+          SESSION_SECRET: { value: process.env.SESSION_SECRET, required: true },
+        }),
       },
     },
   },

@@ -1,6 +1,8 @@
 """Deploy only allowlisted sources. No checkout, local files or credentials in the bundle."""
 
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -35,9 +37,49 @@ def publish():
     cli = shutil.which("neon")
     if not cli:
         raise SystemExit("Install the Neon CLI first.")
-    secrets = Path(sys.argv[1]).resolve()
-    if not secrets.is_file():
-        raise SystemExit("Missing private environment file")
+    if len(sys.argv) != 2:
+        raise SystemExit("Usage: publish.py <private-env-file> | --ci")
+    ci = sys.argv[1] == "--ci"
+    target = ["--project-id", PROJECT, "--branch", "main"]
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("ERP_VAULT_KEY", "SESSION_SECRET", "MERCH_RELEASE")
+    }
+    if ci:
+        sha = env.get("GITHUB_SHA", "")
+        if (
+            env.get("GITHUB_REF") != "refs/heads/main"
+            or not re.fullmatch("[0-9a-f]{40}", sha)
+            or not env.get("NEON_API_KEY")
+        ):
+            raise SystemExit(
+                "Production deployment requires a main commit and Neon API key"
+            )
+        live = json.loads(
+            subprocess.check_output(
+                [
+                    cli,
+                    "functions",
+                    "get",
+                    "merchapi",
+                    *target,
+                    "--list-env-variables",
+                    "-o",
+                    "json",
+                ],
+                env=env,
+            )
+        )
+        if not {"ERP_VAULT_KEY", "SESSION_SECRET"}.issubset(
+            live["active_deployment"]["secrets"]
+        ):
+            raise SystemExit("Restore the original Neon secrets before deploying")
+        env["MERCH_RELEASE"] = sha
+    else:
+        secrets = Path(sys.argv[1]).resolve()
+        if not secrets.is_file():
+            raise SystemExit("Missing private environment file")
     # The CLI respects gitignore. Stage outside the repo, including on low-space systems.
     with tempfile.TemporaryDirectory(prefix="merchpilot-", dir=ROOT.parent) as tmp:
         stage = Path(tmp)
@@ -48,22 +90,9 @@ def publish():
         for name in ["cloud.py", "pyproject.toml", "uv.lock"]:
             shutil.copy(HERE / name, api)
         shutil.copy(HERE / "neon.ts", stage)
-        args = [
-            cli,
-            "deploy",
-            "--project-id",
-            PROJECT,
-            "--branch",
-            "main",
-            "--no-env-pull",
-            "--env",
-            str(secrets),
-        ]
-        env = {
-            k: v
-            for k, v in os.environ.items()
-            if k not in ("ERP_VAULT_KEY", "SESSION_SECRET")
-        }
+        args = [cli, "deploy", *target, "--no-env-pull"]
+        if not ci:
+            args.extend(["--env", str(secrets)])
         raise SystemExit(subprocess.call(args, cwd=tmp, env=env))
 
 
