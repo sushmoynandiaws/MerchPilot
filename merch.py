@@ -593,7 +593,12 @@ def shipping(v, rows, l, qty):
             <= min(l["counts"]["Packing"], l["confirmed"].get("qty", 0)),
             "Approve sample and pack enough units first",
         )
-        return {"quantity": b["quantity"]}
+        return {
+            "quantity": b["quantity"],
+            "target_at_dispatch": l["target"],
+            "order_qty_at_dispatch": l["confirmed"]["qty"],
+            "shipped_at_dispatch": l["counts"]["Shipped"] + b["quantity"],
+        }
     if isinstance(v, Delivery):
         departure = next(
             (r["departed"] for r in group if r["kind"] == "Dispatch"), None

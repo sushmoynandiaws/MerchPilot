@@ -246,7 +246,8 @@ def test_scheduled_reports(c):
     url = "/api/brief/" + str(r["id"]) + "/download"
     wb = load_workbook(io.BytesIO(c.get(url).content))
     assert (
-        len(wb.worksheets) == 7
+        len(wb.worksheets) == 8
+        and "Daily priorities" in wb.sheetnames
         and {"Follow-ups", "PO revisions"} <= set(wb.sheetnames)
         and "Data exceptions" in wb.sheetnames
         and r["status"] == "Pending"

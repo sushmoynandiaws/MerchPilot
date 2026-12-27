@@ -3,6 +3,28 @@
   overflow-wrap: anywhere;
   min-width: 82px;
 }
+.production-bars {
+  display: grid;
+  gap: 9px;
+  padding: 14px;
+  background: #f5faf9;
+  border-radius: 10px;
+}
+.production-bar {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr);
+  align-items: center;
+}
+.production-bar span {
+  display: block;
+  height: 5px;
+  border-radius: 6px;
+  background: #01816a;
+  margin: 3px 0;
+}
+.production-bar span + span {
+  background: #3767ae;
+}
 .gantt {
   display: grid;
   gap: 7px;

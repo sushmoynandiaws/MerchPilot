@@ -144,6 +144,10 @@ export const extra = {
     ShieldCheck,
     "Separate-company protected database and session deployment.",
   ],
+  "Daily Briefing": [
+    FileText,
+    "Review today’s shipment risks, deadlines and replies.",
+  ],
 } as const;
 type Page = keyof typeof extra;
 type Props = {
@@ -206,6 +210,7 @@ const pages = {
   "AI Copilot": Advanced,
   "Carrier Tracking": Advanced,
   "Company Workspace": Advanced,
+  "Daily Briefing": Briefing,
 };
 const form = (e: FormEvent<HTMLFormElement>) => {
   e.preventDefault();
@@ -2394,6 +2399,188 @@ function Follow(p: Panel) {
     </>
   );
 }
+function Briefing(p: Panel) {
+  const [data, setData] = useState<Values>();
+  const [failure, fail] = useState("");
+  const [owner, setOwner] = useState("");
+  useEffect(() => {
+    let live = true;
+    api("briefing")
+      .then((value) => {
+        if (live) {
+          setData(value);
+          fail("");
+        }
+      })
+      .catch((e) => {
+        if (live) fail(e.message);
+      });
+    return () => {
+      live = false;
+    };
+  }, [p.d.revision]);
+  if (failure) return <p role="alert">{failure}</p>;
+  if (!data) return <p role="status">Building today’s briefing…</p>;
+  const owners = [
+    ...new Set<string>(
+      [...data.priorities, ...data.shipments, ...data.email]
+        .map((x: Values) => x.owner)
+        .filter(Boolean),
+    ),
+  ].sort();
+  const byOwner = (x: Values) => !owner || x.owner === owner;
+  const open = (x: Values, tab?: string) => {
+    if (x.mail) return p.go("Mailbox/" + x.mail);
+    if (x.inquiry) return p.go("Inquiries/record/" + x.inquiry);
+    const order = orderOf(p.d, x);
+    if (order && x.category === "Milestone" && !tab)
+      return p.go("T&A calendar/" + x.oid + "/" + x.line);
+    if (order && x.category && !tab)
+      return p.openIssue(order, x.line, { key: x.key, category: x.category });
+    if (order) p.detail(order, x.line, tab);
+  };
+  return (
+    <div className="stack">
+      <section className="card pad stack">
+        <div className="between">
+          <h2>{day(data.date, true)} · Dhaka</h2>
+          <div className="row wrap-row">
+            <a className="btn" href="/api/briefing?format=xlsx">
+              Download briefing
+            </a>
+            {p.id.full && (
+              <button onClick={() => p.go("Report automation")}>
+                Report automation
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="row wrap-row">
+          <button onClick={() => p.go("Follow-ups/overdue")}>
+            {data.signals.escalated} overdue
+          </button>
+          <button onClick={() => p.go("Follow-ups/upcoming")}>
+            {data.signals.upcoming} due within 3 days
+          </button>
+          {p.id.full && (
+            <button onClick={() => p.go("Follow-ups/replies")}>
+              {data.signals.replies} replies to review
+            </button>
+          )}
+          {p.id.full && (
+            <button onClick={() => p.go("Follow-ups/reminders")}>
+              {data.signals.reminders} reminders due
+            </button>
+          )}
+        </div>
+        <label>
+          Owner
+          <select value={owner} onChange={(e) => setOwner(e.target.value)}>
+            <option value="">All owners</option>
+            {owners.map((v) => (
+              <option key={v}>{v}</option>
+            ))}
+          </select>
+        </label>
+      </section>
+      <section className="card">
+        <div className="heading">
+          <h2>Priority actions</h2>
+        </div>
+        <Table
+          heads={["Reference", "Action", "Owner", "Due", "Priority"]}
+          empty="No actions due over the next three days."
+        >
+          {data.priorities.filter(byOwner).map((x: Values) => (
+            <tr key={x.id}>
+              <td>
+                <button className="link" onClick={() => open(x)}>
+                  {x.reference}
+                </button>
+              </td>
+              <td className="wrap">
+                <b>{x.title}</b>
+                <small>{x.next}</small>
+              </td>
+              <td>{x.owner}</td>
+              <td>{day(x.due, true)}</td>
+              <td>
+                <Badge
+                  text={x.priority}
+                  tone={x.priority === "Escalated" ? "red" : "gold"}
+                />
+              </td>
+            </tr>
+          ))}
+        </Table>
+      </section>
+      <section className="card">
+        <div className="heading">
+          <h2>Shipment watch</h2>
+        </div>
+        <Table
+          heads={[
+            "Reference",
+            "Style",
+            "Owner",
+            "Delivery",
+            "Unshipped",
+            "Shipment hold",
+          ]}
+          empty="No open shipments due within seven days."
+        >
+          {data.shipments.filter(byOwner).map((x: Values) => (
+            <tr key={x.oid + "/" + x.line}>
+              <td>
+                <button className="link" onClick={() => open(x, "Production")}>
+                  {x.reference}
+                </button>
+              </td>
+              <td>{x.style}</td>
+              <td>{x.owner}</td>
+              <td>{day(x.due, true)}</td>
+              <td>
+                {x.remaining == null ? "Pending approval" : fmt(x.remaining)}
+              </td>
+              <td className="wrap">{x.hold || "—"}</td>
+            </tr>
+          ))}
+        </Table>
+      </section>
+      {p.id.full && (
+        <section className="card">
+          <div className="heading">
+            <h2>Email to review</h2>
+          </div>
+          <Table
+            heads={["Message", "Owner", "Status", ""]}
+            empty="No replies or reminders due."
+          >
+            {data.email.filter(byOwner).map((x: Values) => (
+              <tr key={x.id}>
+                <td className="wrap">{x.subject}</td>
+                <td>{x.owner}</td>
+                <td>{x.tracking}</td>
+                <td>
+                  <button
+                    onClick={() =>
+                      p.go(
+                        x.reply ? "Mailbox/" + x.reply : "Follow-ups/reminders",
+                      )
+                    }
+                  >
+                    {x.reply ? "View reply" : "Open reminders"}
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </Table>
+        </section>
+      )}
+    </div>
+  );
+}
+
 function Reports(p: Panel) {
   const { manager, w, save, busy, id } = p;
   const s = w.schedule;

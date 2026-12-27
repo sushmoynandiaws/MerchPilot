@@ -886,8 +886,8 @@ export function FinanceTools(p: Panel) {
 }
 
 export function Advanced(p: Panel) {
-  if (p.screen === "BI Dashboard" || p.screen === "AI Copilot")
-    return <Analytics key={p.screen} {...p} />;
+  if (p.screen === "AI Copilot") return <Copilot {...p} />;
+  if (p.screen === "BI Dashboard") return <Analytics {...p} />;
   if (p.screen === "Partner Portals") return <PartnerAdmin {...p} />;
   if (p.screen === "Carrier Tracking") return <Carrier {...p} />;
   if (p.screen === "Company Workspace") return <Company />;
@@ -1339,85 +1339,374 @@ function Gantt({ rows }: { rows: Values[] }) {
     </div>
   );
 }
-function Analytics(p: Panel) {
-  const { data, error, refresh } = useLoad("bi", p.d.revision);
-  const [question, setQuestion] = useState(""),
-    [ai, setAi] = useState(false),
-    [answer, setAnswer] = useState<Values>();
-  if (error) return <p role="alert">{error}</p>;
-  if (!data) return <p>Loading analytics...</p>;
-  const rows = data.lines as Values[];
-  if (p.screen === "AI Copilot")
-    return (
-      <div className="merch stack">
-        <form
-          className="card sheet stack"
-          onSubmit={(e) => {
-            e.preventDefault();
-            p.run(async () =>
-              setAnswer(
-                await api("copilot", { question, ai: ai && !!p.w.cloud }),
-              ),
-            );
-          }}
-        >
+function Sources({
+  p,
+  rows,
+  tab = "Verification",
+}: {
+  p: Panel;
+  rows: Values[];
+  tab?: string;
+}) {
+  const unique = [
+    ...new Map(rows.map((r) => [r.order + "/" + r.line, r])).values(),
+  ];
+  return (
+    unique.length > 0 && (
+      <div className="row wrap-row">
+        {unique.map((r) => {
+          const o = p.d.orders.find((o) => o.id === r.order);
+          return (
+            o && (
+              <button
+                key={r.order + "/" + r.line}
+                onClick={() => p.detail(o, r.line, tab)}
+              >
+                {r.reference} · {o.lines[r.line]?.style} /{" "}
+                {o.lines[r.line]?.color}
+              </button>
+            )
+          );
+        })}
+      </div>
+    )
+  );
+}
+function Copilot(p: Panel) {
+  const [question, setQuestion] = useState("");
+  const [ai, setAi] = useState(false);
+  const [turns, setTurns] = useState<Values[]>([]);
+  const last = turns.at(-1);
+  return (
+    <div className="merch stack">
+      <form
+        className="card sheet stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const payload = {
+            question,
+            ai: ai && !!p.w.cloud,
+            focus: last?.focus,
+          };
+          p.run(async () => {
+            const result = await api("copilot", payload);
+            setTurns([
+              ...turns.slice(-5),
+              { ...result, question, payload, revision: p.d.revision },
+            ]);
+            setQuestion("");
+          });
+        }}
+      >
+        <div className="between">
           <h3>Evidence-grounded ERP Copilot</h3>
-          <p>
-            Ask about delays, delivery, QC, factory or invoices in Bangla or
-            English. Answers use only visible database records.
-          </p>
+          <button
+            type="button"
+            disabled={p.busy || !last}
+            onClick={() => {
+              setTurns([]);
+              setQuestion("");
+            }}
+          >
+            New conversation
+          </button>
+        </div>
+        <label>
+          Question
           <input
-            aria-label="Question"
             required
             value={question}
             maxLength={400}
             onChange={(e) => setQuestion(e.target.value)}
-            placeholder="Which orders are at risk of delay?"
+            placeholder={last ? "Ask a follow-up…" : "Ask in Bangla or English"}
           />
-          <div className="row">
-            {[
-              "Which orders are at risk?",
-              "Show overdue receivables",
-              "Show final QC results",
-              "Factory scorecard",
-            ].map((q) => (
-              <button type="button" key={q} onClick={() => setQuestion(q)}>
-                {q}
-              </button>
-            ))}
-          </div>
-          {p.w.cloud && (
-            <label className="inline-check">
-              <input
-                type="checkbox"
-                checked={ai}
-                onChange={(e) => setAi(e.target.checked)}
-              />{" "}
-              Use configured AI for question classification (sends only your
-              question, not ERP records)
-            </label>
-          )}
-          <button className="primary" disabled={p.busy}>
-            Ask Copilot
-          </button>
-        </form>
-        {answer && (
-          <section className="card sheet stack">
-            <h3>{label(answer.intent)}</h3>
-            <p>
-              {answer.mode} · {answer.summary}
-            </p>
-            <Report rows={answer.rows || []} />
-            <button
-              disabled={!answer.rows?.length}
-              onClick={() => CSV(answer.rows, "MerchPilot-Copilot")}
-            >
-              Export evidence
+        </label>
+        <div className="row wrap-row">
+          {[
+            "Which orders are at risk?",
+            "Top five priority orders",
+            "Which factory had the most delays last month?",
+            "Show overdue receivables",
+            "Show final QC results",
+          ].map((q) => (
+            <button type="button" key={q} onClick={() => setQuestion(q)}>
+              {q}
             </button>
-          </section>
+          ))}
+        </div>
+        {p.w.cloud && (
+          <label className="inline-check">
+            <input
+              type="checkbox"
+              checked={ai}
+              onChange={(e) => setAi(e.target.checked)}
+            />{" "}
+            Use configured AI to classify the question
+          </label>
         )}
-      </div>
+        <button className="primary" disabled={p.busy}>
+          Ask Copilot
+        </button>
+      </form>
+      {turns.slice(0, -1).map((turn, i) => (
+        <details className="card sheet" key={i}>
+          <summary>{turn.question}</summary>
+          <p>{turn.summary}</p>
+          <Report rows={turn.rows} />
+        </details>
+      ))}
+      {last && (
+        <section className="card sheet stack" aria-label="Copilot answer">
+          <div>
+            <small>{last.mode}</small>
+            <h3>{last.question}</h3>
+            <p>{last.summary}</p>
+          </div>
+          {last.calculation && <p className="facts">{last.calculation}</p>}
+          {last.intent === "delivery_rank" && last.rows.length > 0 && (
+            <div
+              className="production-bars"
+              role="img"
+              aria-label="Late completions by factory. Exact counts in the table below."
+            >
+              <small>Late completions by factory</small>
+              {last.rows.slice(0, 10).map((row: Values) => (
+                <div className="production-bar" key={row.factory}>
+                  <small>
+                    {row.factory} · {row.late}
+                  </small>
+                  <span
+                    style={{
+                      width:
+                        (100 * row.late) / Math.max(1, last.rows[0].late) + "%",
+                    }}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+          <Report
+            rows={last.rows}
+            columns={
+              last.rows.length
+                ? Object.keys(last.rows[0]).filter(
+                    (k) => !["order", "line"].includes(k),
+                  )
+                : undefined
+            }
+          />
+          {!!last.sources?.length && (
+            <>
+              <h4>Source order lines</h4>
+              <Sources
+                p={p}
+                rows={last.sources}
+                tab={last.intent === "impact" ? "PO revisions" : "Verification"}
+              />
+            </>
+          )}
+          {!!last.next_steps?.length && (
+            <>
+              <h4>Next steps</h4>
+              <ul>
+                {last.next_steps.map((s: string) => (
+                  <li key={s}>{s}</li>
+                ))}
+              </ul>
+            </>
+          )}
+          {last.revision !== p.d.revision && (
+            <p role="status">
+              Workspace updated since this answer. Ask again for the latest
+              figures.
+            </p>
+          )}
+          {!!last.rows.length && (
+            <div className="row wrap-row">
+              <button onClick={() => CSV(last.rows, "MerchPilot-Copilot")}>
+                Export evidence
+              </button>
+              {["xlsx", "pdf"].map((ext) => (
+                <button
+                  key={ext}
+                  disabled={p.busy}
+                  onClick={() =>
+                    p.run(async () => {
+                      const blob = await api(
+                        "copilot",
+                        { ...last.payload, format: ext },
+                        true,
+                      );
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = "MerchPilot-Copilot." + ext;
+                      a.click();
+                      setTimeout(() => URL.revokeObjectURL(url), 60000);
+                    })
+                  }
+                >
+                  Export {ext.toUpperCase()}
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}
+
+function Trends(p: Panel) {
+  const [period, setPeriod] = useState("30");
+  const [factory, setFactory] = useState("");
+  const [buyer, setBuyer] = useState("");
+  const [owner, setOwner] = useState("");
+  const [view, setView] = useState("production");
+  const q = new URLSearchParams({
+    period,
+    factory,
+    buyer,
+    owner,
+    view,
+  }).toString();
+  const path = "bi/trends?" + q;
+  const { data, error } = useLoad(path, p.d.revision);
+  const current =
+    data &&
+    ["period", "factory", "buyer", "owner"].every(
+      (k) => data.filters[k] === new URLSearchParams(q).get(k),
     );
+  const rows: Values[] = current ? data[view] : [];
+  const max = Math.max(
+    1,
+    ...rows.flatMap((r) => [r.packed || 0, r.shipped || 0]),
+  );
+  const shipping = rows.filter((r) => r.packed || r.shipped);
+  return (
+    <section className="card sheet stack">
+      <h3>Advanced analytics</h3>
+      <div className="inputs">
+        <label>
+          Period
+          <select value={period} onChange={(e) => setPeriod(e.target.value)}>
+            <option value="7">Last 7 days</option>
+            <option value="30">Last 30 days</option>
+            <option value="90">Last 90 days</option>
+            <option value="last-month">Previous calendar month</option>
+          </select>
+        </label>
+        {[
+          ["Factory", factory, setFactory],
+          ["Buyer", buyer, setBuyer],
+          ["Owner", owner, setOwner],
+        ].map(([key, value, set]) => (
+          <label key={String(key)}>
+            {String(key)}
+            <select
+              value={String(value)}
+              onChange={(e) => (set as (v: string) => void)(e.target.value)}
+            >
+              <option value="">All</option>
+              {(data?.options[String(key).toLowerCase()] || []).map(
+                (x: string) => (
+                  <option key={x}>{x}</option>
+                ),
+              )}
+            </select>
+          </label>
+        ))}
+        <label>
+          Analysis
+          <select value={view} onChange={(e) => setView(e.target.value)}>
+            <option value="production">Production & shipping</option>
+            <option value="deliveries">Factory delivery performance</option>
+            <option value="receivables">Buyer receivables</option>
+          </select>
+        </label>
+      </div>
+      {error && <p role="alert">{error}</p>}
+      {!error && !current && <p role="status">Loading selected analytics…</p>}
+      {current && (
+        <>
+          <div className="between">
+            <p>
+              {view === "receivables"
+                ? "Current balances by invoice currency"
+                : data.start + " to " + data.end + " · Dhaka"}
+            </p>
+            {!!rows.length && (
+              <div className="row wrap-row">
+                {["csv", "xlsx", "pdf"].map((ext) => (
+                  <a
+                    className="btn"
+                    key={ext}
+                    href={"/api/" + path + "&format=" + ext}
+                  >
+                    Export {ext.toUpperCase()}
+                  </a>
+                ))}
+              </div>
+            )}
+          </div>
+          {view === "production" && (
+            <>
+              <div className="facts">
+                <span>
+                  Packed{" "}
+                  {rows.reduce((n, r) => n + r.packed, 0).toLocaleString()}
+                </span>
+                <span>
+                  Shipped{" "}
+                  {rows.reduce((n, r) => n + r.shipped, 0).toLocaleString()}
+                </span>
+              </div>
+              {shipping.length > 0 && (
+                <div
+                  role="img"
+                  aria-label="Daily packed and shipped quantities. Exact figures in the table."
+                  className="production-bars"
+                >
+                  <small>Packed · green &nbsp; Shipped · blue</small>
+                  {shipping.map((r) => (
+                    <div className="production-bar" key={r.date}>
+                      <small>{r.date}</small>
+                      <div>
+                        <span
+                          style={{
+                            width: Math.max(0, (r.packed / max) * 100) + "%",
+                          }}
+                        />
+                        <span
+                          style={{
+                            width: Math.max(0, (r.shipped / max) * 100) + "%",
+                          }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+          <Report rows={rows} />
+          <h4>Delivery risk in this selection</h4>
+          <Sources p={p} rows={data.risks} />
+          {!data.risks.length && (
+            <p>No lines due within seven days with shipment outstanding.</p>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+function Analytics(p: Panel) {
+  const { data, error, refresh } = useLoad("bi", p.d.revision);
+  if (error) return <p role="alert">{error}</p>;
+  if (!data) return <p role="status">Loading analytics…</p>;
+  const rows = data.lines as Values[];
+
   return (
     <div className="merch stack">
       <section className="card sheet stack">
@@ -1469,6 +1758,7 @@ function Analytics(p: Panel) {
           invented historical results.
         </p>
       </section>
+      <Trends {...p} />
       <section className="card sheet stack">
         <h3>Factory performance</h3>
         <Report rows={data.factories} />

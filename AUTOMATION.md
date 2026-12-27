@@ -64,6 +64,12 @@ Create a label or folder named **MerchPilot** in the email account first. Add a 
 5. For full-access users, **Follow-ups → Reply tracking** checks the recipient address and message references in newly imported mail. Verify the reply before resolving the task. An unthreaded response, a different sender or mail outside the connected folder requires manual review. After 48 hours without a matched reply, select **Prepare reminder**. Review and send through the existing approval workflow. A reply detected before approval or sending blocks the queued reminder. These are in-app alerts. No automatic external messages are sent.
 6. Use **Reports → PO revisions** for approvals in a selected date range and **Reports → Follow-ups** for current open order actions. Daily and weekly workbooks also include these sheets. Scheduled Follow-ups include inquiries. Previous exports remain unchanged.
 
+## Phase 3 — Copilot, briefing and analytics
+
+- Open **AI Copilot** and ask a question in Bangla or English. You can ask for priority orders, past factory delays, outstanding balances or the impact of changing a PO’s quantity. Follow up with a new quantity to reuse the same PO. Open the source order to review its evidence and calculations. Optional cloud classification sends the current question to the configured provider.
+- **Daily Briefing** shows current overdue tasks, upcoming deadlines, shipment risks and matched replies. Select an owner to focus the view. The workbook covers the signed-in user's visible workspace. Daily and weekly report snapshots also include a Daily priorities sheet.
+- **BI Dashboard → Advanced analytics** filters production and dated dispatches by period, factory, buyer and owner. Receivables are current balances ranked within their invoice currency. New dispatches retain their delivery target and quantity for performance reporting. Older dispatches use the available order data.
+
 ## Configure the AI gateway
 
 1. As Manager open **AI gateway → Add provider**. Select OpenAI or Gemini. Enter a provider API key in the app and choose **Load models**, or type a model ID. Use a model that can return JSON through the chat completions interface. See [OpenAI chat completions](https://platform.openai.com/docs/api-reference/chat/create) and [Gemini compatibility](https://ai.google.dev/gemini-api/docs/openai).

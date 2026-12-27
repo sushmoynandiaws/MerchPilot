@@ -198,9 +198,33 @@ class Write(Model):
     ]
 
 
+CopilotIntent = Literal[
+    "unsupported",
+    "finance",
+    "quality",
+    "factory",
+    "risk",
+    "orders",
+    "priority",
+    "delivery_rank",
+    "receivables",
+    "impact",
+]
+AnalyticsPeriod = Literal["7", "30", "90", "last-month"]
+
+
+class Focus(Model):
+    intent: CopilotIntent = "unsupported"
+    ref: str = Field(default="", max_length=90)
+    period: AnalyticsPeriod = "30"
+    quantity: int | None = Field(default=None, gt=0, le=10000000)
+
+
 class Query(Model):
     question: str = Field(min_length=1, max_length=400)
     ai: bool = False
+    focus: Focus | None = None
+    format: Literal["json", "pdf", "xlsx", "csv"] = "json"
 
 
 forms = {}
@@ -1110,14 +1134,14 @@ def read(c, u):
     }
 
 
-def bi(c, u):
+def bi(c, u, orders=None, *, accounting=True):
     u.allow(not u.masked)
     entries = []
     scores = {}
     currencies = {}
     buyers = {}
     owners = {}
-    for o in u.orders(c):
+    for o in u.orders(c) if orders is None else orders:
         for i, l in enumerate(o["lines"]):
             vals = l["buyer"] | l["confirmed"]
             qty = vals.get("qty") or 0
@@ -1128,12 +1152,17 @@ def bi(c, u):
                 r for r in rows if r["kind"] == "Inspection" and r["stage"] == "Final"
             ]
             dispatches = [r for r in rows if r["kind"] == "Dispatch"]
-            last_departure = max((r["departed"] for r in dispatches), default="")
+            last = max(
+                dispatches, key=lambda r: (r["departed"], r["revision"]), default={}
+            )
+            last_departure = last.get("departed", "")
+            target_at_dispatch = last.get("target_at_dispatch", due)
+            completed_at_dispatch = last.get(
+                "shipped_at_dispatch", shipped
+            ) >= last.get("order_qty_at_dispatch", qty)
             ontime = (
-                bool(
-                    due and last_departure and shipped >= qty and last_departure <= due
-                )
-                if dispatches and shipped >= qty
+                last_departure <= target_at_dispatch
+                if last_departure and completed_at_dispatch
                 else None
             )
             f = merch.finance_summary(rows, vals.get("currency"))
@@ -1156,6 +1185,8 @@ def bi(c, u):
                 if inspections
                 else "Not recorded",
                 "on_time": ontime,
+                "departure": last_departure,
+                "color": l["color"],
                 "finance": f,
                 "finance_by_currency": finance,
                 "production_hold": l["productionHold"],
@@ -1227,8 +1258,8 @@ def bi(c, u):
                 )
                 for k in a:
                     a[k] += D(f[k])
-    procurement = all_rows(c) if u.full else []
-    warehouse = Warehouse(procurement) if u.full else None
+    procurement = all_rows(c) if u.full and accounting else []
+    warehouse = Warehouse(procurement) if u.full and accounting else None
     books = (
         ledger.report(c, procurement, warehouse, today(), detail=False)
         if warehouse
@@ -1289,8 +1320,112 @@ def bi(c, u):
         "totals": {
             k: {x: merch.money(v) for x, v in a.items()} for k, a in currencies.items()
         },
-        "schedule": schedule_summary(allowed_rows(c, u, all_rows(c))),
+        "schedule": schedule_summary(allowed_rows(c, u, all_rows(c)))
+        if accounting
+        else [],
     }
+
+
+def trend_window(period):
+    end = date.fromisoformat(today())
+    if period == "last-month":
+        end = end.replace(day=1) - timedelta(days=1)
+        return end.replace(day=1), end
+    return end - timedelta(days=int(period) - 1), end
+
+
+def analytics(c, u, period, factory="", buyer="", owner=""):
+    orders = u.orders(c)
+    options = {
+        key: sorted({o[key] for o in orders}) for key in ("factory", "buyer", "owner")
+    }
+    filters = {"factory": factory, "buyer": buyer, "owner": owner}
+    orders = [o for o in orders if all(not v or o[k] == v for k, v in filters.items())]
+    facts = bi(c, u, orders, accounting=False)
+    start, end = trend_window(period)
+    days = {
+        (start + timedelta(days=i)).isoformat(): {"packed": 0, "shipped": 0}
+        for i in range((end - start).days + 1)
+    }
+    order_ids = [o["id"] for o in orders]
+    for e in c.execute(
+        select(db.events).where(
+            db.events.c.oid.in_(order_ids), db.events.c.action == "production"
+        )
+    ):
+        bucket = days.get(reports.local(e.at))
+        if bucket:
+            for stage, key in (("Packing", "packed"), ("Shipped", "shipped")):
+                bucket[key] += e.after.get(stage, 0) - e.before.get(stage, 0)
+    deliveries = delivery_rank(facts["lines"], start, end)
+    receivables = receivable_rank(facts["lines"])
+    return {
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "options": options,
+        "filters": dict(period=period, **filters),
+        "production": [{"date": day, **counts} for day, counts in days.items()],
+        "deliveries": deliveries,
+        "receivables": receivables,
+        "risks": priority_lines(facts["lines"]),
+    }
+
+
+def priority_lines(lines):
+    risk = [r for r in lines if r["risk"]]
+    return sorted(
+        risk,
+        key=lambda r: (r["due"], -(r["qty"] - r["shipped"]), r["order"], r["line"]),
+    )
+
+
+def delivery_rank(lines, start, end):
+    result = {}
+    for row in lines:
+        if (
+            row["on_time"] is None
+            or not start.isoformat() <= row["departure"] <= end.isoformat()
+        ):
+            continue
+        entry = result.setdefault(
+            row["factory"], {"factory": row["factory"], "completed": 0, "late": 0}
+        )
+        entry["completed"] += 1
+        entry["late"] += int(not row["on_time"])
+    return sorted(
+        (
+            {
+                **r,
+                "on_time_pct": round(
+                    100 * (r["completed"] - r["late"]) / r["completed"], 1
+                ),
+            }
+            for r in result.values()
+        ),
+        key=lambda r: (-r["late"], r["on_time_pct"], r["factory"]),
+    )
+
+
+def receivable_rank(lines):
+    balances = defaultdict(lambda: [D(0), D(0)])
+    for row in lines:
+        for currency, finance in row["finance_by_currency"].items():
+            totals = balances[currency, row["buyer"]]
+            totals[0] += D(finance["receivable"])
+            totals[1] += D(finance["overdue_receivable"])
+    ordered = sorted(
+        balances.items(), key=lambda item: (item[0][0], -item[1][0], item[0][1])
+    )
+    return [
+        {
+            "buyer": buyer,
+            "currency": currency,
+            "outstanding": merch.money(total),
+            "overdue": merch.money(late),
+        }
+        for (currency, buyer), (total, late) in ordered
+        if total > 0
+    ]
 
 
 def copilot(c, u, body):
@@ -1343,22 +1478,222 @@ def copilot(c, u, body):
         intent = "orders"
     else:
         intent = "unsupported"
+    numeric = q.translate(str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789"))
+    period = (
+        "last-month"
+        if re.search(r"last month|গত মাস", numeric)
+        else next(
+            (
+                days
+                for days in ("7", "30", "90")
+                if re.search(rf"\b{days}\s*(?:days?|দিন)", numeric)
+            ),
+            "",
+        )
+    )
+    if re.search(r"\b(quantity|pieces?|pcs)\b|পরিমাণ|পিস", numeric) and re.search(
+        r"\b(if|increase|decrease|reduce|cost|impact|extra)\b|বাড়|বাড়|কমা|খরচ", numeric
+    ):
+        intent = "impact"
+    elif ("factory" in numeric or "কারখানা" in numeric or "ফ্যাক্টরি" in numeric) and (
+        period or re.search(r"most late|worst|দেরি|বিলম্ব", numeric)
+    ):
+        intent = "delivery_rank"
+    elif re.search(r"\bunpaid\b|receivables?|outstanding|বকেয়া|বকেয়া|বাকি", numeric) and (
+        "paid" not in numeric or "unpaid" in numeric
+    ):
+        intent = "receivables"
+    elif re.search(r"\b(priority|priorities|urgent|top)\b|অগ্রাধিকার|জরুরি", numeric):
+        intent = "priority"
     mode = "Local intent matching"
     if body.ai:
         require(gateway.config()["documents"], "Enable manual cloud processing first")
         output, provider = gateway.route(body.question, "copilot")
         if output:
-            if intent == "risk" and output["intent"] in ("orders", "unsupported"):
-                mode = "Local delivery risk matching"
+            if intent in ("impact", "delivery_rank", "receivables", "priority") or (
+                intent == "risk" and output["intent"] in ("orders", "unsupported")
+            ):
+                mode = "Local intent matching"
             else:
                 intent = output["intent"]
                 mode = provider + " / question classification only"
         else:
             mode = provider + " / local intent matching"
-    facts = bi(c, u)
-    if intent == "finance":
+    options = u.orders(c)
+    ref = next(
+        (
+            o["ref"]
+            for o in sorted(options, key=lambda o: -len(o["ref"]))
+            if re.search(
+                r"(?<![a-z0-9-])"
+                + re.escape(o["ref"].casefold())
+                + r"(?![a-z0-9]|-[a-z0-9])",
+                numeric,
+            )
+        ),
+        "",
+    )
+    po = re.search(r"\bpo[-#:\s]+([a-z0-9]+(?:-[a-z0-9]+)*)", numeric)
+    if po and not ref and any(n.isdigit() for n in po[1]):
+        ref = "PO-" + po[1]
+    followup = bool(
+        re.search(
+            r"\b(what about|and|same|instead|that order|this order)\b|এটার|ওটার|এই অর্ডার|তাহলে|আর ",
+            numeric,
+        )
+        or numeric.strip(" ?.").isdigit()
+    )
+    if not ref and body.focus and followup:
+        ref = body.focus.ref
+    if intent == "unsupported" and (followup or ref or period):
+        intent = (
+            body.focus.intent
+            if body.focus and body.focus.intent != "unsupported"
+            else "orders"
+            if ref
+            else "unsupported"
+        )
+    period = period or (body.focus.period if body.focus and followup else "30")
+    start, end = trend_window(period)
+    orders = [o for o in options if not ref or o["ref"].casefold() == ref.casefold()]
+    facts = bi(c, u, orders, accounting=False)
+    sources = []
+    next_steps = []
+    calculation = ""
+    quantity = None
+    if intent == "impact":
+        numeric = numeric.replace(ref.casefold(), " ") if ref else numeric
+        if po:
+            numeric = numeric.replace(po[0], " ")
+        delta = re.search(r"(\d[\d,]*)\s*(?:pcs|pieces?|পিস)", numeric)
+        explicit = re.search(
+            r"(?:quantity\s*(?:to|of|=)|\bto|পরিমাণ)\s*(\d[\d,]*)", numeric
+        )
+        amount = (
+            explicit
+            or delta
+            or re.search(r"\b(\d[\d,]*)\s*(?:instead|হলে|\??$)", numeric)
+        )
+        rows = []
+        if (
+            ref
+            and len(orders) == 1
+            and (amount or (body.focus and body.focus.quantity))
+        ):
+            order = orders[0]
+            for index, line in enumerate(order["lines"]):
+                base = line["confirmed"].get("qty", line["docs"][0]["values"]["qty"])
+                quantity = (
+                    int(amount[1].replace(",", "")) if amount else body.focus.quantity
+                )
+                if delta and not explicit:
+                    if re.search(r"decrease|reduce|less|কম", numeric):
+                        quantity = base - quantity
+                    elif re.search(r"increase|more|extra|বাড়|বাড়|\badd\b", numeric):
+                        quantity = base + quantity
+                require(
+                    1 <= quantity <= 10000000,
+                    "Scenario quantity must be between 1 and 10,000,000",
+                )
+                impact = change_impact(c, u, order, index, quantity)
+                rows.append(
+                    dict(
+                        order=order["id"],
+                        line=index,
+                        reference=order["ref"],
+                        style=line["style"],
+                        baseline_quantity=base,
+                        scenario_quantity=quantity,
+                        change=impact["quantityDelta"],
+                        currency=impact["baseline"]["currency"],
+                        extra_material_cost=impact["materialDelta"],
+                        extra_total_cost=impact["costDelta"],
+                        order_value_change=impact["valueDelta"],
+                    )
+                )
+                next_steps.extend(impact["risks"])
+            calculation = "Cost change = quantity change × current unit cost. Material cost uses the current BOM including waste."
+        summary = (
+            "Quantity scenario at recorded rates."
+            if rows
+            else "This reference matches more than one visible order. Open the intended order's PO revisions to calculate the impact."
+            if len(orders) > 1 and ref
+            else "Enter a visible PO reference and a scenario, for example ‘Increase PO-7801 by 200 pieces’."
+        )
+        if len(rows) == 1:
+            row = rows[0]
+            summary = f"Quantity scenario for {row['reference']}: {row['baseline_quantity']:,} → {row['scenario_quantity']:,} pieces."
+            if row["extra_total_cost"] is not None:
+                summary += f" Estimated total cost change: {row['currency']} {D(row['extra_total_cost']):+,.2f}."
+            else:
+                summary += " Total cost estimate needs current costing."
+    elif intent == "priority":
         rows = [
-            {**{k: r[k] for k in ("order", "line", "reference", "buyer")}, "finance": f}
+            {
+                k: r[k]
+                for k in (
+                    "order",
+                    "line",
+                    "reference",
+                    "style",
+                    "owner",
+                    "due",
+                    "qty",
+                    "shipped",
+                )
+            }
+            for r in priority_lines(facts["lines"])[:5]
+        ]
+        summary = (
+            "Up to five incomplete lines due within seven days, including overdue work."
+        )
+        calculation = "Earliest delivery first. With the same date, greater unshipped quantity ranks first."
+        next_steps = [
+            "Review the earliest line and confirm the remaining quantity with its owner."
+        ]
+    elif intent == "delivery_rank":
+        rows = delivery_rank(facts["lines"], start, end)
+        sources = [
+            r
+            for r in facts["lines"]
+            if r["on_time"] is not None
+            and start.isoformat() <= r["departure"] <= end.isoformat()
+        ]
+        summary = f"Factory delivery performance for {start} to {end}, ranked by late completions."
+        calculation = "On-time % = completions shipped by the recorded delivery target ÷ completions with a dated dispatch."
+    elif intent == "receivables":
+        rows = receivable_rank(facts["lines"])
+        if "overdue" in numeric or "দেরি" in numeric:
+            rows = sorted(
+                (r for r in rows if D(r["overdue"]) > 0),
+                key=lambda r: (r["currency"], -D(r["overdue"])),
+            )
+        sources = [
+            r
+            for r in facts["lines"]
+            if any(D(f["receivable"]) > 0 for f in r["finance_by_currency"].values())
+        ]
+        summary = "Outstanding buyer balances ranked within each currency."
+        calculation = "Outstanding = invoice balance after recorded settlements. Overdue uses the invoice due date."
+        next_steps = [
+            "Verify overdue balances in Commercial & Finance before following up."
+        ]
+    elif intent == "finance":
+        rows = [
+            {
+                **{k: r[k] for k in ("order", "line", "reference", "buyer")},
+                **{
+                    k: f[k]
+                    for k in (
+                        "currency",
+                        "sales",
+                        "commission",
+                        "expenses",
+                        "receivable",
+                        "payable",
+                    )
+                },
+            }
             for r in facts["lines"]
             for f in r["finance_by_currency"].values()
             if any(
@@ -1423,6 +1758,18 @@ def copilot(c, u, body):
         "intent": intent,
         "mode": mode,
         "summary": summary,
+        "calculation": calculation,
+        "next_steps": list(dict.fromkeys(next_steps)),
+        "sources": [
+            {k: r[k] for k in ("order", "line", "reference")}
+            for r in (sources or [r for r in rows if "order" in r])
+        ],
+        "focus": {
+            "intent": intent,
+            "ref": ref,
+            "period": period,
+            "quantity": quantity if len(rows) == 1 else None,
+        },
         "rows": rows,
         "totals": facts["totals"] if intent == "finance" else {},
     }

@@ -1229,10 +1229,46 @@ def bi_read(user=current_user):
         return advanced.bi(c, user)
 
 
+def evidence_file(rows, title, fmt):
+    require(rows, "No evidence to export")
+    content = reports.export(rows, title, fmt)
+    mime = {
+        "csv": "text/csv",
+        "pdf": "application/pdf",
+        "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    }
+    return Response(
+        content,
+        media_type=mime[fmt],
+        headers={"Content-Disposition": f'attachment; filename="{title}.{fmt}"'},
+    )
+
+
+@app.get("/api/bi/trends")
+def bi_trends(
+    period: advanced.AnalyticsPeriod = "30",
+    factory: str = "",
+    buyer: str = "",
+    owner: str = "",
+    view: Literal["production", "deliveries", "receivables"] = "production",
+    format: Literal["json", "csv", "xlsx", "pdf"] = "json",
+    user=current_user,
+):
+    user.allow(not user.masked)
+    with db.engine.connect() as c:
+        result = advanced.analytics(c, user, period, factory, buyer, owner)
+    if format != "json":
+        return evidence_file(result[view], f"MerchPilot-{view}-{result['end']}", format)
+    return result
+
+
 @app.post("/api/copilot")
 def copilot_query(body: advanced.Query, user=current_user):
     with db.engine.connect() as c:
-        return advanced.copilot(c, user, body)
+        result = advanced.copilot(c, user, body)
+    if body.format != "json":
+        return evidence_file(result["rows"], "MerchPilot-Copilot", body.format)
+    return result
 
 
 @app.get("/api/company")
@@ -1417,6 +1453,30 @@ def schedule(body: digest.Schedule, user=current_user):
         digest.address(body.recipient)
     vault.save("schedule", body.model_dump())
     return {"ok": True}
+
+
+@app.get("/api/briefing")
+def daily_briefing(format: Literal["json", "xlsx"] = "json", user=current_user):
+    user.allow(not user.masked)
+    with db.engine.connect() as c:
+        orders = user.orders(c)
+        if user.full:
+            mail.review_mail(c, orders)
+        milestones = advanced.milestone_calendar(orders, advanced.all_rows(c))
+        tasks, letters = digest.followups(
+            c, user, orders, ops.pipeline(c, user), milestones
+        )
+        result = digest.briefing(orders, tasks, letters)
+    if format == "xlsx":
+        return office.download(
+            {
+                "Daily priorities": reports.actions(orders, result["priorities"])[0],
+                "Shipment watch": result["shipments"],
+                "Email to review": result["email"],
+            },
+            f"MerchPilot-briefing-{result['date']}",
+        )
+    return result
 
 
 @app.post("/api/brief/{days}")

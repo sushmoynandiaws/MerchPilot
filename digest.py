@@ -558,6 +558,70 @@ def signals(tasks, letters):
     )
 
 
+def briefing(orders, tasks, letters):
+    by_order = {o["id"]: o for o in orders}
+    priority = []
+    for task in sorted(tasks, key=lambda t: (t["due"], t["id"])):
+        if task["priority"] == "Scheduled":
+            continue
+        o = by_order.get(task.get("oid"))
+        priority.append(
+            {
+                **{
+                    k: task.get(k)
+                    for k in (
+                        "id",
+                        "oid",
+                        "line",
+                        "inquiry",
+                        "mail",
+                        "category",
+                        "key",
+                        "owner",
+                        "title",
+                        "tracking",
+                        "next",
+                        "due",
+                        "priority",
+                    )
+                },
+                "reference": o["ref"] if o else task["id"],
+            }
+        )
+    alerts = [
+        {k: r.get(k) for k in ("id", "subject", "owner", "tracking", "reply", "mail")}
+        for r in letters
+        if r.get("tracking") == "Reminder due" or r.get("pendingReply")
+    ]
+    shipments = []
+    for o in orders:
+        for i, l in enumerate(o["lines"]):
+            qty = l["confirmed"].get("qty")
+            remaining = qty - l["counts"]["Shipped"] if qty is not None else None
+            if (remaining is None or remaining > 0) and l["target"] <= today(7):
+                shipments.append(
+                    {
+                        "oid": o["id"],
+                        "line": i,
+                        "reference": o["ref"],
+                        "owner": o["owner"],
+                        "style": l["style"],
+                        "due": l["target"],
+                        "remaining": remaining,
+                        "hold": l["shipmentHold"],
+                    }
+                )
+    shipments.sort(key=lambda s: (s["due"], s["oid"], s["line"]))
+    return {
+        "date": today(),
+        "orders": len(orders),
+        "signals": signals(tasks, letters),
+        "priorities": priority,
+        "shipments": shipments,
+        "email": alerts,
+    }
+
+
 def build(c, orders, end, days, inquiries, u):
     start = (end - timedelta(days=days - 1)).isoformat()
     prior = (end - timedelta(days=days * 2 - 1)).isoformat()
@@ -593,7 +657,7 @@ def build(c, orders, end, days, inquiries, u):
         }
         for k in ("Order updates", "Approvals", "Packing", "Shipped")
     ]
-    todo, _ = followups(
+    todo, letters = followups(
         c,
         u,
         orders,
@@ -629,6 +693,9 @@ def build(c, orders, end, days, inquiries, u):
     details = reports.rows(orders, events, start, end_date)
     summary = f"{start} to {end_date} • Dhaka\n\n{len(orders)} orders in view. {len(todo)} open actions, including {sum(late.values())} overdue.\n{current['Packing']:,} pieces packed and {current['Shipped']:,} shipped during this period. Previous period shipped {previous['Shipped']:,}.\n{len(short)} lines still need packing or quantity approval."
     return summary, {
+        "Daily priorities": reports.actions(
+            orders, briefing(orders, todo, letters)["priorities"]
+        )[0],
         "Period comparison": comparison,
         "Open actions by owner": owner_rows,
         "Follow-ups": reports.actions(orders, todo)[0],

@@ -1212,11 +1212,17 @@ function App() {
             ...menu.slice(1, 5),
             workMenu[1],
             workMenu[2],
+            ...(id.masked
+              ? []
+              : workMenu.filter(([title]) => title === "Daily Briefing")),
           ].map(navbutton)}
           {!id.masked && (
             <>
               <h4>Merchandising</h4>
-              {workMenu.slice(8).map(navbutton)}
+              {workMenu
+                .slice(8)
+                .filter(([title]) => title !== "Daily Briefing")
+                .map(navbutton)}
               <h4>Management</h4>
               {[workMenu[3], ...menu.slice(5, 7), workMenu[4]].map(navbutton)}
               <h4>Automation</h4>
