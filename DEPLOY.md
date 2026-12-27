@@ -18,7 +18,7 @@ Check https://your.actual.hostname/api/health and /api/session. Expect ok true, 
 
 ## Automatic deployment
 
-Push to main to trigger .github/workflows/frontend.yml. GitHub Actions sends only the frontend sources and packaging script to the existing Vercel project. The merchpilot-main OIDC policy limits deployment to this project, repo, branch and workflow file. No static Vercel token is stored on GitHub. A manual re-run is also available from the Actions tab on main. Do not enable a second automatic deployment integration in parallel.
+Vercel is connected directly to [sushmoynandiaws/MerchPilot](https://github.com/sushmoynandiaws/MerchPilot). A push to main triggers a production build. Use a Git identity with deployment access to arise-59e8/merchpilot. A push can succeed on GitHub while Vercel blocks an unauthorized commit author. Check the Vercel status on the commit and compare it with the active production deployment. No GitHub Actions workflow or static Vercel token is required.
 
 ## Connect the frontend
 
