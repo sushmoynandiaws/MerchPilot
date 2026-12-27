@@ -65,13 +65,23 @@ function Fields({
   po = false,
   kind = "",
   hints = {},
+  currentRef = "",
 }: {
   d: Data;
   prefix?: string;
   po?: boolean;
   kind?: string;
   hints?: Values;
+  currentRef?: string;
 }) {
+  const [editRef, setEditRef] = useState(Boolean(hints.ref?.value));
+  const [refVal, setRefVal] = useState(String(hints.ref?.value || ""));
+  const refMismatch =
+    !po &&
+    editRef &&
+    Boolean(currentRef) &&
+    Boolean(refVal.trim()) &&
+    refVal.trim() !== currentRef;
   return (
     <div className="grid">
       {po && (
@@ -82,11 +92,7 @@ function Fields({
       )}
       {keys
         .filter(
-          (k) =>
-            !(
-              (po && k === "ref") ||
-              (k === "condition" && kind !== "Supplier")
-            ),
+          (k) => !(k === "ref" || (k === "condition" && kind !== "Supplier")),
         )
         .map((k) => (
           <label
@@ -117,7 +123,13 @@ function Fields({
               min={k === "qty" || k === "gsm" ? 1 : 0}
               step={["price", "pack"].includes(k) ? "0.01" : 1}
               defaultValue={
-                hints[k]?.value ?? (k === "currency" && po ? "USD" : "")
+                k === "sizes" &&
+                hints[k]?.value &&
+                typeof hints[k].value === "object"
+                  ? Object.entries(hints[k].value)
+                      .map(([s, q]) => `${s}:${q}`)
+                      .join(", ")
+                  : (hints[k]?.value ?? (k === "currency" && po ? "USD" : ""))
               }
               placeholder={
                 (
@@ -137,6 +149,43 @@ function Fields({
             )}
           </label>
         ))}
+      {!po && (
+        <div className="wide stack">
+          <label className="inline">
+            <input
+              type="checkbox"
+              checked={editRef}
+              onChange={(e) => {
+                setEditRef(e.target.checked);
+                if (!e.target.checked) setRefVal("");
+              }}
+            />
+            Change PO reference? (leave unchecked unless the PO number changed)
+          </label>
+          {editRef && (
+            <label>
+              {d.labels.ref}
+              <input
+                name={prefix + "ref"}
+                value={refVal}
+                onChange={(e) => setRefVal(e.target.value)}
+                placeholder={currentRef || "PO-7801"}
+              />
+              {hints.ref && (
+                <small>
+                  p. {hints.ref.page} · {hints.ref.quote}
+                </small>
+              )}
+              {refMismatch && (
+                <small className="danger">
+                  Does not match original PO ({currentRef}) — saving a different
+                  PO reference blocks all field approvals until fixed.
+                </small>
+              )}
+            </label>
+          )}
+        </div>
+      )}
       {kind !== "Supplier" && (
         <label className="inline wide">
           <input
@@ -163,7 +212,7 @@ export function Forms({
 }: Props) {
   const [oid, set] = useState(s.order?.id || (s.mail ? "" : d.orders[0]?.id)),
     [line, lineSet] = useState<number>(s.mail ? (s.i ?? -1) : s.i || 0),
-    [kind, type] = useState(s.mail?.kind || (s.mail ? "" : "Supplier")),
+    [kind, type] = useState(s.kind || s.mail?.kind || (s.mail ? "" : "Supplier")),
     [evidence, text] = useState<string>(s.mail?.text || ""),
     [result, hint] = useState<Values | undefined>(s.mail),
     [rev, refresh] = useState(0),
@@ -295,11 +344,11 @@ export function Forms({
       <div className="between">
         <label className="file">
           <FileUp />
-          Load PDF
+          Load PDF / Image
           <input
-            aria-label="Load PDF"
+            aria-label="Load PDF or Image"
             type="file"
-            accept="application/pdf"
+            accept="application/pdf,image/png,image/jpeg,image/webp"
             onChange={(e) => {
               if (e.target.files?.length) parse(e.target.files[0]);
               e.target.value = "";
@@ -458,6 +507,76 @@ export function Forms({
             {dates}
           </div>
           {importer}
+          {s.mail &&
+            order &&
+            line >= 0 &&
+            order.lines[line] &&
+            Object.keys(result?.fields || {}).some((k) => k !== "before") &&
+            (() => {
+              const sel = order.lines[line];
+              const entries = Object.entries(
+                (result?.fields || {}) as Record<string, Values>,
+              ).filter(([k]) => k !== "before");
+              return (
+                <div className="diff-box">
+                  <strong>
+                    Side-by-side diff · {order.code} ({sel.style} / {sel.color})
+                  </strong>
+                  <div className="scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Field</th>
+                          <th>Current ERP</th>
+                          <th>This email</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {entries.map(([k, v]) => {
+                          const curObj =
+                            sel.confirmed[k] != null
+                              ? sel.confirmed
+                              : sel.buyer[k] != null
+                                ? sel.buyer
+                                : sel.docs[0].values;
+                          const cur = curObj[k];
+                          const mailObj = {
+                            before: result?.fields?.before?.value,
+                          };
+                          const same =
+                            cur != null &&
+                            display(cur, k, curObj) ===
+                              display(v.value, k, mailObj);
+                          return (
+                            <tr key={k}>
+                              <td>
+                                <strong>{d.labels[k] || k}</strong>
+                              </td>
+                              <td>
+                                {display(cur, k, curObj)}
+                                {cur != null && (
+                                  <small>
+                                    {sel.confirmed[k] != null
+                                      ? "Approved"
+                                      : "Unapproved"}
+                                  </small>
+                                )}
+                              </td>
+                              <td className={same ? "ok" : "conflict"}>
+                                {display(v.value, k, mailObj)}
+                                <small>
+                                  {same ? "Matches ERP" : "Changed / new"}
+                                </small>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })()}
           {kind !== "Note" && (
             <>
               <p>
@@ -466,7 +585,13 @@ export function Forms({
                   ? "Clear any values that do not apply."
                   : "Re-running suggestions replaces the entries below."}
               </p>
-              <Fields d={d} key={rev} hints={result?.fields} kind={kind} />
+              <Fields
+                d={d}
+                key={rev}
+                hints={result?.fields}
+                kind={kind}
+                currentRef={order?.ref}
+              />
             </>
           )}
         </>

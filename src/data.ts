@@ -206,3 +206,16 @@ export function offset(d: string, n: number) {
   x.setUTCDate(x.getUTCDate() + n);
   return x.toISOString().slice(0, 10);
 }
+export function partnerContact(d: Data, name?: string) {
+  return name ? d.partners.find((p) => p.name === name)?.contact || "" : "";
+}
+export function whatsappUrl(message: string, contact = "") {
+  const digits = contact.replace(/\D/g, "");
+  const phone = digits.length >= 8 && digits.length <= 15 ? digits : "";
+  return (
+    "https://wa.me/" +
+    phone +
+    "?text=" +
+    encodeURIComponent(message.slice(0, 1800))
+  );
+}

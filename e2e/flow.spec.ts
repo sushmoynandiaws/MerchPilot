@@ -97,3 +97,86 @@ test("phone layout and new PO", async ({ page }) => {
   await expect(page.getByText("Source comparison")).toBeVisible();
   await expect(page.getByText("Quantity pending")).toBeVisible();
 });
+test("lock guide, mistake-proof reference, and record evidence shortcuts", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "New order" }).click();
+  const form = page.getByRole("dialog");
+  await form.getByLabel("PO reference").fill("PO-UX-1");
+  for (let k of ["buyer", "factory"])
+    await form.locator("select[name=" + k + "]").selectOption({ index: 1 });
+  for (let [k, v] of Object.entries({
+    color: "Navy",
+    qty: "1000",
+    style: "Tee",
+    price: "4.65",
+    delivery: "2028-03-03",
+  })) {
+    await form.locator('input[name="0-' + k + '"]').fill(v);
+  }
+  await form.getByText("Create order").click();
+  await expect(page.getByText("Quantity locked:")).toBeVisible();
+
+  // Open issues: Record evidence pre-selects Supplier for Quantity pending and Buyer for Size breakdown missing
+  const qtyIssue = page.locator(".issue").filter({ hasText: "Quantity pending" });
+  await qtyIssue.getByRole("button", { name: "Record evidence" }).click();
+  await expect(
+    form.getByRole("combobox", { name: "Source", exact: true }),
+  ).toHaveValue("Supplier");
+  await expect(form.locator('input[name="ref"]')).toHaveCount(0);
+  await form.getByRole("button", { name: "Close" }).click();
+
+  // Production tab: Why Locked? checklist + one-click Buyer size breakdown shortcut + mistake-proof ref warning
+  await page.locator(".tabs").getByText("Production").click();
+  await expect(page.getByText("Who approves: Merchandiser")).toBeVisible();
+  await page.getByRole("button", { name: "Add Buyer size breakdown" }).click();
+  await expect(
+    form.getByRole("combobox", { name: "Source", exact: true }),
+  ).toHaveValue("Buyer");
+  await form.getByLabel(/Change PO reference/).check();
+  await form.locator('input[name="ref"]').fill("WRONG-PO");
+  await expect(form.getByText(/Does not match original PO \(PO-UX-1\)/)).toBeVisible();
+  await form
+    .getByPlaceholder("Paste a source email or load a text PDF")
+    .fill("Wrong ref test");
+  await form.getByRole("button", { name: "Save evidence" }).click();
+
+  // Verification tab: clear banner explains why approval is blocked + WhatsApp link present
+  await page.getByRole("button", { name: "Go to Verification" }).click();
+  await expect(
+    page.getByText(/Approval blocked for all fields: Reference mismatch/),
+  ).toBeVisible();
+  await expect(
+    page.locator(".issue a.btn", { hasText: "WhatsApp" }).first(),
+  ).toHaveAttribute("href", /^https:\/\/wa\.me\/.*\?text=/);
+
+  // Mailbox Side-by-Side Diff + Follow-ups WhatsApp link
+  await page.locator("nav").getByRole("button", { name: "Mailbox", exact: true }).click();
+  await page.getByRole("button", { name: "Load sample mail" }).click();
+  await page.getByRole("button", { name: "Review & link" }).click();
+  const dlg = page.getByRole("dialog");
+  await expect(dlg.getByText(/Side-by-side diff/)).toBeVisible();
+  await expect(dlg.getByText("Matches ERP")).toBeVisible();
+  const orderSel = dlg.getByRole("combobox", { name: "Order", exact: true });
+  const optCount = await orderSel.locator("option").count();
+  await orderSel.selectOption({ index: optCount - 1 });
+  await dlg
+    .getByRole("combobox", { name: "Order line", exact: true })
+    .selectOption({ index: 1 });
+  await expect(dlg.getByText("Changed / new")).toBeVisible();
+  await dlg.getByRole("button", { name: "Close" }).click();
+
+  await page.locator("nav").getByRole("button", { name: "Follow-ups", exact: true }).click();
+  await expect(
+    page.locator("table a.btn", { hasText: "WhatsApp" }).first(),
+  ).toHaveAttribute("href", /^https:\/\/wa\.me\/.*\?text=/);
+  await page.getByRole("button", { name: "Draft", exact: true }).first().click();
+  await expect(
+    page.getByRole("dialog").getByRole("link", { name: "Open in WhatsApp" }),
+  ).toHaveAttribute("href", /^https:\/\/wa\.me\/.*\?text=/);
+  expect(errors).toEqual([]);
+});

@@ -463,3 +463,78 @@ def test_custom_gateway(c, monkeypatch):
     assert c.post("/api/gateway/models", json=data).json() == ["alpha"]
     assert c.post("/api/gateway/add", json=data).is_success
     assert calls == ["https://model.example.com/v1"] * 2
+
+
+def test_image_and_scanned_pdf_ocr(c, monkeypatch):
+    from PIL import Image
+    from reportlab.lib.utils import ImageReader
+
+    png = io.BytesIO()
+    Image.new("RGB", (40, 20), color="white").save(png, format="PNG")
+    png_bytes = png.getvalue()
+
+    # Policy off -> clear 422
+    r = c.post("/api/extract", files={"file": ("shot.png", png_bytes, "image/png")})
+    assert r.status_code == 422 and "Manual Cloud Analysis" in r.json()["detail"]
+
+    # Bad file type -> 422
+    r_bad = c.post("/api/extract", files={"file": ("note.txt", b"hello", "text/plain")})
+    assert r_bad.status_code == 422
+
+    # Configure Gemini route + enable documents policy
+    protect(c)
+    seen = []
+
+    def fake_request(provider, key, payload=None):
+        if not payload:
+            return {"data": [{"id": "models/gemini-2.5-flash"}]}
+        content = payload["messages"][-1]["content"]
+        if content == "Run connection test.":
+            return {"choices": [{"message": {"content": '{"ok":true}'}}]}
+        seen.append(content)
+        ocr = {
+            "text": "PO: PO-7801\nConfirmed 1,200 pcs\nSizes S:200, M:400, L:400, XL:200\nDelivery 2027-03-25",
+            "fields": {
+                "qty": {"value": 1200, "page": 1, "quote": "Confirmed 1,200 pcs"},
+                "sizes": {
+                    "value": {"S": 200, "M": 400, "L": 400, "XL": 200},
+                    "page": 1,
+                    "quote": "Sizes S:200, M:400, L:400, XL:200",
+                },
+                # Ungrounded hallucination must be dropped by grounded()
+                "price": {"value": 9.99, "page": 1, "quote": "Confirmed 1,200 pcs"},
+            },
+        }
+        return {"choices": [{"message": {"content": json.dumps(ocr)}}]}
+
+    monkeypatch.setattr(gateway, "request", fake_request)
+    assert c.post(
+        "/api/gateway/add",
+        json={"provider": "Gemini", "model": "gemini-2.5-flash", "secret": "fake-key-12345"},
+    ).is_success
+    assert c.post("/api/gateway/policy", json={"documents": True, "mail": False}).is_success
+    login(c, "assistant", creds["assistant"])
+
+    # 1. PNG screenshot OCR
+    res = c.post("/api/extract", files={"file": ("shot.png", png_bytes, "image/png")})
+    assert res.is_success
+    body = res.json()
+    assert "OCR" in body["mode"]
+    assert body["fields"]["qty"]["value"] == 1200
+    assert body["fields"]["sizes"]["value"] == {"S": 200, "M": 400, "L": 400, "XL": 200}
+    assert body["fields"]["delivery"]["value"] == "2027-03-25"
+    assert "price" not in body["fields"]
+    assert isinstance(seen[-1], list) and seen[-1][1]["type"] == "image_url"
+
+    # 2. Scanned PDF (image-only PDF, zero selectable text)
+    pdf = io.BytesIO()
+    cv = Canvas(pdf)
+    cv.drawImage(ImageReader(io.BytesIO(png_bytes)), 10, 10, width=40, height=20)
+    cv.showPage()
+    cv.save()
+    res_pdf = c.post(
+        "/api/extract", files={"file": ("scan.pdf", pdf.getvalue(), "application/pdf")}
+    )
+    assert res_pdf.is_success
+    assert res_pdf.json()["fields"]["qty"]["value"] == 1200
+    assert len(seen) == 2

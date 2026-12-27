@@ -5,10 +5,13 @@ import {
   type Line,
   type Data,
   type Values,
+  type Issue,
   day,
   fmt,
   display,
   timestamp,
+  partnerContact,
+  whatsappUrl,
 } from "./data";
 import { Badge, Empty, Meter } from "./shared";
 type Props = {
@@ -26,6 +29,38 @@ type Props = {
   showModal: (s: string, a?: Values) => void;
   detail: (o: Order, i: number, t: string, id?: number) => void;
 };
+const PROD_KEYS = new Set([
+  "pp",
+  "ref",
+  "color",
+  "clarify",
+  "qty",
+  "sizes",
+  "gsm",
+]);
+function sourceFor(a: Issue, l: Line): "Buyer" | "Supplier" | "" {
+  if (
+    ["sizes", "pack"].includes(a.key) &&
+    a.title !== "Size breakdown mismatch" &&
+    a.title !== "Packaging mismatch"
+  )
+    return "Buyer";
+  if (["ref", "color"].includes(a.key))
+    return l.buyer[a.key] !== l.docs[0].values[a.key] ? "Buyer" : "Supplier";
+  if (a.key === "clarify" || a.title === "Below cut quantity") return "Buyer";
+  if (
+    ["qty", "sizes", "delivery", "pack", "price", "currency", "gsm"].includes(
+      a.key,
+    )
+  )
+    return "Supplier";
+  return "";
+}
+function shortcutLabel(a: Issue, kind: "Buyer" | "Supplier") {
+  if (a.key === "sizes" && kind === "Buyer") return "Add Buyer size breakdown";
+  if (a.key === "qty" && kind === "Supplier") return "Add Supplier reply";
+  return `Add ${kind} evidence`;
+}
 export function Detail({
   o,
   l,
@@ -42,6 +77,24 @@ export function Detail({
   detail,
 }: Props) {
   const document = (n: number) => detail(o, i, "Documents", n);
+  const recordEvidence = (kind: "Buyer" | "Supplier") =>
+    showModal("Add evidence", { order: o, i, kind });
+  const prodIssues = l.issues.filter((a) => PROD_KEYS.has(a.key));
+  const globalBlockers = l.issues.filter((a) =>
+    ["ref", "color", "clarify"].includes(a.key),
+  );
+  const qtyBlockers = l.issues.filter((a) =>
+    ["ref", "color", "clarify", "qty", "sizes"].includes(a.key),
+  );
+  const fieldBlockers = l.issues.filter(
+    (a) =>
+      !a.key.startsWith("archive") &&
+      a.category !== "Task" &&
+      a.key !== "review",
+  );
+  const prodApprovalsReady =
+    !prodIssues.length &&
+    l.eligible.some((k) => ["qty", "sizes", "gsm"].includes(k));
   const docs = l.docs
     .slice()
     .sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
@@ -251,9 +304,59 @@ export function Detail({
             <span>Approved · {fmt(l.confirmed.qty || 0)} pcs</span>
           </div>
           {l.productionHold && (
-            <p className="pad">
-              <LockKeyhole /> {l.productionHold}
-            </p>
+            <div className="pad guide">
+              <p className="inline">
+                <LockKeyhole /> <strong>{l.productionHold}</strong>
+              </p>
+              <ul className="checklist">
+                {l.sample !== "Approved" && (
+                  <li>
+                    <span>✗ Sample not approved yet ({l.sample})</span>
+                  </li>
+                )}
+                {prodIssues.map((a) => {
+                  const kind = sourceFor(a, l);
+                  return (
+                    <li key={a.key}>
+                      <span>
+                        ✗ <strong>{a.title}</strong> — {a.detail}
+                      </span>
+                      {can && !d.masked && kind && (
+                        <button onClick={() => recordEvidence(kind)}>
+                          <Plus />
+                          {shortcutLabel(a, kind)}
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
+                <li>
+                  <span>
+                    {prodApprovalsReady
+                      ? "✓ Ready for Merchandiser approval"
+                      : "Who approves: Merchandiser (Verification tab)"}
+                  </span>
+                  {can && !d.masked && (
+                    <div className="row wrap-row">
+                      {review && prodApprovalsReady && (
+                        <button
+                          className="primary"
+                          onClick={() =>
+                            showModal("Review fields", { action: "approve" })
+                          }
+                        >
+                          <CheckCheck />
+                          Approve now
+                        </button>
+                      )}
+                      <button onClick={() => detail(o, i, "Verification")}>
+                        Go to Verification
+                      </button>
+                    </div>
+                  )}
+                </li>
+              </ul>
+            </div>
           )}
           {l.shipmentHold && l.shipmentHold !== l.productionHold && (
             <p className="pad danger">
@@ -327,6 +430,61 @@ export function Detail({
             )}
           </div>
         </div>
+        {!l.eligible.length && !!fieldBlockers.length && (
+          <div className="pad guide danger-box">
+            <strong>
+              {globalBlockers.length
+                ? `Approval blocked for all fields: ${globalBlockers.map((a) => `${a.title} (${a.detail})`).join(" · ")}. Fix this first to unlock approval.`
+                : `No fields ready for approval yet: ${fieldBlockers.map((a) => a.title).join(" · ")}.`}
+            </strong>
+          </div>
+        )}
+        {!!l.eligible.length && !review && can && (
+          <div className="pad guide">
+            <span>
+              Ready for Merchandiser approval:{" "}
+              {l.eligible.map((k) => d.labels[k]).join(", ")}. Switch to
+              Merchandiser to approve.
+            </span>
+          </div>
+        )}
+        {!!l.eligible.length &&
+          !l.confirmed.qty &&
+          !l.eligible.includes("qty") &&
+          !!qtyBlockers.length && (
+            <div className="pad guide">
+              <div className="between wrap-row">
+                <span>
+                  <strong>Quantity locked:</strong>{" "}
+                  {qtyBlockers
+                    .map((a) =>
+                      a.title === "Quantity pending"
+                        ? "supplier confirmation needed"
+                        : a.title === "Size breakdown missing"
+                          ? "size breakdown needed"
+                          : a.title.toLowerCase(),
+                    )
+                    .join(" · ")}
+                </span>
+                {can && !d.masked && (
+                  <div className="row wrap-row">
+                    {qtyBlockers.map((a) => {
+                      const kind = sourceFor(a, l);
+                      return kind ? (
+                        <button
+                          key={a.key}
+                          onClick={() => recordEvidence(kind)}
+                        >
+                          <Plus />
+                          {shortcutLabel(a, kind)}
+                        </button>
+                      ) : null;
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         <div className="scroll">
           <table>
             <thead>
@@ -427,17 +585,42 @@ export function Detail({
               <button onClick={() => detail(o, i, "Tasks")}>View tasks</button>
             ) : (
               can && (
-                <button
-                  onClick={() =>
-                    showModal("Assign follow-up", {
-                      action: "follow",
-                      key: a.key,
-                      issue: a,
-                    })
-                  }
-                >
-                  Assign
-                </button>
+                <div className="row wrap-row">
+                  {sourceFor(a, l) && (
+                    <button
+                      onClick={() =>
+                        recordEvidence(sourceFor(a, l) as "Buyer" | "Supplier")
+                      }
+                    >
+                      Record evidence
+                    </button>
+                  )}
+                  <button
+                    onClick={() =>
+                      showModal("Assign follow-up", {
+                        action: "follow",
+                        key: a.key,
+                        issue: a,
+                      })
+                    }
+                  >
+                    Assign
+                  </button>
+                  <a
+                    className="btn"
+                    href={whatsappUrl(
+                      `Follow-up on ${o.code} (${o.ref}) · ${l.style} / ${l.color}\n${a.title}: ${a.detail}\nNext: ${a.next}\nDue: ${day(a.due, true)}`,
+                      partnerContact(
+                        d,
+                        sourceFor(a, l) === "Buyer" ? o.buyer : o.factory,
+                      ),
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    WhatsApp
+                  </a>
+                </div>
               )
             )}
           </div>

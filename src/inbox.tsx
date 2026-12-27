@@ -381,40 +381,48 @@ export function Inbox({
                   </Empty>
                 ) : (
                   <div className="hints">
-                    {Object.entries(item.fields as Record<string, Values>).map(
-                      ([k, v]) => (
-                        <div key={k}>
-                          <div className="between">
-                            <strong>{d.labels[k] || k}</strong>
-                            <span>
-                              {line &&
-                                line.confirmed[k] != null &&
-                                (line.confirmed[k] !== v.value ||
-                                  (k === "delivery" &&
-                                    Boolean(item.fields.before?.value) !==
-                                      Boolean(line.confirmed.before))) && (
+                    {Object.entries(item.fields as Record<string, Values>)
+                      .filter(([k]) => k !== "before")
+                      .map(([k, v]) => {
+                        const curObj =
+                          line && line.confirmed[k] != null
+                            ? line.confirmed
+                            : line && line.buyer[k] != null
+                              ? line.buyer
+                              : line?.docs[0]?.values;
+                        const curVal = curObj?.[k];
+                        const changed =
+                          curVal != null &&
+                          (display(curVal, k, curObj) !==
+                            display(v.value, k, {
+                              before: item.fields.before?.value,
+                            }) ||
+                            (k === "delivery" &&
+                              Boolean(item.fields.before?.value) !==
+                                Boolean(curObj?.before)));
+                        return (
+                          <div key={k}>
+                            <div className="between">
+                              <strong>{d.labels[k] || k}</strong>
+                              <span>
+                                {changed && (
                                   <span className="old">
-                                    {display(
-                                      line.confirmed[k],
-                                      k,
-                                      line.confirmed,
-                                    )}{" "}
-                                    →{" "}
+                                    {display(curVal, k, curObj)} →{" "}
                                   </span>
                                 )}
-                              <b>
-                                {display(v.value, k, {
-                                  before: item.fields.before?.value,
-                                })}
-                              </b>
-                            </span>
+                                <b>
+                                  {display(v.value, k, {
+                                    before: item.fields.before?.value,
+                                  })}
+                                </b>
+                              </span>
+                            </div>
+                            <small>
+                              Part {v.page} · {v.quote}
+                            </small>
                           </div>
-                          <small>
-                            Part {v.page} · {v.quote}
-                          </small>
-                        </div>
-                      ),
-                    )}
+                        );
+                      })}
                   </div>
                 )}
                 <div className="actions">

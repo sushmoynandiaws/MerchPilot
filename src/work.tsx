@@ -33,6 +33,8 @@ import {
   day,
   timestamp,
   offset,
+  partnerContact,
+  whatsappUrl,
   fmt,
   type Identity,
   type Data,
@@ -1894,7 +1896,8 @@ function Follow(p: Panel) {
     [q, set] = useState(""),
     [owner, filter] = useState(""),
     [only, limit] = useState(location.hash.endsWith("/overdue")),
-    [v, pick] = useState<Values>({});
+    [v, pick] = useState<Values>({}),
+    [draftText, setDraftText] = useState("");
   const tasks: Values[] = w.tasks,
     owners = [...new Set(tasks.map((x) => x.owner))].sort();
   const items = tasks.filter(
@@ -1915,6 +1918,7 @@ function Follow(p: Panel) {
     run(async () => {
       const r = await api("draft", { item: x.id, ai });
       pick({ ...x, ...r });
+      setDraftText(r.text || "");
       dialog("Reminder draft");
     });
   return (
@@ -2030,6 +2034,24 @@ function Follow(p: Panel) {
                         Draft
                       </button>
                     )}
+                    {can && (
+                      <a
+                        className="btn"
+                        href={whatsappUrl(
+                          `Follow-up on ${orderOf(d, x)?.code || x.id}${orderOf(d, x)?.ref ? ` (${orderOf(d, x)?.ref})` : ""}\n${x.title}: ${x.next}\nDue: ${day(x.due, true)}`,
+                          partnerContact(
+                            d,
+                            orderOf(d, x)?.factory ||
+                              orderOf(d, x)?.buyer ||
+                              x.buyer,
+                          ),
+                        )}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        WhatsApp
+                      </a>
+                    )}
                   </div>
                 </td>
               </tr>
@@ -2087,19 +2109,35 @@ function Follow(p: Panel) {
               <textarea
                 name="text"
                 required
-                key={v.text}
                 rows={10}
                 maxLength={4500}
-                defaultValue={v.text}
+                value={draftText}
+                onChange={(e) => setDraftText(e.target.value)}
               />
             </label>
             <p>
               Check the facts and recipient. The manager reviews each draft
               before sending.
             </p>
-            <button className="primary" disabled={busy}>
-              Queue for approval
-            </button>
+            <div className="row wrap-row">
+              <button className="primary" disabled={busy}>
+                Queue for approval
+              </button>
+              <a
+                className="btn"
+                href={whatsappUrl(
+                  draftText,
+                  partnerContact(
+                    d,
+                    orderOf(d, v)?.factory || orderOf(d, v)?.buyer,
+                  ),
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Open in WhatsApp
+              </a>
+            </div>
           </form>
         </Modal>
       )}

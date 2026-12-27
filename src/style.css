@@ -26,7 +26,8 @@ button,
 input,
 textarea,
 select,
-.file {
+.file,
+a.btn {
   font: inherit;
   letter-spacing: inherit;
   color: inherit;
@@ -38,9 +39,11 @@ select,
   font-size: 13px;
   outline-offset: 3px;
   max-width: 100%;
+  text-decoration: none;
 }
 button,
-.file {
+.file,
+a.btn {
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -57,7 +60,8 @@ button:disabled {
   opacity: 0.5;
 }
 button:hover:not(:disabled),
-.file:hover {
+.file:hover,
+a.btn:hover {
   background: #f2f6f6;
   border-color: #bccdcc;
 }
@@ -805,6 +809,50 @@ form,
 .pad,
 .history {
   padding: 20px;
+}
+.guide {
+  background: #f8fafb;
+  border-top: 1px solid #edf0f2;
+  font-size: 13px;
+}
+.danger-box {
+  background: #ffedea;
+  color: #a62d20;
+}
+.checklist {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.checklist li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.wrap-row {
+  flex-wrap: wrap;
+}
+.diff-box {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fafcfd;
+  overflow: hidden;
+}
+.diff-box > strong {
+  display: block;
+  padding: 10px 14px;
+  font-size: 12.5px;
+  background: #f2f7f6;
+  border-bottom: 1px solid var(--line);
+}
+.diff-box td,
+.diff-box th {
+  padding: 8px 12px;
+  white-space: normal;
 }
 .focus {
   border-color: var(--teal);
