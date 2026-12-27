@@ -285,6 +285,8 @@ def worklist(orders, inquiries=(), milestones=()):
     entries = []
     for o in orders:
         for i, l in enumerate(o["lines"]):
+            if "mailReview" in l:
+                entries.append(dict(l["mailReview"], oid=o["id"], line=i))
             for issue in l["issues"]:
                 entries.append(
                     {
@@ -363,6 +365,23 @@ def quality(orders, partners=None):
                 for j in l["issues"]
                 if j["category"] in ("Missing", "Conflict", "Approval")
             ]
+            if "mailReview" in l:
+                review = l["mailReview"]
+                flags.append(
+                    {
+                        k: review[k]
+                        for k in (
+                            "category",
+                            "key",
+                            "owner",
+                            "due",
+                            "overdue",
+                            "next",
+                            "detail",
+                            "mail",
+                        )
+                    }
+                )
             if key in seen:
                 flags.append(
                     {
@@ -533,6 +552,10 @@ def assist(u, v):
         "fields": data["fields"],
     }
     if saved:
+        if saved.get("threadRef") and result["match"] == "Unmatched":
+            result.update(
+                oid=saved["matched"], line=saved["line"], match="Thread reference"
+            )
         result["source"] = {
             "mail": saved["id"],
             "sender": saved["sender"],
@@ -572,4 +595,44 @@ def compose(order, item, use_ai):
         "subject": subject,
         "text": text,
         "mode": mode,
+    }
+
+
+def conversation(items, cloud=False):
+    tags = {}
+    mode = "Local review"
+    if cloud:
+        require(gateway.config()["documents"], "Enable manual cloud processing first")
+        # Only classifications are shared across turns, never extracted order values.
+        context = "\n\n".join(m["text"] for m in items[-30:])
+        response, provider = gateway.route(context[-10000:], "communication")
+        tags = response.get("_tags", {})
+        mode = provider if tags else provider + " · local review"
+    timeline = []
+    for m in items[-30:]:
+        groups = classify(m["text"], {}, [], [], tags)["groups"]
+        timeline.append(
+            {
+                k: m[k]
+                for k in (
+                    "id",
+                    "sender",
+                    "date",
+                    "status",
+                    "subject",
+                    "kind",
+                    "matched",
+                )
+            }
+            | {
+                "groups": groups,
+                "values": {
+                    k: v["value"] for k, v in m["fields"].items() if k != "condition"
+                },
+            }
+        )
+    return {
+        "timeline": timeline,
+        "mode": mode,
+        "limited": len(items) > 30 or sum(len(m["text"]) + 2 for m in items) > 10000,
     }

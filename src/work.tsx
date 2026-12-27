@@ -331,12 +331,13 @@ function Ref({ p, r }: { p: Panel; r: Values }) {
 const DialogContext = createContext<any>(null);
 function WorkDialog({
   children,
+  title,
 }: {
   title: string;
   close: () => void;
   children: ReactNode;
 }) {
-  const { Modal, title, busy, dialog, warning } = useContext(DialogContext);
+  const { Modal, busy, dialog, warning } = useContext(DialogContext);
   return (
     <Modal
       title={title}
@@ -1174,6 +1175,7 @@ function Quality(p: Panel) {
             "Conflict",
             "Approval",
             "Duplicate",
+            "Mail",
             "Master data",
             "Clear",
           ]}
@@ -1226,7 +1228,8 @@ function Quality(p: Panel) {
                         <button
                           onClick={() => {
                             const o = orderOf(p.d, r);
-                            if (f.category === "Master data")
+                            if (f.mail) p.go("Mailbox/" + f.mail);
+                            else if (f.category === "Master data")
                               p.go(
                                 "Partners" + (f.partner ? "/" + f.partner : ""),
                               );
@@ -1793,6 +1796,11 @@ function Outbox({ p, rows }: { p: Panel; rows: Values[] }) {
       {title === "Delivery review" && v && (
         <Modal title={title} close={dialog}>
           <h2>{v.subject}</h2>
+          {v.mail && (
+            <button onClick={() => p.go("Mailbox/" + v.mail)}>
+              Review source #{v.mail}
+            </button>
+          )}
           <pre>{v.text}</pre>
           {v.kind !== "Follow-up" && (
             <a className="dl" href={"/api/brief/" + v.id + "/download"}>
@@ -1822,6 +1830,7 @@ function Outbox({ p, rows }: { p: Panel; rows: Values[] }) {
                   type="email"
                   required
                   defaultValue={v.recipient}
+                  readOnly={!!v.mail}
                 />
               </label>
               <button className="primary" disabled={busy}>
@@ -1928,11 +1937,18 @@ function Follow(p: Panel) {
   );
   const compose = (x: Values, ai = false) =>
     run(async () => {
-      const r = await api("draft", { item: x.id, ai });
+      const r = await api("draft", {
+        item: x.item || (x.mail ? "mail/" + x.mail : x.id),
+        ai,
+      });
       pick({ ...x, ...r });
       setDraftText(r.text || "");
       dialog("Reminder draft");
     });
+  useEffect(() => {
+    const mid = Number(location.hash.split("/reply/")[1]);
+    if (can && p.id.full && mid) compose({ mail: mid });
+  }, []);
   return (
     <>
       <Metrics
@@ -2006,6 +2022,7 @@ function Follow(p: Panel) {
                   <div className="row">
                     <button
                       onClick={() => {
+                        if (x.mail) return p.go("Mailbox/" + x.mail);
                         if (x.inquiry)
                           return p.go("Inquiries/record/" + x.inquiry);
                         if (x.category === "Milestone")
@@ -2027,26 +2044,28 @@ function Follow(p: Panel) {
                           });
                       }}
                     >
-                      {x.inquiry
-                        ? "Inquiry"
-                        : x.category === "Milestone"
-                          ? "Plan"
-                          : x.category === "Task"
-                            ? "Tasks"
-                            : x.key.startsWith("archive")
-                              ? "Source"
-                              : x.key === "qc"
-                                ? "Inspect"
-                                : x.key === "pp"
-                                  ? "PP release"
-                                  : "Review"}
+                      {x.mail
+                        ? "Review mail"
+                        : x.inquiry
+                          ? "Inquiry"
+                          : x.category === "Milestone"
+                            ? "Plan"
+                            : x.category === "Task"
+                              ? "Tasks"
+                              : x.key.startsWith("archive")
+                                ? "Source"
+                                : x.key === "qc"
+                                  ? "Inspect"
+                                  : x.key === "pp"
+                                    ? "PP release"
+                                    : "Review"}
                     </button>
                     {can && !x.inquiry && (
                       <button disabled={busy} onClick={() => compose(x)}>
-                        Draft
+                        {x.mail ? "Smart reply" : "Draft"}
                       </button>
                     )}
-                    {can && (
+                    {can && !x.mail && (
                       <a
                         className="btn"
                         href={whatsappUrl(
@@ -2078,7 +2097,16 @@ function Follow(p: Panel) {
         <Outbox p={p} rows={w.letters} />
       )}
       {title === "Reminder draft" && (
-        <Modal title={title} close={dialog}>
+        <Modal
+          title={v.mail ? "Smart reply · Mail #" + v.mail : title}
+          close={dialog}
+        >
+          {v.mail && (
+            <p>
+              Check the sender and quoted details. AI rewriting uses recent
+              messages from this sender.
+            </p>
+          )}
           <div className="between">
             <small>{v.mode}</small>
             {w.cloud && (
@@ -2097,7 +2125,7 @@ function Follow(p: Panel) {
               const f = form(e);
               save(
                 "letters",
-                { ...f, item: v.id, version: v.version },
+                { ...f, item: v.item || v.id, version: v.version },
                 "Draft queued for approval",
               );
             }}
@@ -2109,6 +2137,8 @@ function Follow(p: Panel) {
                 type="email"
                 required
                 placeholder="merchandiser@example.com"
+                defaultValue={v.recipient}
+                readOnly={!!v.mail}
               />
             </label>
             <label>
@@ -2140,20 +2170,22 @@ function Follow(p: Panel) {
               <button className="primary" disabled={busy}>
                 Queue for approval
               </button>
-              <a
-                className="btn"
-                href={whatsappUrl(
-                  draftText,
-                  partnerContact(
-                    d,
-                    orderOf(d, v)?.factory || orderOf(d, v)?.buyer,
-                  ),
-                )}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Open in WhatsApp
-              </a>
+              {!v.mail && (
+                <a
+                  className="btn"
+                  href={whatsappUrl(
+                    draftText,
+                    partnerContact(
+                      d,
+                      orderOf(d, v)?.factory || orderOf(d, v)?.buyer,
+                    ),
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Open in WhatsApp
+                </a>
+              )}
             </div>
           </form>
         </Modal>

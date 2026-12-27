@@ -38,7 +38,7 @@ def rows(orders, events, start, end):
         for idx, l in enumerate(o["lines"]):
             a = l["confirmed"]
             b = l["buyer"]
-            issues = l["issues"]
+            issues = l["issues"] + ([l["mailReview"]] if "mailReview" in l else [])
             if not issues and not any(e["line"] == idx for e in last.get(o["id"], [])):
                 continue
             decision = latest.get((o["id"], idx))

@@ -154,10 +154,14 @@ def test_smtp_serializes_date_and_message_id(monkeypatch):
         "text": "Please confirm the delivery date.",
         "acted": "2027-01-01T12:30:00+00:00",
         "messageId": "<outbox-1@erp.example.test>",
+        "inReplyTo": "<msg2@example.test>",
+        "references": "<msg1@example.test> <msg2@example.test>",
     }
     digest.send(info, {"Open actions": [{"PO": "TEST-01"}]})
     msg = captured[0]
     assert str(msg["Message-ID"]) == info["messageId"]
+    assert str(msg["In-Reply-To"]) == info["inReplyTo"]
+    assert str(msg["References"]) == info["references"]
     assert parsedate_to_datetime(str(msg["Date"])) == datetime.fromisoformat(
         info["acted"]
     )

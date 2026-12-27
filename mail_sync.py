@@ -18,13 +18,14 @@ from urllib.parse import quote, urlencode
 
 import httpx
 from pydantic import Field, SecretStr
-from sqlalchemy import JSON, Column, Integer, String, Table, select
+from sqlalchemy import JSON, Column, Integer, String, Table, select, func
 from sqlalchemy.exc import IntegrityError
 
 import store
+import office
 import vault
-from domain import DHAKA, Model, now, require, today
-from extract import extract, pdf_text
+from domain import LABEL, DHAKA, Model, now, require, today
+from extract import extract, pdf_text, extract_upload, _is_image
 
 messages = Table(
     "mail_items",
@@ -37,6 +38,13 @@ messages = Table(
     Column("order_id", Integer),
     Column("actor", String),
     Column("acted", String),
+)
+scans = Table(
+    "mail_scans",
+    store.meta,
+    Column("mail", Integer, primary_key=True),
+    Column("part", Integer, primary_key=True),
+    Column("sealed", String, nullable=False),
 )
 HOSTS = {"Gmail": "imap.gmail.com"}
 if os.getenv("ERP_IMAP_HOST"):
@@ -95,7 +103,9 @@ def parse(raw):
         date = stamp.astimezone(DHAKA).date().isoformat()
         if date > today():
             warnings.append("Future message date. Verify the source date.")
+            stamp = datetime.now(UTC)
     except (ValueError, TypeError, OverflowError):
+        stamp = datetime.now(UTC)
         date = today()
         warnings.append("Missing message date. Verify the source date.")
     body = m.get_body(preferencelist=("plain", "html"))
@@ -113,7 +123,7 @@ def parse(raw):
     value = re.split(r"(?im)^(?:On .{1,240}wrote:|> |-{3,}\s*Original Message)", value)[
         0
     ].strip()
-    files = []
+    files, attachments, pending = [], [], {}
     sections = [subject + "\n" + value]
     for part in m.walk():
         name = part.get_filename()
@@ -123,19 +133,41 @@ def parse(raw):
             and part.get_content_type() != "application/pdf"
         ):
             continue
-        files.append(str(name or "attachment")[:100])
-        if len(files) > 5:
+        if len(files) >= 5:
             warnings.append("Additional attachments omitted. Check the original email.")
             break
-        if part.get_content_type() == "application/pdf" or str(name).lower().endswith(
-            ".pdf"
-        ):
-            try:
-                sections.append(pdf_text(part.get_payload(decode=True) or b""))
-            except ValueError:
-                warnings.append("Unreadable PDF. Verify manually.")
-        else:
-            warnings.append("Attachment skipped. Only text PDFs are parsed.")
+        files.append(" ".join(str(name or "attachment").split())[:100])
+        raw_file = part.get_payload(decode=True) or b""
+        label = files[-1]
+        meta = {"name": label, "part": len(files), "status": "Manual check"}
+        attachments.append(meta)
+        try:
+            if raw_file.startswith(b"%PDF-"):
+                try:
+                    content = pdf_text(raw_file)
+                except ValueError as exc:
+                    if "No readable text" not in str(exc):
+                        raise
+                    content = None
+            elif _is_image(raw_file):
+                content = None
+            elif (
+                label.lower().endswith(".xlsx")
+                or part.get_content_type() == office.MIME
+            ):
+                content = office.rows(raw_file, attachment=True)
+            else:
+                raise ValueError("Unsupported attachment. Check the original.")
+            if content is None:
+                pending[len(files)] = raw_file
+                meta["status"] = "OCR pending"
+            else:
+                meta.update(
+                    status="Read", page=1 + sum(x.count("\f") + 1 for x in sections)
+                )
+                sections.append(content)
+        except ValueError as exc:
+            warnings.append(f"{label}: {exc}")
     text = "\f".join(sections).replace("\x00", "").strip()
     if len(text) > 58000:
         warnings.append("Message truncated. Check the original.")
@@ -147,18 +179,25 @@ def parse(raw):
             "subject": subject,
             "date": date,
             "files": files,
+            "attachments": attachments,
+            "sent": stamp.astimezone(UTC).isoformat(),
             "warnings": warnings,
         },
         text[:58000] or "(empty)",
-        str(m.get("Message-ID", "")),
+        m,
+        pending,
     )
 
 
 def match(text, orders):
     hits = []
+    folded = text.casefold()
     for o in orders:
         if any(
-            re.search(r"(?<![\w-])" + re.escape(v) + r"(?![\w-])", text, re.IGNORECASE)
+            v.casefold() in folded
+            and re.search(
+                r"(?<![\w-])" + re.escape(v) + r"(?![\w-])", text, re.IGNORECASE
+            )
             for v in (o["ref"], o["code"])
         ):
             hits.append(o)
@@ -260,15 +299,68 @@ contact_mismatch = "Contact does not match this order. Confirm the source type."
 unverified_sender = "Unverified sender. Confirm the source type."
 
 
-def ingest(raw, account, source_id, demo=False):
-    info, text, mid = parse(raw)
-    uid = vault.fingerprint(account.casefold() + "|" + (mid or source_id))
+def ingest(raw, account, source_id, demo=False, gmail_thread=None):
+    info, text, header, pending = parse(raw)
+
+    def ids(name):
+        return re.findall(
+            r"<[A-Za-z0-9_.+=/-]{1,150}@[A-Za-z0-9.-]{1,150}>",
+            str(header.get(name, "")),
+        )
+
+    mid = str(header.get("Message-ID", ""))
+
+    def identity(value):
+        return vault.fingerprint(account.casefold() + "|" + value)
+
+    uid = identity(mid or source_id)
+    refs = list(dict.fromkeys(ids("References") + ids("In-Reply-To")))
+    thread = (
+        identity("gmail:" + gmail_thread)
+        if gmail_thread
+        else identity(refs[0])
+        if refs
+        else uid
+    )
     with store.engine.connect() as c:
         if c.scalar(select(messages.c.id).where(messages.c.uid == uid)):
             return False
-        match_info = source_match(
-            text, info["sender"], match_orders(c), store.partner_rows(c)
-        )
+        if refs:
+            parent = c.execute(
+                select(messages.c.info)
+                .where(messages.c.uid.in_([identity(x) for x in refs[-20:]]))
+                .order_by(messages.c.id.desc())
+            ).first()
+            if parent and parent.info.get("thread"):
+                thread = parent.info["thread"]
+        info["thread"] = thread
+        orders = match_orders(c)
+        masters = store.partner_rows(c)
+        match_info = source_match(text, info["sender"], orders, masters)
+        if (
+            match_info["match"] == "Unmatched"
+            and (refs or gmail_thread)
+            and not re.search(r"\bPO[-:#]", text, re.I)
+        ):
+            prior = (
+                c.execute(
+                    select(messages.c.info).where(
+                        messages.c.info["thread"].as_string() == thread,
+                        messages.c.info["sender"].as_string() == info["sender"],
+                        messages.c.status != "Dismissed",
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            hits = {p["matched"] for p in prior if p.get("matched")}
+            if len(hits) == 1:
+                order = next((o for o in orders if o["id"] in hits), None)
+                if order:
+                    info["threadRef"] = order["ref"]
+                    match_info = source_match(
+                        order["ref"] + "\n" + text, info["sender"], orders, masters
+                    )
     if not match_info["kind"]:
         info["warnings"].append(
             contact_mismatch if match_info["matched"] else unverified_sender
@@ -283,10 +375,15 @@ def ingest(raw, account, source_id, demo=False):
         demo=demo,
         received=now(),
     )
-    payload = {"text": text, "fields": fields}
+    payload = {
+        "text": text,
+        "fields": fields,
+        "messageId": next(iter(ids("Message-ID")), ""),
+        "references": refs[-12:],
+    }
     try:
         with store.engine.begin() as c:
-            c.execute(
+            inserted = c.execute(
                 messages.insert().values(
                     uid=uid,
                     status="Pending",
@@ -294,6 +391,14 @@ def ingest(raw, account, source_id, demo=False):
                     payload=payload if demo else vault.seal(payload),
                 )
             )
+            for part, data in pending.items():
+                c.execute(
+                    scans.insert().values(
+                        mail=inserted.inserted_primary_key[0],
+                        part=part,
+                        sealed=vault.seal(base64.b64encode(data).decode()),
+                    )
+                )
     except IntegrityError:
         return False
     return True
@@ -314,13 +419,14 @@ def get_item(c, mid, refresh=False):
     row = c.execute(select(messages).where(messages.c.id == mid)).first()
     if not row:
         raise LookupError("No such message")
-    item = summary(row) | (
-        row.payload if row.info["demo"] else vault.unlock(row.payload)
-    )
+    item = unpack(row)
     if refresh and row.status == "Pending":
         item.update(
             source_match(
-                item["text"], item["sender"], match_orders(c), store.partner_rows(c)
+                item.get("threadRef", "") + "\n" + item["text"],
+                item["sender"],
+                match_orders(c),
+                store.partner_rows(c),
             )
         )
         item["warnings"] = [
@@ -339,6 +445,225 @@ def get_item(c, mid, refresh=False):
                 contact_mismatch if item["matched"] else unverified_sender
             )
     return item
+
+
+def read_scan(mid, part):
+    with store.engine.connect() as c:
+        row = c.execute(select(messages).where(messages.c.id == mid)).first()
+        source = c.scalar(
+            select(scans.c.sealed).where(scans.c.mail == mid, scans.c.part == part)
+        )
+    require(row and row.status == "Pending" and source, "Refresh this pending message")
+    info = row.info
+    meta = next((x for x in info["attachments"] if x["part"] == part), None)
+    require(
+        meta and meta["status"] == "OCR pending", "This attachment was already read"
+    )
+    payload = unpack(row)
+    payload = {k: payload[k] for k in ("text", "fields", "messageId", "references")}
+    result = extract_upload(base64.b64decode(vault.unlock(source)))
+    start = payload["text"].count("\f") + 2
+    text = payload["text"] + "\f" + result["text"]
+    require(len(text) <= 58000, "Message too long. Review this attachment separately.")
+    fields = payload["fields"]
+    for k, field in result["fields"].items():
+        if k in fields and fields[k]["value"] != field["value"]:
+            fields.pop(k)
+            info["warnings"].append(f"Conflicting {k} in scan. Verify manually.")
+        else:
+            fields[k] = dict(field, page=field["page"] + start - 1)
+    screen_changes(text, fields, info["warnings"])
+    payload["text"] = text
+    meta.update(status="OCR read", page=start)
+    info.update(
+        count=len(fields),
+        mode=result["mode"],
+        warnings=list(dict.fromkeys(info["warnings"])),
+    )
+    with store.engine.begin() as c:
+        info.update(
+            source_match(
+                info.get("threadRef", "") + "\n" + text,
+                info["sender"],
+                match_orders(c),
+                store.partner_rows(c),
+            )
+        )
+        changed = c.execute(
+            messages.update()
+            .where(
+                messages.c.id == mid,
+                messages.c.status == "Pending",
+                messages.c.acted == row.acted,
+            )
+            .values(
+                info=info,
+                payload=payload if info["demo"] else vault.seal(payload),
+                acted=now(),
+            )
+        )
+        if changed.rowcount != 1:
+            raise RuntimeError("Message changed. Refresh before reading this scan.")
+        c.execute(scans.delete().where(scans.c.mail == mid, scans.c.part == part))
+
+
+def unpack(row):
+    return summary(row) | (
+        row.payload if row.info["demo"] else vault.unlock(row.payload)
+    )
+
+
+def thread_items(c, item):
+    if not item.get("thread"):
+        return [item]
+    rows = c.execute(
+        select(messages)
+        .where(
+            messages.c.info["thread"].as_string() == item["thread"],
+            messages.c.status != "Dismissed",
+        )
+        .order_by(messages.c.info["sent"].as_string().desc(), messages.c.id.desc())
+        .limit(31)
+    ).all()
+    return [unpack(r) for r in reversed(rows)]
+
+
+def review_mail(c, orders):
+    """Derive open reviews from the inbox, never mutate the approved order."""
+    if not orders:
+        return
+    masters = store.partner_rows(c)
+    by_id = {o["id"]: o for o in orders}
+    active = {}
+    all_orders = None
+    for row in c.execute(
+        select(messages)
+        .where(messages.c.status == "Pending")
+        .order_by(
+            func.coalesce(
+                messages.c.info["sent"].as_string(),
+                messages.c.info["received"].as_string(),
+            ),
+            messages.c.id,
+        )
+    ):
+        if all_orders is None:
+            all_orders = match_orders(c)
+        m = unpack(row)
+        m.update(
+            source_match(
+                m.get("threadRef", "") + "\n" + m["text"],
+                m["sender"],
+                all_orders,
+                masters,
+            )
+        )
+        if m["matched"] in by_id and m["line"] is not None:
+            active.setdefault((m["matched"], m["line"]), []).append(m)
+    if not active:
+        return
+    linked = dict(
+        c.execute(
+            select(messages.c.id, messages.c.info["sent"].as_string()).where(
+                messages.c.status == "Linked",
+                messages.c.order_id.in_({oid for oid, _ in active}),
+            )
+        ).all()
+    )
+    for (oid, idx), items in active.items():
+        order = by_id[oid]
+        line = order["lines"][idx]
+        linked_at = {}
+        for doc in line["docs"]:
+            origin = re.match(r"Mailbox #(\d+) · ", doc["text"])
+            if origin:
+                mid = int(origin[1])
+                if linked.get(mid):
+                    linked_at[doc["id"]] = (linked[mid], mid)
+        values = {"Buyer": {}, "Supplier": {}}
+        before = line["buyer"].get("before", False)
+        notes = []
+        for m in items:
+            kind = m["kind"]
+            if not kind:
+                notes.append("Check sender")
+                continue
+            if any(
+                a["status"] != "Read" and a["status"] != "OCR read"
+                for a in m.get("attachments", [])
+            ):
+                notes.append("Check attachments")
+            if m["warnings"]:
+                notes.extend(m["warnings"])
+            for k, field in m["fields"].items():
+                if k in LABEL:
+                    evidence = line["links"][kind].get(k)
+                    if evidence in linked_at and linked_at[evidence] > (
+                        m.get("sent", m["received"]),
+                        m["id"],
+                    ):
+                        notes.append(f"Newer {kind.lower()} evidence on file")
+                        continue
+                    values[kind][k] = (field["value"], m["id"])
+                    if k == "delivery" and kind == "Buyer":
+                        before = m["fields"].get("before", {}).get("value", False)
+        comparisons = []
+        for k, label in LABEL.items():
+            if not any(k in values[side] for side in values):
+                continue
+            buyer, b = values["Buyer"].get(k, (line["buyer"].get(k), None))
+            supplier, s = values["Supplier"].get(k, (line["supplier"].get(k), None))
+            approved = line["confirmed"].get(k)
+            mismatch = buyer is not None and supplier is not None and buyer != supplier
+            if k == "delivery" and before and supplier and buyer:
+                mismatch = supplier >= buyer
+            gap = abs(buyer - supplier) if k == "qty" and mismatch else None
+            if gap:
+                notes.insert(
+                    0, f"{gap:,} pcs gap ({buyer:,} buyer / {supplier:,} supplier)"
+                )
+            elif mismatch:
+                notes.append(label + " differs")
+            elif approved is not None and any(
+                v is not None and v != approved for v in (buyer, supplier)
+            ):
+                notes.append(label + " differs from approval")
+            comparisons.append(
+                dict(
+                    key=k,
+                    label=label,
+                    before=k == "delivery" and before,
+                    buyer=buyer,
+                    buyerMail=b,
+                    supplier=supplier,
+                    supplierMail=s,
+                    approved=approved,
+                    mismatch=mismatch,
+                )
+            )
+        due = (
+            datetime.fromisoformat(min(m["received"] for m in items))
+            .astimezone(DHAKA)
+            .date()
+            .isoformat()
+        )
+        last = items[-1]["id"]
+        title = f"Mail review #{last}"
+        detail = " · ".join(dict.fromkeys(notes))[:400] or "Verify incoming evidence"
+        line["mailReview"] = dict(
+            key="mail-" + str(last),
+            mail=last,
+            ids=[m["id"] for m in items],
+            title=title,
+            detail=detail,
+            category="Mail",
+            owner=order["owner"],
+            due=due,
+            since=due,
+            overdue=due < today(),
+            next=detail,
+            comparisons=comparisons,
+        )
 
 
 def claim(c, mid, actor, oid=None, status="Linked"):
@@ -496,7 +821,11 @@ def gmail_batch(a):
         if key in a.get("seen", []):
             continue
         body = google_get(access, "/messages/" + quote(key, safe=""), format="raw")
-        yield key, base64.urlsafe_b64decode(body.get("raw", "") + "===")
+        yield (
+            key,
+            base64.urlsafe_b64decode(body.get("raw", "") + "==="),
+            body.get("threadId") or msg.get("threadId"),
+        )
         a["seen"] = (a.get("seen", []) + [key])[-500:]
     a["page"] = (
         page.get("nextPageToken")
@@ -606,14 +935,16 @@ def sync(manual=False):
         try:
             batch = gmail_batch if a["provider"] == "Google" else imap_batch
             deadline = time.monotonic() + 100
-            for key, raw in batch(a):
+            for key, raw, *thread in batch(a):
                 if time.monotonic() >= deadline:
                     break
                 if not raw or len(raw) > LIMIT:
                     a["skipped"] += 1
                     continue
                 try:
-                    added = ingest(raw, a["email"], key)
+                    added = ingest(
+                        raw, a["email"], key, gmail_thread=thread[0] if thread else None
+                    )
                     a["added" if added else "duplicates"] += 1
                 except (
                     ValueError,

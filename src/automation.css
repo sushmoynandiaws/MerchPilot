@@ -2,6 +2,73 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+@media (max-width: 600px) {
+  .mail-review .scroll table {
+    min-width: 0;
+    width: 100%;
+    table-layout: fixed;
+  }
+  .mail-review thead {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+  .mail-review tbody tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .mail-review tbody th {
+    grid-column: 1/-1;
+  }
+  .mail-review tbody td {
+    padding: 8px 4px;
+  }
+  .mail-review tbody td::before {
+    display: block;
+    content: attr(data-label);
+    color: var(--sub);
+    font-size: 11px;
+    margin-bottom: 4px;
+  }
+}
+.mail-review {
+  background: #f5faf8;
+  border: 1px solid #cddfd9;
+  border-radius: 12px;
+  padding: 16px;
+  margin-block: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mail-review summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+.mail-review details {
+  border-top: 1px solid #d8e5df;
+  padding-top: 10px;
+}
+.mail-review .scroll {
+  overflow-x: auto;
+  max-width: 100%;
+}
+.mail-review table {
+  background: white;
+  min-width: 420px;
+}
+.mail-review td,
+.mail-review th {
+  padding: 8px;
+  font-size: 12px;
+  white-space: normal;
+}
+.mail-review td.conflict {
+  background: #fff3dd;
+}
+.mail-review td .link {
+  display: block;
+  font-size: 11px;
+}
 .auto .notice {
   display: flex;
   gap: 14px;

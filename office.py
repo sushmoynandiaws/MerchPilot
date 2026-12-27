@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 from collections import Counter, defaultdict
 from datetime import date, datetime
 from io import BytesIO
@@ -125,7 +126,7 @@ def template():
     )
 
 
-def rows(raw):
+def rows(raw, *, attachment=False):
     require(len(raw) <= 3000000, "Maximum file size is 3 MB")
     try:
         with ZipFile(BytesIO(raw)) as z:
@@ -140,6 +141,8 @@ def rows(raw):
             BytesIO(raw), read_only=True, data_only=False, keep_links=False
         )
         try:
+            if attachment:
+                return attachment_text(wb)
             sheet = wb.worksheets[0]
             sheet.reset_dimensions()
             data = []
@@ -465,3 +468,66 @@ def inspect(
                 )
         result.update(batch=bid, created=batch["created"])
     return result
+
+
+def attachment_text(wb):
+    """Flatten value-only sheets without trusting formulas or external links."""
+    sections = []
+    require(len(wb.worksheets) <= 10, "Use up to 10 sheets")
+    for sheet in wb.worksheets:
+        if sheet.sheet_state != "visible":
+            continue
+        sheet.reset_dimensions()
+        lines = []
+        headers = []
+        for index, row in enumerate(sheet.rows, 1):
+            require(
+                index <= 1001 and len(row) <= 30, "Use up to 1000 rows and 30 columns"
+            )
+            require(
+                not any(c.data_type in ("f", "e") for c in row),
+                "Paste Excel formulas as values first",
+            )
+            cells = [
+                str(c.value if c.value is not None else "").strip()
+                if not isinstance(c.value, datetime)
+                else c.value.date().isoformat()
+                for c in row
+            ]
+            if not any(cells):
+                continue
+            if (
+                not headers
+                and any(
+                    x.lower()
+                    in ("quantity", "qty", "po", "po number", "style", "unit price")
+                    for x in cells
+                )
+                and all(not re.search(r"\d", x) for x in cells)
+            ):
+                headers = cells
+                continue
+            if not headers:
+                lines.append(": ".join(cells) if len(cells) == 2 else " | ".join(cells))
+                continue
+            data = {k.lower(): v for k, v in zip(headers, cells) if k}
+            parts = []
+            for j, value in enumerate(cells):
+                if not value:
+                    continue
+                label = headers[j] if j < len(headers) else ""
+                key = label.lower()
+                if key in ("qty", "quantity") and value.replace(",", "").isdigit():
+                    value += " pcs"
+                elif key == "gsm" and value.isdigit():
+                    value += " GSM"
+                elif key in ("price", "unit price") and data.get("currency"):
+                    value = data["currency"] + " " + value
+                parts.append(f"{label}: {value}" if label else value)
+            lines.append(" | ".join(parts))
+        if lines:
+            sections.append(f"Sheet {sheet.title}\n" + "\n".join(lines))
+    require(
+        sections and sum(map(len, sections)) <= 55000, "Use a smaller nonempty workbook"
+    )
+    return "\f".join(sections)

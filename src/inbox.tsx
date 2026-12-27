@@ -17,7 +17,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { api, day, timestamp, display, type Values } from "./data";
-import { Badge, Empty } from "./shared";
+import { Badge, Empty, MailReview } from "./shared";
 import type { Panel } from "./automation";
 
 export function Inbox({
@@ -34,11 +34,13 @@ export function Inbox({
   detail,
   go,
   refresh,
+  reload,
 }: Panel) {
+  const direct = Number(location.hash.split("/")[1]) || undefined;
   const [status, select] = useState("Pending"),
     [offset, page] = useState(0),
     [box, list] = useState(settings),
-    [selected, choose] = useState<number>(),
+    [selected, choose] = useState<number | undefined>(direct),
     [item, read] = useState<Values>(),
     [error, fail] = useState(""),
     [tick, bump] = useState(0),
@@ -46,14 +48,19 @@ export function Inbox({
     [term, applySearch] = useState("");
   const info = box.account,
     items: Values[] = box.items,
-    mid = items.some((m) => m.id === selected) ? selected : items[0]?.id;
+    mid =
+      direct && selected === direct
+        ? direct
+        : items.some((m) => m.id === selected)
+          ? selected
+          : items[0]?.id;
   const [callback, code] = location.hash.slice(1).split("/");
   const can = id.role !== "manager";
   const order = d.orders.find((o) => o.id === item?.matched);
   const line = order?.lines[item?.line];
   const linked = d.orders.find((o) => o.id === item?.linked);
   const fetchList = async () => {
-    await refresh();
+    await Promise.all([refresh(), reload()]);
     bump((t) => t + 1);
   };
   useEffect(() => {
@@ -98,7 +105,10 @@ export function Inbox({
     if (mid)
       api("mail/" + mid)
         .then((v) => {
-          if (active) read(v);
+          if (active) {
+            read(v);
+            if (direct === mid) select(v.status);
+          }
         })
         .catch((e) => {
           if (active) fail(e.message);
@@ -115,7 +125,10 @@ export function Inbox({
           select("Pending");
           page(0);
           notify(r.added + " new messages");
-        } else notify("Mailbox updated");
+        } else {
+          if (!path.includes("/ocr/")) choose(undefined);
+          notify("Mailbox updated");
+        }
       } finally {
         await fetchList();
       }
@@ -127,7 +140,7 @@ export function Inbox({
   };
   return (
     <>
-      {callback === "Mailbox" && code && (
+      {callback === "Mailbox" && code && !direct && (
         <div className="notice">
           {code === "connected"
             ? "Google connected. The first sync starts shortly."
@@ -262,7 +275,10 @@ export function Inbox({
             placeholder="Subject or sender"
             value={query}
             maxLength={120}
-            onChange={(e) => search(e.target.value)}
+            onChange={(e) => {
+              choose(undefined);
+              search(e.target.value);
+            }}
           />
           {term && <small>{box.matches ?? 0} matches</small>}
         </div>
@@ -277,7 +293,7 @@ export function Inbox({
             </button>
           ))}
         </div>
-        {!items.length ? (
+        {!items.length && !mid ? (
           <div className="blankmail">
             <span className="tile green">
               <Mail />
@@ -355,12 +371,58 @@ export function Inbox({
                   {item.sender} · {item.kind || "Check sender"}
                 </p>
                 <pre>{item.text}</pre>
-                {item.files.map((f: string, i: number) => (
-                  <span key={i} className="chip">
-                    <Paperclip />
-                    {f}
-                  </span>
-                ))}
+                {item.files.map((f: string, i: number) => {
+                  const a = item.attachments?.[i];
+                  return (
+                    <div key={i} className="row wrap-row">
+                      <span className="chip">
+                        <Paperclip />
+                        {f}
+                      </span>
+                      {a && (
+                        <small>
+                          {a.status}
+                          {a.page && " · Part " + a.page}
+                        </small>
+                      )}
+                      {a?.status === "OCR pending" &&
+                        can &&
+                        item.status === "Pending" &&
+                        (box.manualCloud ? (
+                          <button
+                            disabled={busy}
+                            onClick={() => run(item.id + "/ocr/" + a.part)}
+                          >
+                            Read with cloud OCR
+                          </button>
+                        ) : (
+                          <small>Enable manual cloud processing for OCR.</small>
+                        ))}
+                    </div>
+                  );
+                })}
+                {item.conversation && item.status !== "Dismissed" && (
+                  <Conversation
+                    key={
+                      item.id +
+                      "-" +
+                      item.conversation.timeline
+                        .map((x: Values) => x.id + x.status)
+                        .join("-") +
+                      "-" +
+                      item.acted
+                    }
+                    item={item}
+                    cloud={box.manualCloud}
+                    work={work}
+                    go={go}
+                    busy={busy}
+                    can={can}
+                  />
+                )}
+                {line?.mailReview && item.status === "Pending" && (
+                  <MailReview review={line.mailReview} go={go} />
+                )}
                 {item.warnings.map((w: string, i: number) => (
                   <p className="caution" key={i}>
                     <TriangleAlert /> {w}
@@ -510,5 +572,126 @@ export function Inbox({
         )}
       </section>
     </>
+  );
+}
+function Conversation({
+  item,
+  cloud,
+  work,
+  go,
+  busy,
+  can,
+}: {
+  item: Values;
+  cloud: boolean;
+  work: Panel["work"];
+  go: Panel["go"];
+  busy: boolean;
+  can: boolean;
+}) {
+  const [review, setReview] = useState<Values>(item.conversation);
+  const turns: Values[] = review.timeline;
+  const latest = turns.filter((m) => m.sender === item.sender).at(-1);
+  const latestTurn = turns.at(-1);
+  const prior = turns
+    .slice(0, -1)
+    .reverse()
+    .find(
+      (m) =>
+        m.sender === latestTurn?.sender &&
+        m.matched === latestTurn?.matched &&
+        m.values.qty != null,
+    );
+  return (
+    <section className="mail-review stack">
+      <div className="between">
+        <strong>Conversation · {turns.length}</strong>
+        <small>{review.mode}</small>
+      </div>
+      {turns.length > 1 && latestTurn && (
+        <div>
+          <strong>
+            Latest message #{latestTurn.id} · {latestTurn.sender}
+          </strong>
+          {prior &&
+            latestTurn.values.qty != null &&
+            prior.values.qty !== latestTurn.values.qty && (
+              <p>
+                Quantity mentioned · {display(prior.values.qty, "qty")} (#
+                {prior.id}) → {display(latestTurn.values.qty, "qty")} (#
+                {latestTurn.id})
+              </p>
+            )}
+          {["Requested", "Conditional", "Confirmed"].map(
+            (label) =>
+              latestTurn.groups[label]?.length > 0 && (
+                <p key={label}>
+                  <Badge text={label} /> {latestTurn.groups[label][0]}
+                </p>
+              ),
+          )}
+        </div>
+      )}
+      {review.limited && (
+        <small>
+          Showing up to 30 active messages. AI sees the most recent 10,000
+          characters.
+        </small>
+      )}
+      {turns.map((m) => (
+        <details key={m.id}>
+          <summary>
+            #{m.id} · {day(m.date, true)} · {m.kind || m.sender || "Unknown"}{" "}
+            {m.id === item.id ? "· Selected" : ""}
+          </summary>
+          <p>
+            {m.subject} · {m.status}
+          </p>
+          {Object.entries(m.groups as Record<string, string[]>).map(
+            ([label, quotes]) =>
+              quotes.length > 0 && (
+                <div key={label}>
+                  <Badge text={label} />
+                  {quotes.map((q, i) => (
+                    <p key={i}>{q}</p>
+                  ))}
+                </div>
+              ),
+          )}
+          {m.id !== item.id && (
+            <button onClick={() => go("Mailbox/" + m.id)}>
+              Open message #{m.id}
+            </button>
+          )}
+        </details>
+      ))}
+      <div className="row wrap-row">
+        {cloud && (
+          <button
+            disabled={busy}
+            onClick={() =>
+              work(async () =>
+                setReview(await api("mail/" + item.id + "/analyse-thread", {})),
+              )
+            }
+          >
+            Analyse thread with AI
+          </button>
+        )}
+        {can && latest && item.sender && (
+          <button
+            className="primary"
+            disabled={busy}
+            onClick={() => go("Follow-ups/reply/" + latest.id)}
+          >
+            Smart reply{latest.id !== item.id ? " to #" + latest.id : ""}
+          </button>
+        )}
+      </div>
+      <small>
+        {cloud ? "Cloud analysis shares thread text with your provider. " : ""}
+        Replies require manager approval.
+      </small>
+    </section>
   );
 }

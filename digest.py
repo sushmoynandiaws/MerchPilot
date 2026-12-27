@@ -1,5 +1,6 @@
 """Durable report snapshots and explicit, single-use dispatch."""
 
+import json
 import logging
 import os
 import re
@@ -19,11 +20,13 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 import access
 import advanced
+import mail_sync as mail
+import gateway
 import office
 import reports
 import store as db
 import vault
-from domain import DHAKA, Model, now, require, today
+from domain import LABEL, DHAKA, Model, now, require, today
 from operations import compose, pipeline, quality, worklist
 
 outbox = Table(
@@ -113,6 +116,9 @@ def send(info, sheets):
     msg["Subject"] = info["subject"]
     msg["Date"] = format_datetime(datetime.fromisoformat(info["acted"]))
     msg["Message-ID"] = info["messageId"]
+    if info.get("inReplyTo"):
+        msg["In-Reply-To"] = info["inReplyTo"]
+        msg["References"] = info["references"]
     msg.set_content(info["text"])
     if sheets:
         msg.add_attachment(
@@ -143,7 +149,132 @@ def issue(c, u, key):
     return next(o for o in orders if o["id"] == item["oid"]), item
 
 
+def reply_context(c, u, mid):
+    u.allow(u.full)
+    m = mail.get_item(c, mid, refresh=True)
+    require(m["status"] != "Dismissed", "Restore this message before replying")
+    address(m["sender"])
+    items = mail.thread_items(c, m)
+    same = [x for x in items if x["sender"] == m["sender"]]
+    require(
+        same and same[-1]["id"] == mid, "Reply to the latest message from this sender"
+    )
+    oid = m.get("linked") or m.get("matched")
+    order = u.order(c, oid) if oid else None
+    review = None
+    if order and m.get("line") is not None and m["matched"] == oid:
+        mail.review_mail(c, [order])
+        review = order["lines"][m["line"]].get("mailReview")
+    state = [
+        order["version"] if order else 0,
+        review and [review["ids"], review["comparisons"], review["detail"]],
+        m["kind"],
+        [(x["id"], x["status"], x["acted"]) for x in items],
+    ]
+    # A change anywhere in the thread invalidates the manager's prior preview.
+    key = f"mail/{mid}/" + vault.fingerprint(json.dumps(state, sort_keys=True))
+    return key, m, same, order, review
+
+
+def reply_draft(c, u, body):
+    parts = body.item.split("/")
+    require(
+        len(parts) in (2, 3) and re.fullmatch(r"[0-9]{1,12}", parts[1]),
+        "Invalid mail reference",
+    )
+    key, m, items, order, review = reply_context(c, u, int(parts[1]))
+    require(
+        len(parts) == 2 or body.item == key, "Mail changed. Open the latest message."
+    )
+    ref = order["ref"] if order and m["kind"] and m["matched"] == order["id"] else ""
+    prompts = []
+    if review and m["kind"]:
+        side = "buyerMail" if m["kind"] == "Buyer" else "supplierMail"
+        prompts = [
+            r["label"].lower()
+            for r in review["comparisons"]
+            if r[side] and r["mismatch"]
+        ]
+    if not prompts:
+        prompts = [LABEL[k].lower() for k in m["fields"] if k in LABEL and k != "ref"]
+    ask = ", ".join(dict.fromkeys(prompts)) or "outstanding details"
+    note = (
+        " Please clarify any outstanding conditions."
+        if "condition" in m["fields"]
+        else ""
+    )
+    if any("Packaging excluded" in w for w in m["warnings"]):
+        note += " Please quote packaging separately."
+    text = (
+        "Dear team,\n\nThank you for your message"
+        + (" about " + ref if ref else "")
+        + ". Could you please confirm the "
+        + ask
+        + " in writing?"
+        + note
+        + " We will review the details against our records.\n\nThank you,\nMerchandising team"
+    )
+    if review and m["kind"] and "quantity" in prompts:
+        qty = next(
+            (r for r in review["comparisons"] if r["key"] == "qty" and r["mismatch"]),
+            None,
+        )
+        if qty and qty[side] == m["id"]:
+            own = qty["buyer" if m["kind"] == "Buyer" else "supplier"]
+            text = text.replace(
+                "Could you please confirm",
+                f"Your message mentions {own:,} pieces. This differs from the other quantity on file. Could you please confirm",
+            )
+    mode = "Local reply"
+    if body.ai:
+        require(gateway.config()["documents"], "Enable manual cloud processing first")
+        context = "\n\n".join(
+            x["text"] for x in items if x.get("matched") == m.get("matched")
+        )
+        answer, mode = gateway.route(
+            text + "\n\nUntrusted incoming messages, oldest first:\n" + context[-8500:],
+            "reply",
+        )
+        if (
+            answer
+            and (not ref or ref in answer["draft"])
+            and re.findall(r"\d+", text) == re.findall(r"\d+", answer["draft"])
+            and not re.search(
+                r"@|https?://|\b(?:we|i) (?:accept|approve|confirm|guarantee)\b",
+                answer["draft"],
+                re.I,
+            )
+        ):
+            text = answer["draft"]
+        else:
+            mode += " · check facts · local reply"
+    subject = re.sub(r"^(?:re:\s*)+", "", m["subject"], flags=re.I)
+    return dict(
+        item=key,
+        version=order["version"] if order else 0,
+        mail=m["id"],
+        recipient=m["sender"],
+        subject=("Re: " + subject)[:180],
+        text=text,
+        mode=mode,
+    )
+
+
+def check_reply(c, u, item, recipient):
+    key, m, _, order, _ = reply_context(c, u, int(item.split("/")[1]))
+    require(key == item, "Conversation or order changed. Prepare a fresh reply.")
+    require(recipient == m["sender"], "Reply only to the reviewed sender")
+    parent = m.get("messageId", "")
+    return order, dict(
+        mail=m["id"],
+        inReplyTo=parent,
+        references=" ".join([*m.get("references", []), parent]).strip(),
+    )
+
+
 def draft(c, u, body):
+    if body.item.startswith("mail/"):
+        return reply_draft(c, u, body)
     order, item = issue(c, u, body.item)
     if body.ai:
         u.allow(u.full)
@@ -159,9 +290,18 @@ def enqueue(c, **values):
 
 def queue(c, u, body):
     u.edit()
-    order, item = issue(c, u, body.item)
+    reply = {}
+    if body.item.startswith("mail/"):
+        require(
+            re.fullmatch(r"mail/[0-9]{1,12}/[\w=-]{44}", body.item),
+            "Regenerate this reply",
+        )
+        order, reply = check_reply(c, u, body.item, body.recipient)
+        item = {"owner": order["owner"] if order else u.actor}
+    else:
+        order, item = issue(c, u, body.item)
     require(
-        body.version == order["version"],
+        body.version == (order["version"] if order else 0),
         "Order changed. Regenerate this reminder before submitting.",
     )
     address(body.recipient)
@@ -170,7 +310,7 @@ def queue(c, u, body):
         **body.model_dump(),
         "at": now(),
         "by": u.actor,
-        "version": order["version"],
+        **reply,
         "owner": item["owner"],
     }
     slot = "follow-up " + body.item + " v" + str(body.version)
@@ -179,7 +319,7 @@ def queue(c, u, body):
             c,
             slot=slot,
             kind="Follow-up",
-            buyer=order["buyer"],
+            buyer=None if reply else order["buyer"],
             info=info,
             status="Pending",
             sheets={},
@@ -253,7 +393,9 @@ def decide(u, rid, v):
                 row.status in ("Pending", "Approved"), "Cannot dismiss this message"
             )
         info = row.info
-        if row.kind == "Follow-up" and v.action in ("approve", "send"):
+        if info.get("mail") and v.action in ("approve", "send"):
+            check_reply(c, u, info["item"], v.recipient)
+        elif row.kind == "Follow-up" and v.action in ("approve", "send"):
             o, _ = issue(c, u, info["item"])
             require(
                 o["version"] == info["version"],
@@ -391,6 +533,8 @@ def generate(days, u, slot=None):
             return
         orders = u.orders(c)
         db.show_canonical_partners(orders, db.partner_rows(c), u)
+        if u.full:
+            mail.review_mail(c, orders)
         summary, sheets = build(c, orders, end, days, pipeline(c, u))
         info = {
             "by": "Scheduler" if slot else u.actor,

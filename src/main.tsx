@@ -49,7 +49,7 @@ import { Automation } from "./automation";
 import "./automation.css";
 import { Detail } from "./detail";
 import { Forms } from "./forms";
-import { Badge, Empty, Meter, tones } from "./shared";
+import { Badge, Empty, Meter, tones, MailReview } from "./shared";
 import {
   api,
   updates,
@@ -1432,6 +1432,7 @@ function App() {
                   </button>
                 ))}
               </div>
+              {l.mailReview && <MailReview review={l.mailReview} go={go} />}
               <Detail
                 {...{
                   o: current,
@@ -1521,7 +1522,7 @@ function App() {
               )}
               {automation && (
                 <Automation
-                  key={screen + role}
+                  key={route + role}
                   {...{
                     screen,
                     id,
@@ -1532,6 +1533,7 @@ function App() {
                     notify,
                     Modal,
                     setPendingMail,
+                    reload,
                   }}
                 />
               )}
@@ -1941,6 +1943,7 @@ function App() {
                                 <td>
                                   {id.full && (
                                     <button
+                                      disabled={busy}
                                       onClick={() =>
                                         showModal("Partner details", {
                                           partner: p,

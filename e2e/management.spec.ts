@@ -15,6 +15,7 @@ test("partner history, quality report and movement export work through Managemen
   await expect(row).toBeVisible();
   await page.getByRole("button", { name: "Account and roles" }).click();
   await page.getByRole("button", { name: /Arif Hasan/ }).click();
+  await expect(page.getByRole("button", { name: "Account and roles" })).toContainText("Arif Hasan");
   await row.getByRole("button", { name: "Details" }).click();
   await modal.getByLabel("Code", { exact: true }).fill("BP-25");
   await modal.getByLabel("Reason for change").fill("Verified customer profile");

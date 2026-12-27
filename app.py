@@ -436,6 +436,16 @@ def workspace(c, user, orders, masters=None):
         carrier_versions,
         register_versions,
         portal_versions,
+        [
+            tuple(r)
+            for r in c.execute(
+                select(mail.messages.c.id, mail.messages.c.acted)
+                .where(mail.messages.c.status == "Pending")
+                .order_by(mail.messages.c.id)
+            )
+        ]
+        if user.full
+        else [],
         ledger.settings(c)[0] if user.full else 0,
     ]
     alerts = {
@@ -486,6 +496,8 @@ def data(user=current_user):
             }
             for e in logs
         ]
+        if user.full:
+            mail.review_mail(c, orders)
         alerts, pipeline, milestones = workspace(c, user, orders, masters)
         db.show_canonical_partners(orders, masters, user)
         sources = {x["oid"]: x["id"] for x in pipeline if x.get("oid")}
@@ -670,6 +682,8 @@ def report(q: Report, request: Request, user=current_user):
             if q.view in ("Monitoring", "Production movements")
             else ()
         )
+        if user.full and q.view in ("Monitoring", "Data exceptions"):
+            mail.review_mail(c, orders)
         checks = ops.quality(orders, masters) if q.view == "Data exceptions" else []
         milestones = (
             (
@@ -847,6 +861,7 @@ def inbox(
         "hosts": mail.HOSTS,
         "google": mail.google_ready(),
         "cloud": gateway.config()["mail"],
+        "manualCloud": gateway.config()["documents"],
     }
 
 
@@ -933,12 +948,31 @@ def message(mid: int, user=current_user):
     user.allow(user.full)
     with db.engine.connect() as c:
         item = mail.get_item(c, mid, refresh=True)
+        item["conversation"] = ops.conversation(mail.thread_items(c, item))
         item["inquiry"] = c.scalar(
             select(ops.inquiries.c.id)
             .where(ops.inquiries.c.body["source_id"].as_integer() == mid)
             .limit(1)
         )
         return item
+
+
+@app.post("/api/mail/{mid}/analyse-thread")
+def analyse_thread(mid: int, user=current_user):
+    user.allow(user.full)
+    with db.engine.connect() as c:
+        items = mail.thread_items(c, mail.get_item(c, mid))
+    require(items, "No active messages")
+    return ops.conversation(items, True)
+
+
+@app.post("/api/mail/{mid}/ocr/{part}")
+def scan_mail(mid: int, part: int, user=current_user):
+    user.edit()
+    user.allow(user.full)
+    require(gateway.config()["documents"], "Enable manual cloud processing first")
+    mail.read_scan(mid, part)
+    return {"ok": True}
 
 
 @app.post("/api/mail/{mid}/{decision}")
@@ -1257,6 +1291,8 @@ def work(user=current_user):
     with db.engine.connect() as c:
         orders = user.orders(c)
         masters = [] if user.masked else db.partner_rows(c)
+        if user.full:
+            mail.review_mail(c, orders)
         alerts, pipeline, milestones = workspace(c, user, orders, masters)
         result = {
             "calendar": [*ops.calendar(orders), *milestones],

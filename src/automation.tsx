@@ -25,6 +25,7 @@ import {
 import { Badge, Empty } from "./shared";
 
 type Props = {
+  reload: () => Promise<Data>;
   setPendingMail: (n: number) => void;
   id: Identity;
   d: Data;

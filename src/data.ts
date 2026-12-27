@@ -22,6 +22,7 @@ export type Doc = {
   used?: boolean;
 };
 export type Line = {
+  mailReview?: Values;
   productionHold: string;
   shipmentHold: string;
   target: string;
