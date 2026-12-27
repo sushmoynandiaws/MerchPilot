@@ -18,18 +18,15 @@ Check https://your.actual.hostname/api/health and /api/session. Expect ok true, 
 
 ## Connect the frontend
 
-After verifying the backend, from the original Windows project folder use PowerShell. Replace the hostname with the verified host. Use only the generated web-release directory for Vercel.
+The Vercel project uses the repository root. Keep the production branch set to `main` in Vercel. The checked-in vercel.json runs npm ci, builds the Vite app and packages the public frontend with Python 3. Only web-release is published. Do not commit that directory, Vercel credentials, database URLs or keys. Check the commit SHA in Vercel Deployments after pushing.
 
-```powershell
-$env:MERCH_API_ORIGIN = 'https://your.actual.hostname'
-npm.cmd run build
-if ($LASTEXITCODE -ne 0) { throw 'Frontend build failed' }
-python build_web.py
-if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
-vercel.cmd deploy --prod --scope arise-59e8 --cwd web-release --yes
+Sign-in is intentionally disabled until the Oracle HTTPS endpoint is verified. When it is ready, add the following top-level property to the root vercel.json, replacing the example hostname, then push to main.
+
+```json
+"rewrites": [{"source": "/api/:path*", "destination": "https://your.actual.hostname/api/:path*"}]
 ```
 
-Without MERCH_API_ORIGIN the release intentionally disables sign-in. Once connected, confirm /api/session on Vercel, sign in at /?login, check empty orders, verify the portal at /?portal, and sign out. Use /about/ for the public introduction. If you change the Vercel domain also update ERP_PUBLIC_ORIGIN and ERP_HOSTS. Register the exact Vercel /api/google/callback URL with Google if using Gmail.
+The packaging script reads this route to enable login on Vercel. Verify /api/session on Vercel, sign in at /?login, check empty orders, verify the portal at /?portal, and sign out. Use /about/ for the public introduction. If you change the Vercel domain also update ERP_PUBLIC_ORIGIN and ERP_HOSTS. Register the exact Vercel /api/google/callback URL with Google if using Gmail.
 
 ## Access and recovery
 

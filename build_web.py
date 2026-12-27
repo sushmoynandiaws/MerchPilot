@@ -8,8 +8,16 @@ from pathlib import Path
 
 base = Path(__file__).resolve().parent
 dist = base / "dist"
-target = base / "web-release"
-origin = os.environ.get("MERCH_API_ORIGIN", "").rstrip("/")
+project = json.loads((base / "vercel.json").read_text(encoding="utf8"))
+target = base / project["outputDirectory"]
+routes = [
+    r["destination"]
+    for r in project.get("rewrites", [])
+    if r["source"] == "/api/:path*"
+]
+origin = routes[0].removesuffix("/api/:path*") if routes else ""
+if not os.getenv("VERCEL"):
+    origin = os.environ.get("MERCH_API_ORIGIN", origin).rstrip("/")
 if origin and not re.fullmatch(r"https://[A-Za-z0-9.-]+", origin):
     raise ValueError("Expected HTTPS API origin without a path")
 about = target / "about"
@@ -104,24 +112,12 @@ write(
     + js[js.index("const translations =") :].replace("  position();", ""),
 )
 app = read("index.html")
-cfg = {
-    "framework": None,
-    "outputDirectory": ".",
-    "headers": [
-        {
-            "source": "/(.*)",
-            "headers": [
-                {"key": "X-Content-Type-Options", "value": "nosniff"},
-                {"key": "Referrer-Policy", "value": "no-referrer"},
-                {"key": "X-Frame-Options", "value": "DENY"},
-            ],
-        }
-    ],
-}
+cfg = {"framework": None, "outputDirectory": ".", "headers": project["headers"]}
 if origin:
     cfg["rewrites"] = [{"source": "/api/:path*", "destination": origin + "/api/:path*"}]
 else:
     app = app.replace("<head>", '<head><meta name="backend-pending">')
 write("index.html", app)
-write("vercel.json", json.dumps(cfg, indent=2))
+if not os.getenv("VERCEL"):
+    write("vercel.json", json.dumps(cfg, indent=2))
 print("Frontend ready", "API enabled" if origin else "sign-in disabled")
