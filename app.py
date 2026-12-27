@@ -330,7 +330,9 @@ def otp(body: access.TwoFactor, request: Request, user=current_user):
     return access.two_factor(user, body)
 
 
-def workspace(c, user, orders):
+def workspace(c, user, orders, masters=None):
+    if masters is None:
+        masters = [] if user.masked else db.partner_rows(c)
     pipeline = [] if user.masked else ops.pipeline(c, user)
     outbox = (
         []
@@ -391,7 +393,7 @@ def workspace(c, user, orders):
         today(),
         [
             (p["id"], p["version"])
-            for p in db.partner_rows(c)
+            for p in masters
             if not user.masked and (p["kind"] == "Factory" or user.can_see(p["name"]))
         ],
         user.login,
@@ -432,10 +434,9 @@ def data(user=current_user):
     with db.engine.connect() as c:
         orders = user.orders(c)
         ids = [o["id"] for o in orders]
+        masters = [] if user.masked else db.partner_rows(c)
         partners = [
-            p
-            for p in db.partner_rows(c)
-            if p["kind"] == "Factory" or user.can_see(p["name"])
+            p for p in masters if p["kind"] == "Factory" or user.can_see(p["name"])
         ]
         if user.masked:
             partners = []
@@ -456,7 +457,7 @@ def data(user=current_user):
             }
             for e in logs
         ]
-        alerts, pipeline, milestones = workspace(c, user, orders)
+        alerts, pipeline, milestones = workspace(c, user, orders, masters)
         sources = {x["oid"]: x["id"] for x in pipeline if x.get("oid")}
         for o in orders:
             if o["id"] in sources:
@@ -1172,7 +1173,8 @@ def carrier_sync(body: carrier.Request, request: Request, user=current_user):
 def work(user=current_user):
     with db.engine.connect() as c:
         orders = user.orders(c)
-        alerts, pipeline, milestones = workspace(c, user, orders)
+        masters = [] if user.masked else db.partner_rows(c)
+        alerts, pipeline, milestones = workspace(c, user, orders, masters)
         result = {
             "calendar": [*ops.calendar(orders), *milestones],
             "revision": alerts["revision"],
@@ -1180,7 +1182,7 @@ def work(user=current_user):
         if not user.masked:
             result.update(
                 inquiries=pipeline,
-                quality=ops.quality(orders, db.partner_rows(c)),
+                quality=ops.quality(orders, masters),
                 tasks=ops.worklist(orders, pipeline, milestones),
                 letters=digest.listing(c, user, "mail"),
                 reports=digest.listing(c, user, "reports"),
