@@ -143,10 +143,10 @@ export async function api(path: string, body?: unknown, blob = false) {
   }
   if (
     body !== undefined &&
-    /^(orders|inquiries|plan|partners|letters|outbox|login|logout|import|merch|mail)(\/|$)/.test(
+    /^(orders|inquiries|plan|partners|letters|outbox|login|logout|import|merch|mail|advanced|portal|carrier)(\/|$)/.test(
       path,
     ) &&
-    path !== "merch/read"
+    !["merch/read", "carrier/read", "merch/print"].includes(path)
   )
     updates?.postMessage("refresh");
   return blob ? res.blob() : res.json();

@@ -504,7 +504,7 @@ function App() {
     };
   }, []);
   useEffect(() => {
-    if (!role || !d) return;
+    if (!role || !d || busy) return;
     let active = true,
       checking = false;
     async function checkInbox() {
@@ -520,7 +520,7 @@ function App() {
         if (screen !== "Mailbox") setPendingMail(next.pending);
         setSyncError(false);
         setAlerts(next);
-        if (next.revision && next.revision !== d!.revision && !busy) {
+        if (next.revision && next.revision !== d!.revision) {
           if (document.querySelector("dialog[open],form:focus-within")) {
             notify("Workspace changed. Finish or close the form to refresh.");
           } else await reload(true);
@@ -802,7 +802,7 @@ function App() {
       a.href = URL.createObjectURL(blob);
       a.download = "MerchPilot-" + (end || d.today) + "." + format;
       a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
     });
   const source = (o?: Order, i = 0) =>
     showModal("Add evidence", { order: o, i });
@@ -813,6 +813,8 @@ function App() {
   ) => {
     if (issue.key.startsWith("archive"))
       return detail(o, i, "Documents", Number(issue.key.slice(7)));
+    if (issue.key === "pp")
+      return go("Sample Management/" + o.id + "-" + i + "/release");
     if (issue.key === "qc") return go("Quality Control/" + o.id + "-" + i);
     detail(o, i, issue.category === "Task" ? "Tasks" : "Verification");
   };

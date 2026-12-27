@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from sqlalchemy import JSON, Column, Integer, String, Table, UniqueConstraint, select
+from sqlalchemy.exc import IntegrityError
 
 import merch
 import store as db
@@ -203,19 +204,23 @@ def fetch(booking):
     return collected
 
 
+def timeline(c, scope):
+    return sorted(
+        c.scalars(select(events.c.body).where(events.c.scope == scope)),
+        key=lambda event: (
+            datetime.fromisoformat(event["event_time"]),
+            event["event_id"],
+        ),
+    )
+
+
 def read(c, u, v):
     scope, booking = booking_scope(c, u, v)
     return {
         "configured": bool(configuration(booking)),
         "provider": booking["forwarder"],
         "booking": booking["booking"],
-        "events": list(
-            c.scalars(
-                select(events.c.body)
-                .where(events.c.scope == scope)
-                .order_by(events.c.id)
-            )
-        ),
+        "events": timeline(c, scope),
     }
 
 
@@ -227,13 +232,23 @@ def sync(c, u, v):
     inserted = 0
     for event in found:
         if event["event_id"] not in existing:
-            c.execute(
-                events.insert().values(
-                    scope=scope, event_id=event["event_id"], body=event
-                )
-            )
+            try:
+                with c.begin_nested():
+                    c.execute(
+                        events.insert().values(
+                            scope=scope, event_id=event["event_id"], body=event
+                        )
+                    )
+            except IntegrityError:
+                if not c.scalar(
+                    select(events.c.id).where(
+                        events.c.scope == scope, events.c.event_id == event["event_id"]
+                    )
+                ):
+                    raise
+            else:
+                inserted += 1
             existing.add(event["event_id"])
-            inserted += 1
     return {
         "inserted": inserted,
         "matched": len(found),

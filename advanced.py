@@ -9,8 +9,9 @@ from sqlalchemy import JSON, Column, Integer, Table, select
 
 import gateway
 import merch
+import reports
 import store as db
-from domain import Model, Short, now, require, today
+from domain import Action, Model, Short, now, require, today
 
 records = Table(
     "advanced_records",
@@ -226,17 +227,12 @@ def stock(rows):
 
 def bom_need(c, order, line, item, unit):
     rows = merch.history(c, f"O{order}-{line}")
-    bom = merch.find_kind(rows, "BOM")
-    require(bom, "Save an order BOM before procurement")
     o = db.record(db.read(c, order))
     values = o["lines"][line]["buyer"] | o["lines"][line]["confirmed"]
+    bom = merch.current_bom(rows, values.get("qty"), values.get("currency"))
     require(
-        bom["quantity"] == values.get("qty")
-        and bom["currency"] == values.get("currency"),
-        "Save a current BOM matching approved quantity and currency",
+        bom, "Save a current BOM matching quantity, currency and the latest tech pack"
     )
-    if bom.get("tech_revision"):
-        merch.approved_tech(rows, bom["tech_revision"])
     need = sum(
         (
             D(r["required"])
@@ -251,6 +247,20 @@ def bom_need(c, order, line, item, unit):
 
 def same_line(r, v):
     return r.get("order") == v.order and r.get("line") == v.line
+
+
+def production_actuals(c, orders):
+    result = {}
+    for event in c.execute(
+        select(db.events).where(
+            db.events.c.oid.in_(orders), db.events.c.action == "production"
+        )
+    ):
+        event_day = reports.local(event.at)
+        for stage, count in event.after.items():
+            key = (event.oid, event.line, stage, event_day)
+            result[key] = result.get(key, 0) + count - event.before.get(stage, 0)
+    return result
 
 
 def save(c, u, body):
@@ -467,7 +477,36 @@ def save(c, u, body):
                 <= line["confirmed"].get("qty", 0),
                 "Actual exceeds confirmed order quantity",
             )
-            extra = {"variance": v.actual - v.target}
+            key = (v.order, v.line, v.stage, str(v.event_date))
+            recorded = production_actuals(c, [v.order]).get(key, 0)
+            if v.actual:
+                require(
+                    v.actual >= recorded, "Daily total is below recorded production"
+                )
+                if v.actual > recorded:
+                    require(
+                        str(v.event_date) == today(),
+                        "Record current-day actuals or add a target only",
+                    )
+                    require(
+                        v.stage != "Shipped", "Record dispatch in Shipment Management"
+                    )
+                    db.change(
+                        c,
+                        v.order,
+                        Action(
+                            action="production",
+                            version=o["version"],
+                            line=v.line,
+                            stage=v.stage,
+                            count=line["counts"][v.stage] + v.actual - recorded,
+                            date=v.event_date,
+                            reason="Daily production actual",
+                        ),
+                        u,
+                    )
+                    recorded = v.actual
+            extra = {"variance": recorded - v.target, "posted_to_order": bool(v.actual)}
         extra.update(order_ref=o["ref"], buyer=o["buyer"], factory=o["factory"])
     record = {
         **v.model_dump(mode="json"),
@@ -528,10 +567,47 @@ def schedule_summary(rows):
     return results
 
 
+def milestone_calendar(orders, rows):
+    lines = {(o["id"], i): line for o in orders for i, line in enumerate(o["lines"])}
+    return [
+        {
+            "oid": m["order"],
+            "line": m["line"],
+            "stage": m["title"],
+            "advanced": m["revision"],
+            "status": m["status"],
+            "done": m["status"] == "Complete",
+            "due": m["due"],
+            "owner": m["owner"],
+            "target": line["target"],
+            "latePlan": m["due"] > line["target"],
+            "confirmed": bool(line["confirmed"].get("delivery")),
+            "manual": True,
+        }
+        for m in schedule_summary(
+            [
+                r
+                for r in rows
+                if (r.get("order"), r.get("line")) in lines
+                and r["kind"] in ("Milestone", "Milestone update")
+            ]
+        )
+        if (line := lines.get((m["order"], m["line"])))
+    ]
+
+
 def read(c, u):
     u.allow(not u.masked)
     rows = all_rows(c)
     visible = allowed_rows(c, u, rows)
+    daily = [r for r in visible if r["kind"] == "Daily production"]
+    actuals = production_actuals(c, {r["order"] for r in daily}) if daily else {}
+    for row in daily:
+        row["reported_actual"] = row["actual"]
+        row["actual"] = actuals.get(
+            (row["order"], row["line"], row["stage"], row["event_date"]), 0
+        )
+        row["variance"] = row["actual"] - row["target"]
     return {
         "version": rows[-1]["revision"] if rows else 0,
         "forms": forms,
@@ -557,7 +633,7 @@ def bi(c, u):
         for i, l in enumerate(o["lines"]):
             vals = l["buyer"] | l["confirmed"]
             qty = vals.get("qty") or 0
-            due = vals.get("delivery") or ""
+            due = l["target"]
             shipped = l["counts"]["Shipped"]
             rows = merch.history(c, f"O{o['id']}-{i}")
             inspections = [
@@ -573,6 +649,7 @@ def bi(c, u):
                 else None
             )
             f = merch.finance_summary(rows, vals.get("currency"))
+            finance = merch.finance_summaries(rows, vals.get("currency"))
             item = {
                 "order": o["id"],
                 "line": i,
@@ -585,11 +662,16 @@ def bi(c, u):
                 "shipped": shipped,
                 "due": due,
                 "risk": bool(due and shipped < qty and due <= today(7)),
-                "final_qc": inspections[-1]["result"]
+                "final_qc": "Hold"
+                if l.get("qc_hold")
+                else inspections[-1]["result"]
                 if inspections
                 else "Not recorded",
                 "on_time": ontime,
                 "finance": f,
+                "finance_by_currency": finance,
+                "production_hold": l["productionHold"],
+                "shipment_hold": l["shipmentHold"],
             }
             entries.append(item)
             sc = scores.setdefault(
@@ -623,7 +705,7 @@ def bi(c, u):
             owner["lines"] += 1
             owner["delivery_risk"] += int(item["risk"])
             owner["shipped_lines"] += int(qty > 0 and shipped >= qty)
-            if f["currency"]:
+            for f in finance.values():
                 buyer = buyers.setdefault(
                     (o["buyer"], f["currency"]),
                     {
@@ -750,13 +832,13 @@ def copilot(c, u, body):
     facts = bi(c, u)
     if intent == "finance":
         rows = [
-            {k: r[k] for k in ("order", "line", "reference", "buyer", "finance")}
+            {**{k: r[k] for k in ("order", "line", "reference", "buyer")}, "finance": f}
             for r in facts["lines"]
-            if D(r["finance"]["receivable"])
-            or D(r["finance"]["payable"])
-            or D(r["finance"]["sales"])
-            or D(r["finance"]["commission"])
-            or D(r["finance"]["expenses"])
+            for f in r["finance_by_currency"].values()
+            if any(
+                D(f[k])
+                for k in ("receivable", "payable", "sales", "commission", "expenses")
+            )
         ]
         summary = "Recorded invoices and settlements, separated by currency; no financial data is sent to a model."
     elif intent == "factory":

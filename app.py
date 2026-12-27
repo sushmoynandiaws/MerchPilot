@@ -341,6 +341,48 @@ def workspace(c, user, orders):
             if digest.visible(user, r)
         ]
     )
+    ids = {o["id"] for o in orders}
+    scopes = {f"O{o['id']}-{i}" for o in orders for i in range(len(o["lines"]))}
+    workspace_rows = advanced.all_rows(c)
+    milestones = advanced.milestone_calendar(orders, workspace_rows)
+    register_versions = [
+        r["revision"]
+        for r in workspace_rows
+        if (r["kind"] in advanced.PROC and user.full) or r.get("order") in ids
+    ]
+    merch_versions = []
+    carrier_versions = []
+    portal_versions = []
+    if not user.masked:
+        scopes.update(f"I{x['id']}" for x in pipeline)
+        if user.full:
+            scopes.add("Factories")
+        for key, revision in c.execute(
+            select(merch.records.c.scope, func.max(merch.records.c.revision))
+            .group_by(merch.records.c.scope)
+            .order_by(merch.records.c.scope)
+        ):
+            if key in scopes:
+                merch_versions.append((key, revision))
+        for key, revision in c.execute(
+            select(carrier.events.c.scope, func.max(carrier.events.c.id))
+            .group_by(carrier.events.c.scope)
+            .order_by(carrier.events.c.scope)
+        ):
+            if key.split(":", 1)[0] in scopes:
+                carrier_versions.append((key, revision))
+        portal_versions = [
+            (r.id, r.status)
+            for r in c.execute(
+                select(portal.submissions.c.id, portal.submissions.c.status)
+                .where(portal.submissions.c.body["order"].as_integer().in_(ids))
+                .order_by(portal.submissions.c.id)
+            )
+        ]
+        if user == "manager":
+            portal_versions.extend(
+                sorted((a["login"], a["version"]) for a in portal.account_list(c))
+            )
     versions = [
         today(),
         user.login,
@@ -350,14 +392,19 @@ def workspace(c, user, orders):
         [(o["id"], o["version"]) for o in orders],
         [(x["id"], x["version"]) for x in pipeline],
         outbox,
+        merch_versions,
+        carrier_versions,
+        register_versions,
+        portal_versions,
     ]
     alerts = {
         "login": user.login,
         "today": today(),
         "revision": hashlib.sha256(json.dumps(versions).encode()).hexdigest(),
         "deadlines": sum(
-            not x["done"] and (x["due"] <= today() or x["latePlan"])
-            for x in ops.calendar(orders)
+            not x["done"]
+            and (x["due"] <= today() or x["latePlan"] or x.get("status") == "Blocked")
+            for x in [*ops.calendar(orders), *milestones]
         ),
         "approval": sum(status == "Pending" for _, status in outbox)
         if user == "manager"
@@ -367,7 +414,7 @@ def workspace(c, user, orders):
             for x in pipeline
         ),
     }
-    return alerts, pipeline
+    return alerts, pipeline, milestones
 
 
 @app.get("/api/data")
@@ -401,7 +448,7 @@ def data(user=current_user):
             }
             for e in logs
         ]
-        alerts, pipeline = workspace(c, user, orders)
+        alerts, pipeline, milestones = workspace(c, user, orders)
         sources = {x["oid"]: x["id"] for x in pipeline if x.get("oid")}
         for o in orders:
             if o["id"] in sources:
@@ -409,7 +456,7 @@ def data(user=current_user):
         return {
             **alerts,
             "overdueActions": sum(
-                x["due"] < today() for x in ops.worklist(orders, pipeline)
+                x["due"] < today() for x in ops.worklist(orders, pipeline, milestones)
             )
             if not user.masked
             else 0,
@@ -618,7 +665,7 @@ def pending(user=current_user):
 def alerts(user=current_user):
     with db.engine.connect() as c:
         orders = user.orders(c)
-        result, _ = workspace(c, user, orders)
+        result, _, _ = workspace(c, user, orders)
     return {**result, "pending": pending(user)}
 
 
@@ -767,7 +814,47 @@ def merch_read(body: merch.Scope, user=current_user):
     with db.engine.connect() as c:
         key, version, info, _line = merch.context(c, user, body)
         rows = merch.history(c, key)
+        bom = merch.current_bom(rows, info.get("qty"), info.get("currency"))
+        cost = merch.find_kind(rows, "Costing")
+        stock = (
+            advanced.stock(advanced.all_rows(c)).values()
+            if body.order and user.full and bom
+            else ()
+        )
+        availability = [
+            {
+                "item": material["item"],
+                "unit": material["unit"],
+                "required": material["required"],
+                "available": str(
+                    sum(
+                        (
+                            item["available"]
+                            for item in stock
+                            if (item["item"], item["unit"])
+                            == (material["item"], material["unit"])
+                        ),
+                        merch.D(0),
+                    )
+                ),
+            }
+            for material in (bom["requirements"] if bom else [])
+            if body.order and user.full
+        ]
+        carrier_status = {}
+        for booking in (r for r in rows if r["kind"] == "Booking"):
+            events = carrier.timeline(c, key + ":" + booking["consignment"])
+            actual = [event for event in events if event["classifier"] == "ACT"]
+            if actual:
+                carrier_status[booking["consignment"]] = actual[-1]
         return {
+            "current_bom": bom["revision"] if bom else None,
+            "current_cost": cost["revision"]
+            if cost and bom and cost["bom"] == bom["revision"]
+            else None,
+            "availability": availability,
+            "carrier": carrier_status,
+            "finance_by_currency": merch.finance_summaries(rows, info.get("currency")),
             "forms": merch.forms,
             "version": version,
             "rows": [file_store.links(r) for r in rows],
@@ -931,13 +1018,16 @@ def carrier_sync(body: carrier.Request, request: Request, user=current_user):
 def work(user=current_user):
     with db.engine.connect() as c:
         orders = user.orders(c)
-        alerts, pipeline = workspace(c, user, orders)
-        result = {"calendar": ops.calendar(orders), "revision": alerts["revision"]}
+        alerts, pipeline, milestones = workspace(c, user, orders)
+        result = {
+            "calendar": [*ops.calendar(orders), *milestones],
+            "revision": alerts["revision"],
+        }
         if not user.masked:
             result.update(
                 inquiries=pipeline,
                 quality=ops.quality(orders),
-                tasks=ops.worklist(orders, pipeline),
+                tasks=ops.worklist(orders, pipeline, milestones),
                 letters=digest.listing(c, user, "mail"),
                 reports=digest.listing(c, user, "reports"),
                 smtp=digest.configured(),

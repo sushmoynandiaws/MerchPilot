@@ -15,6 +15,7 @@ from sqlalchemy import JSON, Column, Integer, String, Table, select
 from sqlalchemy.exc import IntegrityError
 
 import access
+import advanced
 import office
 import reports
 import store as db
@@ -126,7 +127,10 @@ def send(info, sheets):
 def issue(c, u, key):
     u.allow(not u.masked)
     orders = u.orders(c)
-    item = next((e for e in worklist(orders) if e["id"] == key), None)
+    items = worklist(
+        orders, milestones=advanced.milestone_calendar(orders, advanced.all_rows(c))
+    )
+    item = next((e for e in items if e["id"] == key), None)
     require(item, "This item has changed or was resolved. Refresh the list.")
     return next(o for o in orders if o["id"] == item["oid"]), item
 
@@ -286,7 +290,9 @@ def build(c, orders, end, days, inquiries):
         }
         for k in ("Order updates", "Approvals", "Packing", "Shipped")
     ]
-    todo = worklist(orders, inquiries)
+    todo = worklist(
+        orders, inquiries, advanced.milestone_calendar(orders, advanced.all_rows(c))
+    )
     owners = Counter(i["owner"] for i in todo)
     late = Counter(i["owner"] for i in todo if i["due"] < today())
     owner_rows = [

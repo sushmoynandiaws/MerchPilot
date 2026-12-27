@@ -551,6 +551,12 @@ function Pipeline(p: Panel) {
               </td>
               <td>
                 {x.currency} {x.price ?? "—"} / {x.quote ?? "—"}
+                {x.selected_quotation && (
+                  <small>
+                    Quote #{x.selected_quotation} · Factory target{" "}
+                    {day(x.quoted_delivery, true)}
+                  </small>
+                )}
                 <small>{x.factory}</small>
               </td>
               <td>{x.owner}</td>
@@ -833,7 +839,8 @@ function Calendar(p: Panel) {
           (filter === "Done" && r.done) ||
           (!r.done &&
             (filter === "Open" ||
-              (filter === "At risk" && (r.due <= d.today || r.latePlan)) ||
+              (filter === "At risk" &&
+                (r.due <= d.today || r.latePlan || r.status === "Blocked")) ||
               (filter === "Overdue" && r.due < d.today) ||
               (filter === "Due today" && r.due === d.today))))
       );
@@ -843,8 +850,12 @@ function Calendar(p: Panel) {
     anchor,
     -((new Date(anchor + "T12:00:00Z").getUTCDay() + 6) % 7),
   );
-  const plan = items.filter((r) => r.oid === v.oid && r.line === v.line);
+  const plan = items.filter(
+    (r) => !r.advanced && r.oid === v.oid && r.line === v.line,
+  );
   const edit = (r: Values) => {
+    if (r.advanced)
+      return p.go("Advanced T&A/" + r.oid + "-" + r.line + "/" + r.advanced);
     pick({ ...r, version: orderOf(d, r)?.version });
     dialog("Milestone plan");
   };
@@ -929,11 +940,13 @@ function Calendar(p: Panel) {
                 <td>
                   {r.stage}
                   <small>
-                    {r.manual
-                      ? "Custom dates"
-                      : r.confirmed
-                        ? "Approved date"
-                        : "Buyer target"}
+                    {r.advanced
+                      ? "Advanced T&A · " + r.status
+                      : r.manual
+                        ? "Custom dates"
+                        : r.confirmed
+                          ? "Approved date"
+                          : "Buyer target"}
                     {r.latePlan ? " · Past target" : ""}
                   </small>
                 </td>
@@ -947,7 +960,11 @@ function Calendar(p: Panel) {
                   )}
                 </td>
                 <td>
-                  {can && <button onClick={() => edit(r)}>Edit plan</button>}
+                  {(can || r.advanced) && (
+                    <button onClick={() => edit(r)}>
+                      {r.advanced ? "Open milestone" : "Edit plan"}
+                    </button>
+                  )}
                 </td>
               </tr>
             ))}
@@ -1755,7 +1772,16 @@ function Follow(p: Panel) {
                         if (x.inquiry)
                           return p.go("Inquiries/record/" + x.inquiry);
                         if (x.category === "Milestone")
-                          return p.go("T&A calendar/" + x.oid + "/" + x.line);
+                          return p.go(
+                            x.advanced
+                              ? "Advanced T&A/" +
+                                  x.oid +
+                                  "-" +
+                                  x.line +
+                                  "/" +
+                                  x.advanced
+                              : "T&A calendar/" + x.oid + "/" + x.line,
+                          );
                         const order = orderOf(d, x);
                         if (order)
                           p.openIssue(order, x.line, {
@@ -1774,7 +1800,9 @@ function Follow(p: Panel) {
                               ? "Source"
                               : x.key === "qc"
                                 ? "Inspect"
-                                : "Review"}
+                                : x.key === "pp"
+                                  ? "PP release"
+                                  : "Review"}
                     </button>
                     {can && !x.inquiry && (
                       <button disabled={busy} onClick={() => compose(x)}>

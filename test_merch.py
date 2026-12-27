@@ -181,9 +181,26 @@ def test_hold_and_partial(c):
         x["done"] for x in w["calendar"] if x["stage"] == "Inspection" and x["oid"] == 2
     )
     assert "Shipment Management" in legacy().text
+    post(
+        c,
+        {"kind": "Cancel booking", "consignment": "B", "reason": "Rebooked route"},
+        order=2,
+    )
+    post(c, {"kind": "Dispatch", "consignment": "B", "departed": today()}, 422, order=2)
     post(c, ship, order=2)
     post(c, ship, 422, order=2)
-    post(c, dict(ship, consignment="B"), order=2)
+    replacement = next(
+        r
+        for r in c.post("/api/merch/read", json={"order": 2}).json()["rows"]
+        if r["kind"] == "Booking" and r["consignment"] == "B"
+    )
+    post(
+        c,
+        {k: v for k, v in replacement.items() if k not in {"revision", "by", "at"}}
+        | {"consignment": "C", "booking": "Replacement"},
+        order=2,
+    )
+    post(c, dict(ship, consignment="C"), order=2)
     post(
         c,
         {
@@ -362,6 +379,12 @@ def test_phase1_tech_samples_conversion(c):
     }
     revise["gsm"] = 190
     v2 = post(c, revise, order=o)
+    state = next(x for x in c.get("/api/data").json()["orders"] if x["id"] == o)[
+        "lines"
+    ][0]
+    assert "current approved PP sample" in state["productionHold"]
+    assert any(r["key"] == "pp" for r in state["issues"])
+    assert c.post("/api/merch/read", json={"order": o}).json()["current_bom"] is None
     post(c, {"kind": "Costing", "cm": "1"}, 422, order=o)
     post(
         c,
@@ -374,6 +397,12 @@ def test_phase1_tech_samples_conversion(c):
     )
     post(c, {"kind": "Generate BOM", "tech_revision": v2["revision"]}, order=o)
     assert post(c, {"kind": "Costing", "cm": "1"}, order=o)["unit_cost"] == "3.0000"
+    view = c.post("/api/merch/read", json={"order": o}).json()
+    assert view["current_bom"] and view["current_cost"]
+    assert any(
+        r.get("oid") == o and r.get("key") == "pp"
+        for r in c.get("/api/work").json()["tasks"]
+    )
 
 
 def test_phase1_finance(c):

@@ -153,6 +153,12 @@ class Dispatch(Model):
     departed: date
 
 
+class CancelBooking(Model):
+    kind: Literal["Cancel booking"]
+    consignment: Short
+    reason: Short
+
+
 class Delivery(Model):
     kind: Literal["Delivery"]
     consignment: Short
@@ -323,6 +329,7 @@ class Entry(Scope):
         | Update
         | Document
         | Dispatch
+        | CancelBooking
         | Delivery
         | TechPack
         | TechApproval
@@ -353,6 +360,7 @@ forms = {
         Update,
         Document,
         Dispatch,
+        CancelBooking,
         Delivery,
         TechPack,
         TechApproval,
@@ -405,6 +413,22 @@ def money(x):
     return str(x.quantize(D(".0001"), rounding=ROUND_HALF_UP))
 
 
+def current_bom(rows, qty, currency):
+    bom = find_kind(rows, "BOM")
+    pack = find_kind(rows, "Tech pack")
+    if not bom or bom["quantity"] != qty or bom["currency"] != currency:
+        return None
+    if pack and (
+        bom.get("tech_revision") != pack["revision"]
+        or not any(
+            r["kind"] == "Approve tech pack" and r["tech_revision"] == pack["revision"]
+            for r in rows
+        )
+    ):
+        return None
+    return bom
+
+
 def calculate(v, rows, qty, currency):
     require(qty and currency, "Confirm quantity and currency first")
     if isinstance(v, BOM):
@@ -432,13 +456,8 @@ def calculate(v, rows, qty, currency):
             "quantity": qty,
             "currency": currency,
         }
-    bom = next((r for r in reversed(rows) if r["kind"] == "BOM"), None)
-    require(
-        bom and bom["currency"] == currency and bom["quantity"] == qty,
-        "Save a current BOM first",
-    )
-    if bom.get("tech_revision"):
-        approved_tech(rows, bom["tech_revision"])
+    bom = current_bom(rows, qty, currency)
+    require(bom, "Save a current BOM first")
     require(
         all(D(m["rate"]) > 0 for m in bom["materials"]),
         "Complete missing material rates",
@@ -517,9 +536,13 @@ def shipping(v, rows, l, qty):
     group = [r for r in rows if r.get("consignment") == v.consignment]
     bookings = [r for r in rows if r["kind"] == "Booking"]
     sent = {r["consignment"] for r in rows if r["kind"] == "Dispatch"}
+    cancelled = {r["consignment"] for r in rows if r["kind"] == "Cancel booking"}
     if isinstance(v, Booking):
+        qty = l["confirmed"].get("qty", 0)
         require(not group and v.eta >= v.etd, "Duplicate consignment or invalid ETA")
-        pending = sum(r["quantity"] for r in bookings if r["consignment"] not in sent)
+        pending = sum(
+            r["quantity"] for r in bookings if r["consignment"] not in sent | cancelled
+        )
         require(
             qty and pending + v.quantity + l["counts"]["Shipped"] <= qty,
             "Bookings exceed remaining quantity",
@@ -527,6 +550,11 @@ def shipping(v, rows, l, qty):
         return {}
     require(group and group[0]["kind"] == "Booking", "Choose a booked consignment")
     b = group[0]
+    require(v.consignment not in cancelled, "Booking already cancelled")
+    if isinstance(v, CancelBooking):
+        require(
+            v.consignment not in sent, "Dispatched consignments cannot be cancelled"
+        )
     require(
         not any(r["kind"] == "Delivery" for r in group) or isinstance(v, Document),
         "Already delivered",
@@ -747,6 +775,10 @@ def scope_record(c, u, s, v, rows, info, line):
                 and last["decision"] == "Approved",
                 "PP sample approval required",
             )
+            require(
+                req["factory"] == u.order(c, s.order)["factory"],
+                "PP sample must match the order factory",
+            )
             if find_kind(rows, "Tech pack"):
                 require(req["tech_revision"], "Sample must match the current tech pack")
                 approved_tech(rows, req["tech_revision"])
@@ -761,7 +793,12 @@ def scope_record(c, u, s, v, rows, info, line):
             row = db.read(c, s.order)
             target = row.body["lines"][s.line]
             before = dict(target["counts"])
-            target.update(sample="Approved", sampleDate=today())
+            target.update(
+                sample="Approved",
+                sampleDate=today(),
+                releasedTech=req["tech_revision"],
+                managedPP=True,
+            )
             if (
                 c.execute(
                     db.orders.update()
@@ -891,8 +928,8 @@ def scope_record(c, u, s, v, rows, info, line):
         u.allow(u == "reviewer")
         invoice = find_kind(rows, "Financial invoice", v.invoice_revision)
         require(
-            line and invoice and invoice["currency"] == currency,
-            "Choose an invoice in the order currency",
+            line and invoice,
+            "Choose an invoice on this order line",
         )
         require(
             invoice["issued"] <= str(v.event_date) <= today() and v.amount > 0,
@@ -915,11 +952,18 @@ def scope_record(c, u, s, v, rows, info, line):
         )
         require(v.amount <= outstanding, "Settlement exceeds outstanding amount")
         extra = {
-            "currency": currency,
+            "currency": invoice["currency"],
             "invoice_type": invoice["invoice_type"],
             "remaining": money(outstanding - v.amount),
         }
     return extra
+
+
+def finance_summaries(rows, currency):
+    currencies = {r["currency"] for r in rows if r["kind"] == "Financial invoice"}
+    if currency:
+        currencies.add(currency)
+    return {code: finance_summary(rows, code) for code in sorted(currencies)}
 
 
 def finance_summary(rows, currency):
@@ -1021,7 +1065,8 @@ def finance_summary(rows, currency):
 
 
 def inherit_inquiry(c, inquiry, order):
-    for r in history(c, f"I{inquiry}"):
+    records_to_copy = history(c, f"I{inquiry}")
+    for r in records_to_copy:
         c.execute(
             records.insert().values(
                 scope=f"O{order}-0",
@@ -1029,6 +1074,18 @@ def inherit_inquiry(c, inquiry, order):
                 body={**r, "source_inquiry": inquiry},
             )
         )
+    pack = find_kind(records_to_copy, "Tech pack")
+    pp = any(
+        r["kind"] == "Sample request" and r["sample_type"] == "PP"
+        for r in records_to_copy
+    )
+    if pack or pp:
+        body = db.read(c, order).body
+        line = body["lines"][0]
+        line.update(
+            latestTech=pack["revision"] if pack else 0, managedPP=pp, ppOpened=today()
+        )
+        c.execute(db.orders.update().where(db.orders.c.id == order).values(body=body))
 
 
 def invoice_pdf(row, account, info):
@@ -1143,6 +1200,8 @@ def save(c, u, s):
             extra = scope_record(c, u, s, v, rows, info, line)
         elif isinstance(v, (BOM, Cost)):
             extra = calculate(v, rows, qty, info.get("currency"))
+            if isinstance(v, BOM) and find_kind(rows, "Tech pack"):
+                extra["tech_revision"] = approved_tech(rows)["revision"]
         elif isinstance(v, (Quote, Award)):
             require(s.inquiry and info["stage"] != "Closed", "Choose an open inquiry")
             if isinstance(v, Quote):
@@ -1165,9 +1224,18 @@ def save(c, u, s):
                 extra = {
                     "factory": q["factory"],
                     "quote": q["price"],
+                    "selected_quotation": q["revision"],
+                    "quoted_delivery": q["delivery"],
                     "stage": "Quotation",
                     "agreed": None,
                 }
+                require(
+                    not any(
+                        r["kind"] == "Select quote" and r["quotation"] == v.quotation
+                        for r in rows
+                    ),
+                    "This quotation has already been selected",
+                )
                 info.update(extra)
                 info["history"].append(
                     dict(extra, at=now(), by=u.actor, notes="Selected quotation")
@@ -1198,6 +1266,8 @@ def save(c, u, s):
                     target["follow"].pop("qc", None)
                     target.get("issueSince", {}).pop("qc", None)
             else:
+                if isinstance(v, CancelBooking):
+                    u.allow(u == "reviewer")
                 extra = shipping(v, rows, line, qty)
                 target["consignments"] = True
                 if isinstance(v, Dispatch):
@@ -1222,6 +1292,42 @@ def save(c, u, s):
                 target["counts"],
                 s.line,
             )
+    if line and (
+        isinstance(v, TechPack)
+        or isinstance(v, SampleRequest)
+        and v.sample_type == "PP"
+    ):
+        row = db.read(c, s.order)
+        target = row.body["lines"][s.line]
+        previous = {
+            k: target.get(k) for k in ("latestTech", "managedPP", "releasedTech")
+        }
+        target["ppOpened"] = today()
+        if isinstance(v, TechPack):
+            target["latestTech"] = len(rows) + 1
+        else:
+            target["managedPP"] = True
+            target.pop("releasedTech", None)
+        if (
+            c.execute(
+                db.orders.update()
+                .where(db.orders.c.id == s.order, db.orders.c.version == version)
+                .values(body=row.body, version=version + 1)
+            ).rowcount
+            != 1
+        ):
+            raise RuntimeError("Order changed. Refresh before editing.")
+        db.log(
+            c,
+            s.order,
+            version + 1,
+            u.actor,
+            v.kind,
+            "PP release requires current specification",
+            previous,
+            {k: target.get(k) for k in previous},
+            s.line,
+        )
     body = dict(
         v.model_dump(mode="json"), **extra, revision=len(rows) + 1, by=u.actor, at=now()
     )

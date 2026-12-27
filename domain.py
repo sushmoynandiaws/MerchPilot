@@ -324,6 +324,17 @@ def snapshot(l):
             ", ".join(LABEL[k] for k in eligible),
             "Approval",
         )
+    pp_pending = bool(l.get("latestTech") or l.get("managedPP")) and l.get(
+        "releasedTech"
+    ) != l.get("latestTech", 0)
+    if pp_pending:
+        flag(
+            "pp",
+            "PP release pending",
+            "Approve and release the current PP sample before updating production.",
+            "Missing",
+        )
+        issues["pp"]["since"] = l.get("ppOpened", today())
     if l.get("qc_hold"):
         flag(
             "qc",
@@ -352,7 +363,9 @@ def snapshot(l):
     if base.get("before") and deadline > Date.min:
         deadline -= timedelta(days=1)
     hold = ""
-    if l["sample"] != "Approved":
+    if pp_pending:
+        hold = "Release production from the current approved PP sample"
+    elif l["sample"] != "Approved":
         hold = "Sample approval required"
     elif not approved.get("qty"):
         hold = "Quantity approval required"
@@ -380,6 +393,8 @@ def snapshot(l):
 
 
 def issue_start(line, key):
+    if key == "pp" and "ppOpened" in line:
+        return line["ppOpened"]
     if key in line.get("issueSince", {}):
         return line["issueSince"][key]
     if key.startswith("archive"):

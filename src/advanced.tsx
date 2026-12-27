@@ -65,7 +65,7 @@ function CSV(rows: Values[], name: string) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(u), 1000);
 }
-function useLoad(path: string) {
+function useLoad(path: string, revision?: string) {
   const [data, set] = useState<any>(),
     [error, fail] = useState("");
   const refresh = async () => {
@@ -77,8 +77,21 @@ function useLoad(path: string) {
     }
   };
   useEffect(() => {
-    refresh();
-  }, [path]);
+    let active = true;
+    api(path)
+      .then((result) => {
+        if (active) {
+          set(result);
+          fail("");
+        }
+      })
+      .catch((e) => {
+        if (active) fail(e.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [path, revision]);
   return { data, error, refresh };
 }
 function orderRefs(p: Panel) {
@@ -111,11 +124,14 @@ function Register(p: Panel) {
         "Release reservation",
       ]
     : ["Milestone", "Milestone update", "Daily production"];
-  const { data, error, refresh } = useLoad("advanced"),
+  const { data, error, refresh } = useLoad("advanced", p.d.revision),
     refs = orderRefs(p);
-  const [kind, setKind] = useState(options[0]),
-    [selected, pick] = useState(""),
-    [draft, setDraft] = useState<Values>({}),
+  const [, scopeKey, milestone] = decodeURIComponent(location.hash).split("/");
+  const [kind, setKind] = useState(
+      !proc && milestone ? "Milestone update" : options[0],
+    ),
+    [selected, pick] = useState(scopeKey || ""),
+    [draft, setDraft] = useState<Values>(milestone ? { milestone } : {}),
     [materials, setMaterials] = useState<Values[]>([]);
   const ref = refs.find((x) => x.key === selected) || refs[0];
   const useScope = [
@@ -133,11 +149,13 @@ function Register(p: Panel) {
           x.rows
             .slice()
             .reverse()
-            .find((r: Values) => r.kind === "BOM")?.requirements || [],
+            .find(
+              (r: Values) => r.kind === "BOM" && r.revision === x.current_bom,
+            )?.requirements || [],
         ),
       )
       .catch(() => setMaterials([]));
-  }, [ref?.key, kind]);
+  }, [ref?.key, kind, p.d.revision]);
   if (error)
     return (
       <p role="alert">
@@ -205,6 +223,7 @@ function Register(p: Panel) {
         },
       });
       setDraft({});
+      await p.reload();
       await refresh();
       p.notify("Saved " + kind);
     });
@@ -267,6 +286,7 @@ function Register(p: Panel) {
               "event_date",
               "target",
               "actual",
+              "reported_actual",
               "variance",
               "notes",
             ]}
@@ -310,8 +330,14 @@ function Register(p: Panel) {
                 ? materials
                     .map((r) => r.item + " / " + r.unit + " " + r.required)
                     .join(" · ")
-                : "No BOM saved for this line."}
+                : "Save a current BOM for this line."}
             </small>
+          )}
+          {kind === "Daily production" && (
+            <p>
+              Enter the day's total for this stage. Previously recorded output
+              is included. Leave actual at zero to set only a target.
+            </p>
           )}
           {kind === "Milestone" && (
             <small>
@@ -444,7 +470,7 @@ function Gantt({ rows }: { rows: Values[] }) {
   );
 }
 function Analytics(p: Panel) {
-  const { data, error, refresh } = useLoad("bi");
+  const { data, error, refresh } = useLoad("bi", p.d.revision);
   const [question, setQuestion] = useState(""),
     [ai, setAi] = useState(false),
     [answer, setAnswer] = useState<Values>();
@@ -587,6 +613,7 @@ function Analytics(p: Panel) {
             "due",
             "risk",
             "final_qc",
+            "shipment_hold",
             "on_time",
           ]}
         />
@@ -600,7 +627,7 @@ function Analytics(p: Panel) {
   );
 }
 function PartnerAdmin(p: Panel) {
-  const { data, error, refresh } = useLoad("portal/review");
+  const { data, error, refresh } = useLoad("portal/review", p.d.revision);
   const [accounts, setAccounts] = useState<Values[]>([]),
     [edit, setEdit] = useState<Values>({
       role: "Buyer",
@@ -614,7 +641,7 @@ function PartnerAdmin(p: Panel) {
   };
   useEffect(() => {
     load().catch((e) => p.notify(e.message));
-  }, []);
+  }, [p.d.revision]);
   const save = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     p.run(async () => {
@@ -819,24 +846,38 @@ function PartnerAdmin(p: Panel) {
 }
 function Carrier(p: Panel) {
   const refs = orderRefs(p);
-  const [selected, pick] = useState(""),
-    [booking, setBooking] = useState(""),
+  const [, scopeKey, encodedBooking] = location.hash.split("/");
+  const [selected, pick] = useState(scopeKey || ""),
+    [booking, setBooking] = useState(
+      encodedBooking ? decodeURIComponent(encodedBooking) : "",
+    ),
     [bookings, setBookings] = useState<Values[]>([]),
     [result, setResult] = useState<Values>(),
     [error, fail] = useState("");
   const ref = refs.find((x) => x.key === selected) || refs[0];
   useEffect(() => {
     if (!ref) return;
+    let active = true;
     setResult(undefined);
     fail("");
     api("merch/read", { order: ref.order, line: ref.line })
       .then((x) => {
+        if (!active) return;
         const b = x.rows.filter((r: Values) => r.kind === "Booking");
         setBookings(b);
-        setBooking(b[0]?.consignment || "");
+        setBooking((current) =>
+          b.some((row: Values) => row.consignment === current)
+            ? current
+            : b[0]?.consignment || "",
+        );
       })
-      .catch((e) => fail(e.message));
-  }, [ref?.key]);
+      .catch((e) => {
+        if (active) fail(e.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [ref?.key, p.d.revision]);
   const retrieve = async (sync = false) => {
     try {
       setResult(
@@ -886,12 +927,16 @@ function Carrier(p: Panel) {
         </select>
       </label>
       <div className="row">
-        <button disabled={!booking} onClick={() => retrieve(false)}>
+        <button
+          disabled={!booking || p.busy}
+          onClick={() => p.run(() => retrieve(false))}
+        >
           View events
         </button>
         <button
           disabled={
             !booking ||
+            p.busy ||
             !p.can ||
             !!(result && !result.configured && result.inserted == null)
           }

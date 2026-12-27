@@ -125,11 +125,14 @@ def test_procurement_and_ta(c):
         },
     )
     stock = c.get("/api/advanced").json()["stock"][0]
+    avail = c.post("/api/merch/read", json={"order": oid}).json()["availability"]
+    assert len(avail) == 1 and float(avail[0]["available"]) == 15
     assert (
         float(stock["on_hand"]),
         float(stock["reserved"]),
         float(stock["available"]),
     ) == (20, 5, 15)
+    revision = c.get("/api/data").json()["revision"]
     m1 = write(
         c,
         {
@@ -143,6 +146,10 @@ def test_procurement_and_ta(c):
             "due": today(2),
         },
     )
+    work = c.get("/api/work").json()
+    assert work["revision"] != revision
+    assert any(r.get("advanced") == m1["revision"] for r in work["calendar"])
+    assert any(r.get("advanced") == m1["revision"] for r in work["tasks"])
     m2 = write(
         c,
         {
@@ -188,12 +195,28 @@ def test_procurement_and_ta(c):
             "kind": "Daily production",
             "order": oid,
             "line": 0,
-            "stage": "Cutting",
+            "stage": "Sewing",
             "event_date": today(),
-            "target": 100,
-            "actual": 80,
+            "target": 200,
+            "actual": 168,
         },
     )
+    fresh = next(r for r in c.get("/api/data").json()["orders"] if r["id"] == oid)
+    assert (
+        fresh["lines"][0]["counts"]["Sewing"]
+        == order["lines"][0]["counts"]["Sewing"] + 80
+    )
+    daily = next(
+        r
+        for r in c.get("/api/advanced").json()["rows"]
+        if r["kind"] == "Daily production"
+    )
+    assert daily["actual"] == 168 and daily["variance"] == -32
+    assert next(
+        r
+        for r in c.get("/api/work").json()["calendar"]
+        if r.get("advanced") == m1["revision"]
+    )["done"]
     result = c.get("/api/bi").json()
     assert any(r["order"] == oid for r in result["lines"])
     assert all(r["critical"] for r in result["schedule"])
@@ -346,6 +369,9 @@ def test_carrier_mock_dedup(c, monkeypatch):
     answer = c.post("/api/carrier/sync", json=params)
     assert answer.is_success, answer.text
     assert answer.json()["inserted"] == 1 and answer.json()["matched"] == 1
+    record = c.post("/api/merch/read", json={"order": oid}).json()
+    assert record["carrier"]["TRACK1"]["code"] == "LOAD"
+    assert not any(r["kind"] == "Dispatch" for r in record["rows"])
     assert c.post("/api/carrier/sync", json=params).json()["inserted"] == 0
     monkeypatch.setenv(
         "MERCH_CARRIER_PROVIDERS",

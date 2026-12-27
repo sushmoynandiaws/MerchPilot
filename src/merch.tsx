@@ -93,7 +93,14 @@ function Workspace(p: Panel) {
     : ["Quality Control", "Mobile QC"].includes(screen)
       ? ["Inspection"]
       : screen === "Shipment Management"
-        ? ["Booking", "Tracking", "Document", "Dispatch", "Delivery"]
+        ? [
+            "Booking",
+            "Tracking",
+            "Document",
+            "Dispatch",
+            "Delivery",
+            "Cancel booking",
+          ]
         : screen === "Commercial & Finance"
           ? [
               "Proforma invoice",
@@ -112,7 +119,11 @@ function Workspace(p: Panel) {
                   "Release production",
                 ]
               : [screen];
-  const [kind, choose] = useState(options[0]),
+  const [kind, choose] = useState(
+      location.hash.endsWith("/release") && screen === "Sample Management"
+        ? "Release production"
+        : options[0],
+    ),
     [selected, pick] = useState(location.hash.split("/")[1] || "");
   const scopes: Values[] = [
     ...(sourcing || finance
@@ -199,6 +210,7 @@ function Sheet({
   subject: s,
   kind,
   options,
+  go,
   d,
   id,
   can,
@@ -227,7 +239,7 @@ function Sheet({
     return () => {
       live = false;
     };
-  }, [refresh]);
+  }, [refresh, d.revision]);
   if (error)
     return <button onClick={() => bump(refresh + 1)}>{error} / Retry</button>;
   if (!data) return <p>Loading records...</p>;
@@ -253,7 +265,9 @@ function Sheet({
   const samples = rows.filter((r) => r.kind === "Sample request");
   const invoices = rows.filter((r) => r.kind === "Financial invoice");
   const credits = rows.filter((r) => r.kind === "Letter of credit");
-  const financeSummary = data.finance || {};
+  const financeByCurrency = Object.values(
+    data.finance_by_currency || {},
+  ) as Values[];
   const visible = rows
     .filter(
       (r) =>
@@ -384,6 +398,7 @@ function Sheet({
     s.info.stage !== "Converted" &&
     (![
       "Select quote",
+      "Cancel booking",
       "Approve tech pack",
       "Sample decision",
       "Release production",
@@ -438,6 +453,7 @@ function Sheet({
             {info.qty - counts.Shipped}
           </span>
         )}
+        {s.line?.shipmentHold && <b role="status">{s.line.shipmentHold}</b>}
         {s.line?.qc_hold ? (
           <b role="alert">QC hold / Reviewer final pass required</b>
         ) : (
@@ -453,10 +469,18 @@ function Sheet({
         <section className="card facts">
           <b>
             {bom
-              ? "BOM #" + bom.revision + " / " + amount(+bom.materials_cost)
+              ? "BOM #" +
+                bom.revision +
+                " / " +
+                (data.current_bom
+                  ? amount(+bom.materials_cost)
+                  : "Revision required")
               : "Save a BOM first"}
           </b>
-          <span>Cost {amount(base)}</span>
+          {cost && !data.current_cost && (
+            <strong>Saved costing needs recalculation</strong>
+          )}
+          <span>Estimated cost {amount(base)}</span>
           <span>FOB {fob > 0 ? amount(fob) : "Check rates"}</span>
           <span>
             Profit / pc{" "}
@@ -466,90 +490,96 @@ function Sheet({
           </span>
         </section>
       )}
-      {screen === "Commercial & Finance" && (
-        <section className="card sheet stack">
-          <h3>
-            Order commercial overview /{" "}
-            {financeSummary.currency || "Currency not confirmed"}
-          </h3>
-          <div className="facts">
-            <span>Sales invoiced {financeSummary.sales}</span>
-            <span>Commission {financeSummary.commission}</span>
-            <span>Factory & other expenses {financeSummary.expenses}</span>
-            <span>
-              Planned profit {financeSummary.planned_profit ?? "Not costed"}
-            </span>
-            <b>Invoiced contribution {financeSummary.invoiced_contribution}</b>
-            <span>Cash received {financeSummary.received}</span>
-            <span>Cash paid {financeSummary.paid}</span>
-            <b>
-              Receivable {financeSummary.receivable} / overdue{" "}
-              {financeSummary.overdue_receivable}
-            </b>
-            <b>
-              Payable {financeSummary.payable} / overdue{" "}
-              {financeSummary.overdue_payable}
-            </b>
-          </div>
-          <p>
-            Contribution uses only recorded invoices; avoid billing the same
-            commission twice. This is not a general ledger.
-          </p>
-          <h3>Receivable aging</h3>
-          <div className="facts">
-            {Object.entries(financeSummary.aging || {}).map(([k, v]) => (
-              <span key={k}>
-                {k}: <b>{String(v)}</b>
+      {screen === "Commercial & Finance" &&
+        financeByCurrency.map((financeSummary) => (
+          <section className="card sheet stack" key={financeSummary.currency}>
+            <h3>
+              Order commercial overview /{" "}
+              {financeSummary.currency || "Currency not confirmed"}
+            </h3>
+            <div className="facts">
+              <span>Sales invoiced {financeSummary.sales}</span>
+              <span>Commission {financeSummary.commission}</span>
+              <span>Factory & other expenses {financeSummary.expenses}</span>
+              <span>
+                Planned profit {financeSummary.planned_profit ?? "Not costed"}
               </span>
-            ))}
-          </div>
-          <h3>Open invoices</h3>
-          {(financeSummary.outstanding_items || []).map(
-            (r: Values, i: number) => (
-              <div className="facts" key={i}>
-                <b>
-                  {r.reference} / {r.party}
-                </b>
-                <span>{r.type}</span>
-                <span>Due {r.due}</span>
-                <span>Open {r.remaining}</span>
-                <span>
-                  {r.days_overdue
-                    ? "Overdue " + r.days_overdue + " days"
-                    : "Current"}
+              <b>
+                Invoiced contribution {financeSummary.invoiced_contribution}
+              </b>
+              <span>Cash received {financeSummary.received}</span>
+              <span>Cash paid {financeSummary.paid}</span>
+              <b>
+                Receivable {financeSummary.receivable} / overdue{" "}
+                {financeSummary.overdue_receivable}
+              </b>
+              <b>
+                Payable {financeSummary.payable} / overdue{" "}
+                {financeSummary.overdue_payable}
+              </b>
+            </div>
+            <p>
+              Contribution uses only recorded invoices; avoid billing the same
+              commission twice. This is not a general ledger.
+            </p>
+            <h3>Receivable aging</h3>
+            <div className="facts">
+              {Object.entries(financeSummary.aging || {}).map(([k, v]) => (
+                <span key={k}>
+                  {k}: <b>{String(v)}</b>
                 </span>
-              </div>
-            ),
-          )}
-          <h3>L/C register</h3>
-          {credits.map((lc) => {
-            const last =
-              rows
-                .slice()
-                .reverse()
-                .find(
-                  (x) =>
-                    x.kind === "LC amendment" && x.lc_revision === lc.revision,
-                ) || lc;
-            return (
-              <div className="facts" key={lc.revision}>
-                <b>
-                  {lc.reference} / {lc.lc_type}
-                </b>
-                <span>{lc.bank}</span>
-                <span>
-                  {last.amount} {last.currency}
-                </span>
-                <span>Shipment {last.last_shipment}</span>
-                <span>
-                  Expiry {last.expiry}{" "}
-                  {last.expiry < d.today ? "/ Expired" : ""}
-                </span>
-              </div>
-            );
-          })}
-        </section>
-      )}
+              ))}
+            </div>
+            <h3>Open invoices</h3>
+            {(financeSummary.outstanding_items || []).map(
+              (r: Values, i: number) => (
+                <div className="facts" key={i}>
+                  <b>
+                    {r.reference} / {r.party}
+                  </b>
+                  <span>{r.type}</span>
+                  <span>Due {r.due}</span>
+                  <span>Open {r.remaining}</span>
+                  <span>
+                    {r.days_overdue
+                      ? "Overdue " + r.days_overdue + " days"
+                      : "Current"}
+                  </span>
+                </div>
+              ),
+            )}
+            <h3>L/C register</h3>
+            {credits
+              .filter((lc) => lc.currency === financeSummary.currency)
+              .map((lc) => {
+                const last =
+                  rows
+                    .slice()
+                    .reverse()
+                    .find(
+                      (x) =>
+                        x.kind === "LC amendment" &&
+                        x.lc_revision === lc.revision,
+                    ) || lc;
+                return (
+                  <div className="facts" key={lc.revision}>
+                    <b>
+                      {lc.reference} / {lc.lc_type}
+                    </b>
+                    <span>{lc.bank}</span>
+                    <span>
+                      {last.amount} {last.currency}
+                    </span>
+                    <span>Shipment {last.last_shipment}</span>
+                    <span>
+                      Expiry {last.expiry}{" "}
+                      {last.expiry < d.today ? "/ Expired" : ""}
+                    </span>
+                  </div>
+                );
+              })}
+          </section>
+        ))}
       {screen === "Tech Pack" && (
         <section className="card facts">
           <b>
@@ -691,6 +721,27 @@ function Sheet({
           ))}
         </section>
       )}
+      {screen === "BOM" && bom && (
+        <section className="card sheet stack">
+          <h3>Material requirements and available stock</h3>
+          {!data.current_bom && (
+            <p role="status">
+              Update this BOM to match the order and current tech pack.
+            </p>
+          )}
+          {(data.availability || []).map((m: Values, i: number) => (
+            <div className="facts" key={i}>
+              <b>{m.item}</b>
+              <span>
+                Required {amount(+m.required)} {m.unit}
+              </span>
+              <span>
+                Available to reserve {amount(+m.available)} {m.unit}
+              </span>
+            </div>
+          ))}
+        </section>
+      )}
       {bookings.length > 0 && (
         <section className="card sheet">
           <h3>Consignment tracker</h3>
@@ -701,7 +752,8 @@ function Sheet({
                 .reverse()
                 .find((x) => x.eta)?.eta,
               del = g.some((x) => x.kind === "Delivery"),
-              sent = g.some((x) => x.kind === "Dispatch");
+              sent = g.some((x) => x.kind === "Dispatch"),
+              cancelled = g.some((x) => x.kind === "Cancel booking");
             return (
               <div className="facts" key={b.revision}>
                 <b>
@@ -714,10 +766,37 @@ function Sheet({
                   ETD {b.etd} / ETA {eta}
                 </span>
                 <strong>
-                  {del ? "Delivered" : sent ? "In transit" : "Booked"}{" "}
-                  {!del && (sent ? eta : b.etd) < d.today ? " / Late" : ""}
+                  {cancelled
+                    ? "Cancelled"
+                    : del
+                      ? "Delivered"
+                      : sent
+                        ? "In transit"
+                        : "Booked"}{" "}
+                  {!cancelled && !del && (sent ? eta : b.etd) < d.today
+                    ? " / Late"
+                    : ""}
                 </strong>
                 <span>{g.filter((x) => x.document).length} documents</span>
+                {data.carrier?.[b.consignment] && (
+                  <span>
+                    Carrier {data.carrier[b.consignment].code} ·{" "}
+                    {data.carrier[b.consignment].location} ·{" "}
+                    {data.carrier[b.consignment].event_time}
+                  </span>
+                )}
+                <button
+                  onClick={() =>
+                    go(
+                      "Carrier Tracking/" +
+                        s.key +
+                        "/" +
+                        encodeURIComponent(b.consignment),
+                    )
+                  }
+                >
+                  Carrier events
+                </button>
               </div>
             );
           })}

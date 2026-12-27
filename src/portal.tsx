@@ -12,10 +12,12 @@ async function call(path: string, body?: unknown) {
           body: JSON.stringify(body),
         },
   );
-  if (!r.ok)
-    throw Error(
+  if (!r.ok) {
+    const error = Error(
       (await r.json().catch(() => ({}))).detail || "Portal request failed",
     );
+    throw Object.assign(error, { status: r.status });
+  }
   return r.json();
 }
 const photoData = (f: File) =>
@@ -38,8 +40,9 @@ export function Portal() {
     try {
       set(await call("data"));
       fail("");
-    } catch {
-      set(undefined);
+    } catch (e: any) {
+      if (e.status === 401 || e.status === 403) set(undefined);
+      else fail(e.message);
     } finally {
       loaded(true);
     }
@@ -47,6 +50,19 @@ export function Portal() {
   useEffect(() => {
     refresh();
   }, []);
+  useEffect(() => {
+    if (!data?.account || busy) return;
+    const check = () => {
+      if (!document.hidden && !document.querySelector("form:focus-within"))
+        refresh();
+    };
+    const timer = setInterval(check, 30000);
+    window.addEventListener("focus", check);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", check);
+    };
+  }, [data?.account?.login, busy]);
   const refs = (data?.orders || []).flatMap((o: Values) =>
     o.lines.map((l: Values) => ({
       key: o.id + "-" + l.line,

@@ -203,8 +203,11 @@ def public_order(c, info, o):
         ]
         for b in shipments:
             g = [r for r in rows if r.get("consignment") == b["consignment"]]
+            b["eta"] = next(r["eta"] for r in reversed(g) if r.get("eta"))
             b["status"] = (
-                "Delivered"
+                "Cancelled"
+                if any(r["kind"] == "Cancel booking" for r in g)
+                else "Delivered"
                 if any(r["kind"] == "Delivery" for r in g)
                 else "Dispatched"
                 if any(r["kind"] == "Dispatch" for r in g)
@@ -217,11 +220,15 @@ def public_order(c, info, o):
                 "style": l["style"],
                 "color": l["color"],
                 "quantity": values.get("qty"),
-                "delivery": values.get("delivery"),
+                "delivery": l["target"],
                 "sample": l["sample"],
                 "counts": l["counts"],
                 "samples": samples,
-                "quality": approvals[-1]["result"] if approvals else "Not recorded",
+                "quality": "Hold"
+                if l.get("qc_hold")
+                else approvals[-1]["result"]
+                if approvals
+                else "Not recorded",
                 "quality_report": {
                     k: approvals[-1].get(k)
                     for k in (
@@ -357,7 +364,17 @@ def review(c, u, v):
     o = u.order(c, body["order"])
     # Revalidate partner assignment at review, not just submission.
     a = c.execute(select(accounts).where(accounts.c.login == body["account"])).first()
-    require(a and owns(a.info, o), "Portal assignment changed")
+    require(
+        a
+        and a.info["active"]
+        and a.info["partner"] == body["partner"]
+        and owns(a.info, o),
+        "Portal assignment changed",
+    )
+    require(
+        (body["kind"] == "Sample approval") == (a.info["role"] == "Buyer"),
+        "Portal role no longer permits this submission",
+    )
     if v.decision == "Accept":
         if body["kind"] == "Sample approval":
             scope = merch.Scope(order=body["order"], line=body["line"])

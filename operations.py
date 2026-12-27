@@ -106,6 +106,13 @@ def save_inquiry(c, u, v):
     if v.stage == "Closed":
         require(v.notes, "Record the reason for closing")
     data = v.model_dump(mode="json", exclude={"id", "version", "mail_id"})
+    if old.get("selected_quotation") and all(
+        old.get(k) == data.get(k) for k in ("factory", "quote", "currency")
+    ):
+        data.update(
+            selected_quotation=old["selected_quotation"],
+            quoted_delivery=old["quoted_delivery"],
+        )
     timeline = old.get("history", [])
     timeline.append({**data, "at": now(), "by": u.actor})
     data.update(
@@ -248,7 +255,11 @@ def calendar(orders):
             done = [
                 l["sample"] != "Awaiting fabric",
                 sent,
-                l["sample"] == "Approved",
+                l["sample"] == "Approved"
+                and (
+                    not (l.get("latestTech") or l.get("managedPP"))
+                    or l.get("releasedTech") == l.get("latestTech", 0)
+                ),
                 l["counts"]["Cutting"] > 0,
                 not l["qc_hold"] if "qc_hold" in l else plan.get("inspected", False),
                 l["counts"]["Shipped"] > 0
@@ -277,7 +288,7 @@ def calendar(orders):
     return result
 
 
-def worklist(orders, inquiries=()):
+def worklist(orders, inquiries=(), milestones=()):
     entries = []
     for o in orders:
         for i, l in enumerate(o["lines"]):
@@ -290,13 +301,19 @@ def worklist(orders, inquiries=()):
                         "since": issue.get("since", l["docs"][-1]["date"]),
                     }
                 )
-    for item in calendar(orders):
-        if not item["done"] and (item["due"] <= today(3) or item["latePlan"]):
+    for item in [*calendar(orders), *milestones]:
+        if not item["done"] and (
+            item["due"] <= today(3)
+            or item["latePlan"]
+            or item.get("status") == "Blocked"
+        ):
             entries.append(
                 {
                     **item,
                     "category": "Milestone",
-                    "key": "plan-" + item["stage"],
+                    "key": f"advanced-{item['advanced']}"
+                    if item.get("advanced")
+                    else "plan-" + item["stage"],
                     "title": item["stage"],
                     "next": "Confirm "
                     + item["stage"].lower()
