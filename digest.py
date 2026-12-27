@@ -8,7 +8,9 @@ import ssl
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
+from email.utils import format_datetime, make_msgid
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field
 from sqlalchemy import JSON, Column, Integer, String, Table, select
@@ -109,6 +111,8 @@ def send(info, sheets):
     msg["From"] = address(user)
     msg["To"] = address(info["recipient"])
     msg["Subject"] = info["subject"]
+    msg["Date"] = format_datetime(datetime.fromisoformat(info["acted"]))
+    msg["Message-ID"] = info["messageId"]
     msg.set_content(info["text"])
     if sheets:
         msg.add_attachment(
@@ -263,6 +267,8 @@ def decide(u, rid, v):
             require(
                 info["recipient"] == v.recipient, "Recipient changed. Refresh first."
             )
+            domain = urlsplit(os.getenv("ERP_PUBLIC_ORIGIN", "")).hostname
+            info["messageId"] = make_msgid(domain=domain)
         if v.action.startswith("confirm "):
             info["resolution"] = v.reason
         info.update(acted=now(), actor=u.actor)

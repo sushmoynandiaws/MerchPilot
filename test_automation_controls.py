@@ -1,6 +1,10 @@
 """Regressions for shared automation state and explicit review."""
 
 import os
+from datetime import datetime
+from email import policy
+from email.parser import BytesParser
+from email.utils import parsedate_to_datetime
 
 import digest
 import gateway
@@ -86,7 +90,7 @@ def test_uncertain_delivery_requires_reconciliation(c, monkeypatch):
     calls = []
 
     def uncertain(info, sheets):
-        calls.append(info["recipient"])
+        calls.append((info["recipient"], info["messageId"]))
         raise TimeoutError("Simulated disconnect after submission")
 
     monkeypatch.setattr(digest, "configured", lambda: True)
@@ -111,4 +115,53 @@ def test_uncertain_delivery_requires_reconciliation(c, monkeypatch):
     assert (
         c.get("/api/work").json()["letters"][0]["resolution"] == "Verified in mail log"
     )
-    assert calls == [payload["recipient"]]
+    message_id = c.get("/api/work").json()["letters"][0]["messageId"]
+    assert message_id.startswith("<") and message_id.endswith(">")
+    assert calls == [(payload["recipient"], message_id)]
+
+
+def test_smtp_serializes_date_and_message_id(monkeypatch):
+    captured = []
+
+    class SMTP:
+        def __init__(self, **options):
+            assert options["host"] == "smtp.example.test"
+            assert options["port"] == 465 and options["context"].check_hostname
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def login(self, user, password):
+            assert (user, password) == ("sender@example.test", "simulated-password")
+
+        def send_message(self, msg):
+            captured.append(
+                BytesParser(policy=policy.default).parsebytes(msg.as_bytes())
+            )
+
+    monkeypatch.setattr(digest.smtplib, "SMTP_SSL", SMTP)
+    monkeypatch.setattr(
+        digest,
+        "sender",
+        lambda: ("smtp.example.test", 465, "sender@example.test", "simulated-password"),
+    )
+    info = {
+        "recipient": "test@example.test",
+        "subject": "Follow-up on test PO",
+        "text": "Please confirm the delivery date.",
+        "acted": "2027-01-01T12:30:00+00:00",
+        "messageId": "<outbox-1@erp.example.test>",
+    }
+    digest.send(info, {"Open actions": [{"PO": "TEST-01"}]})
+    msg = captured[0]
+    assert str(msg["Message-ID"]) == info["messageId"]
+    assert parsedate_to_datetime(str(msg["Date"])) == datetime.fromisoformat(
+        info["acted"]
+    )
+    assert str(msg["From"]) == "sender@example.test"
+    assert str(msg["To"]) == info["recipient"]
+    assert msg.get_body(preferencelist=("plain",)).get_content().strip() == info["text"]
+    assert next(msg.iter_attachments()).get_filename() == "MerchPilot-report.xlsx"
