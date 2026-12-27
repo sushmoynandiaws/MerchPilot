@@ -82,6 +82,13 @@ class PartnerUpdate(Model):
     reason: Short
 
 
+class PartnerMerge(Model):
+    target: int = Field(gt=0)
+    source_version: int = Field(ge=0)
+    target_version: int = Field(ge=0)
+    reason: Short
+
+
 class Values(Model):
     ref: Short | None = None
     color: Short | None = None

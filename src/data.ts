@@ -52,6 +52,8 @@ export type Order = {
   owner: string;
   buyer: string;
   factory: string;
+  buyer_master?: string;
+  factory_master?: string;
   version: number;
   created: string;
   lines: Line[];
@@ -65,7 +67,8 @@ export type Partner = {
   display_name: string;
   code: string;
   country: string;
-  status: "Active" | "Archived";
+  status: "Active" | "Archived" | "Merged";
+  merged_into?: number;
 };
 export type Data = {
   revision: string;

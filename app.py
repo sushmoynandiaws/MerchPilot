@@ -52,6 +52,7 @@ from domain import (
     Model,
     NewOrder,
     Partner,
+    PartnerMerge,
     PartnerUpdate,
     now,
     require,
@@ -458,6 +459,7 @@ def data(user=current_user):
             for e in logs
         ]
         alerts, pipeline, milestones = workspace(c, user, orders, masters)
+        db.show_canonical_partners(orders, masters, user)
         sources = {x["oid"]: x["id"] for x in pipeline if x.get("oid")}
         for o in orders:
             if o["id"] in sources:
@@ -512,6 +514,22 @@ def update_partner(pid: int, body: PartnerUpdate, request: Request, user=current
     return partner
 
 
+@app.post("/api/partners/{pid}/merge/{action}")
+def merge_partner(
+    pid: int,
+    action: Literal["preview", "commit"],
+    body: PartnerMerge,
+    request: Request,
+    user=current_user,
+):
+    user.allow(user.full and user in ("reviewer", "manager"))
+    with db.engine.begin() as c:
+        result = db.merge_partner(c, pid, body, user.actor, commit=action == "commit")
+    if action == "commit":
+        request.state.event = f"Partner merged into #{body.target} from #{pid}"
+    return result
+
+
 @app.get("/api/partners/{pid}/history")
 def partner_history(pid: int, user=current_user):
     user.allow(user.full)
@@ -519,8 +537,14 @@ def partner_history(pid: int, user=current_user):
         return list(
             c.scalars(
                 select(db.partner_events.c.body)
-                .where(db.partner_events.c.partner == pid)
-                .order_by(db.partner_events.c.version.desc())
+                .where(
+                    (db.partner_events.c.partner == pid)
+                    | (
+                        db.partner_events.c.body["after"]["merged_into"].as_integer()
+                        == pid
+                    )
+                )
+                .order_by(db.partner_events.c.id.desc())
             )
         )
 
@@ -595,16 +619,23 @@ def report(q: Report, request: Request, user=current_user):
     start = first.isoformat()
     end = q.end.isoformat()
     with db.engine.connect() as c:
-        orders = [o for o in user.orders(c) if o["id"] in q.ids]
-        ids = [o["id"] for o in orders]
-        events = c.execute(
-            select(db.events).where(db.events.c.oid.in_(ids)).order_by(db.events.c.id)
-        ).mappings()
-        checks = (
-            ops.quality(orders, db.partner_rows(c))
-            if q.view == "Data exceptions"
-            else []
+        orders = user.orders(
+            c,
+            select(db.orders).where(db.orders.c.id.in_(q.ids)),
+            details=q.view != "Production movements",
         )
+        masters = db.partner_rows(c)
+        db.show_canonical_partners(orders, masters, user)
+        ids = [o["id"] for o in orders]
+        activity = select(db.events).where(db.events.c.oid.in_(ids))
+        if q.view == "Production movements":
+            activity = activity.where(db.events.c.action == "production")
+        events = (
+            c.execute(activity.order_by(db.events.c.id)).mappings()
+            if q.view in ("Monitoring", "Production movements")
+            else ()
+        )
+        checks = ops.quality(orders, masters) if q.view == "Data exceptions" else []
         milestones = (
             (
                 ops.calendar(orders)

@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type FormEvent,
+} from "react";
 import { createRoot } from "react-dom/client";
 import {
   LayoutDashboard,
@@ -710,6 +716,8 @@ function App() {
       o.code,
       o.buyer,
       o.factory,
+      o.buyer_master,
+      o.factory_master,
       o.owner,
       ...o.lines.flatMap((l) => [l.style, l.color]),
     ]
@@ -724,8 +732,12 @@ function App() {
       l.issues.some((a) => a.owner === filters.owner));
   const orders = d.orders.filter(
     (o) =>
-      (!filters.buyer || filters.buyer === o.buyer) &&
-      (!filters.factory || filters.factory === o.factory) &&
+      (!filters.buyer ||
+        filters.buyer === o.buyer ||
+        filters.buyer === o.buyer_master) &&
+      (!filters.factory ||
+        filters.factory === o.factory ||
+        filters.factory === o.factory_master) &&
       o.lines.some((l) => lineMatches(o, l)),
   );
   const getIssues = (a: Order[]) =>
@@ -989,7 +1001,9 @@ function App() {
                       ...o.lines.map((l) => l.plan?.owner || o.owner),
                       ...summary(o).issues.map((i) => i.owner),
                     ]
-                  : [o[k as "buyer"]],
+                  : k === "buyer"
+                    ? [o.buyer, o.buyer_master || o.buyer]
+                    : [o.factory, o.factory_master || o.factory],
               ),
             ),
           ).map((v) => (
@@ -1087,7 +1101,10 @@ function App() {
                       </span>
                     </div>
                   </td>
-                  <td>{o.buyer}</td>
+                  <td>
+                    {o.buyer_master || o.buyer}
+                    {o.buyer_master && <small>Recorded as {o.buyer}</small>}
+                  </td>
                   <td>
                     {fmt(v.qty)}
                     <small>{fmt(v.approved)} approved</small>
@@ -1343,7 +1360,8 @@ function App() {
                     {current.code} <Badge text={summary(current).state} />
                   </h1>
                   <p>
-                    {current.ref} · {current.buyer} · {current.factory} ·{" "}
+                    {current.ref} · {current.buyer_master || current.buyer} ·{" "}
+                    {current.factory_master || current.factory} ·{" "}
                     {current.owner}
                   </p>
                 </div>
@@ -1816,7 +1834,7 @@ function App() {
                         value={partnerStatus}
                         onChange={(e) => setPartnerStatus(e.target.value)}
                       >
-                        {["All", "Active", "Archived"].map((x) => (
+                        {["All", "Active", "Archived", "Merged"].map((x) => (
                           <option key={x}>{x}</option>
                         ))}
                       </select>
@@ -1858,10 +1876,12 @@ function App() {
                                 .includes(query.toLowerCase().trim()),
                           )
                           .map((p) => {
-                            const related = d.orders.filter(
-                              (o) =>
-                                o[p.kind === "Buyer" ? "buyer" : "factory"] ===
-                                p.name,
+                            const related = d.orders.filter((o) =>
+                              p.kind === "Buyer"
+                                ? o.buyer === p.name ||
+                                  o.buyer_master === p.name
+                                : o.factory === p.name ||
+                                  o.factory_master === p.name,
                             );
                             const openOrders = related.filter((o) =>
                               o.lines.some(
@@ -1874,6 +1894,16 @@ function App() {
                               <tr key={p.id}>
                                 <td>
                                   <strong>{p.display_name || p.name}</strong>
+                                  {p.merged_into && (
+                                    <button
+                                      className="link"
+                                      onClick={() =>
+                                        go("Partners/" + p.merged_into)
+                                      }
+                                    >
+                                      Open retained partner
+                                    </button>
+                                  )}
                                   <small>
                                     {[
                                       p.display_name && p.name,
@@ -2136,7 +2166,17 @@ function App() {
             ) : modal === "Partner details" ? (
               <PartnerDetails
                 partner={selected.partner}
-                editable={review || role === "manager"}
+                editable={
+                  (review || role === "manager") &&
+                  !selected.partner.merged_into
+                }
+                partners={d.partners}
+                run={attempt}
+                merged={async () => {
+                  await reload();
+                  open("");
+                  notify("Partner merged");
+                }}
                 busy={busy}
                 save={(body) =>
                   attempt(async () => {
@@ -2184,11 +2224,17 @@ function PartnerDetails({
   editable,
   busy,
   save,
+  partners,
+  run,
+  merged,
 }: {
   partner: Partner;
   editable: boolean;
   busy: boolean;
   save: (body: Values) => void;
+  partners: Partner[];
+  run: (fn: () => Promise<void>) => Promise<void>;
+  merged: () => Promise<void>;
 }) {
   const [history, set] = useState<Values[]>(),
     [error, fail] = useState("");
@@ -2205,6 +2251,28 @@ function PartnerDetails({
       active = false;
     };
   }, [p.id]);
+  const [target, chooseTarget] = useState("");
+  const [reason, setReason] = useState("");
+  const [preview, setPreview] = useState<Values>();
+  const [previewBody, setPreviewBody] = useState<Values>();
+  const candidates = partners.filter(
+    (x) => x.id !== p.id && x.kind === p.kind && x.status === "Active",
+  );
+  const previewMerge = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const keeper = candidates.find((x) => x.id === +target);
+    if (!keeper) return;
+    run(async () => {
+      const body = {
+        target: keeper.id,
+        source_version: p.version,
+        target_version: keeper.version,
+        reason,
+      };
+      setPreview(await api("partners/" + p.id + "/merge/preview", body));
+      setPreviewBody(body);
+    });
+  };
   return (
     <div className="stack">
       <h3>{p.name}</h3>
@@ -2279,12 +2347,89 @@ function PartnerDetails({
           </>
         )}
       </form>
+      {p.merged_into && (
+        <p>
+          Merged into{" "}
+          {partners.find((x) => x.id === p.merged_into)?.name ||
+            "the retained partner"}
+          .
+        </p>
+      )}
+      {editable && candidates.length > 0 && (
+        <section className="stack">
+          <h3>Merge duplicate</h3>
+          <form className="stack" onSubmit={previewMerge}>
+            <label>
+              Partner to keep
+              <select
+                required
+                value={target}
+                onChange={(e) => {
+                  chooseTarget(e.target.value);
+                  setPreview(undefined);
+                }}
+              >
+                <option value="">Choose retained partner</option>
+                {candidates.map((x) => (
+                  <option value={x.id} key={x.id}>
+                    {x.name} {x.code && "· " + x.code}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Merge reason
+              <input
+                required
+                maxLength={90}
+                value={reason}
+                onChange={(e) => {
+                  setReason(e.target.value);
+                  setPreview(undefined);
+                }}
+              />
+            </label>
+            <button disabled={busy}>Preview merge</button>
+          </form>
+          {preview && (
+            <div className="stack">
+              <p>
+                {preview.source} → {preview.target} · {fmt(preview.orders)}{" "}
+                linked orders
+              </p>
+              {preview.conflicts.length > 0 ? (
+                <p role="alert">
+                  Matching PO references require review:{" "}
+                  {preview.conflicts.join(", ")}
+                </p>
+              ) : (
+                <button
+                  className="primary"
+                  disabled={busy}
+                  onClick={() =>
+                    run(async () => {
+                      await api(
+                        "partners/" + p.id + "/merge/commit",
+                        previewBody,
+                      );
+                      await merged();
+                    })
+                  }
+                >
+                  Confirm merge
+                </button>
+              )}
+            </div>
+          )}
+        </section>
+      )}
       <h3>Change history</h3>
       {error && <p role="alert">{error}</p>}
       {history?.length === 0 && <p>No recorded changes.</p>}
       {history?.map((r) => (
-        <details key={r.after.version}>
+        <details key={r.after.id + "-" + r.after.version}>
           <summary>
+            {r.after.merged_into ? "Merge " + r.after.name + " · " : ""}
             {r.reason} · {r.by} · {r.at.slice(0, 10)}
           </summary>
           {["display_name", "code", "country", "contact", "status"]

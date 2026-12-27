@@ -20,6 +20,11 @@ def local(at):
     return datetime.fromisoformat(at).astimezone(DHAKA).isoformat()[:10]
 
 
+def partner_label(order, kind):
+    master = order.get(kind + "_master")
+    return f"{master} (recorded as {order[kind]})" if master else order[kind]
+
+
 def rows(orders, events, start, end):
     last = {}
     latest = {}
@@ -40,7 +45,9 @@ def rows(orders, events, start, end):
             result.append(
                 {
                     "Order": o["code"] + " / " + o["ref"],
-                    "Buyer / factory": o["buyer"] + " / " + o["factory"],
+                    "Buyer / factory": partner_label(o, "buyer")
+                    + " / "
+                    + partner_label(o, "factory"),
                     "Line": l["style"] + " / " + l["color"],
                     "Requested": b["qty"],
                     "Supplier": l["supplier"].get("qty", "-"),
@@ -147,6 +154,11 @@ def dataset(view, orders, events, start, end, checks=(), milestones=()):
                 }
             )
             links.append((o["id"], m["line"]))
+    for row, (oid, _) in zip(result, links, strict=True):
+        order = by_id[oid]
+        row["Buyer / factory"] = (
+            partner_label(order, "buyer") + " / " + partner_label(order, "factory")
+        )
     return result, links
 
 

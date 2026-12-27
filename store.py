@@ -10,6 +10,7 @@ from sqlalchemy import (
     Table,
     UniqueConstraint,
     create_engine,
+    func,
     insert,
     select,
     update,
@@ -23,6 +24,7 @@ from domain import (
     apply,
     new_order,
     now,
+    require,
     snapshot,
     today,
     view,
@@ -153,6 +155,153 @@ def partner_rows(c):
     ]
 
 
+def canonical_partners(masters):
+    by_id = {p["id"]: p for p in masters}
+    result = {}
+    for partner in masters:
+        current = partner
+        while current.get("merged_into"):
+            current = by_id[current["merged_into"]]
+        result[(partner["kind"], partner["name"])] = current
+    return result
+
+
+def show_canonical_partners(orders, masters, user):
+    canonical = canonical_partners(masters)
+    for order in orders:
+        for kind in ("Buyer", "Factory"):
+            key = kind.lower()
+            original = order[key]
+            target = canonical.get((kind, original))
+            if (
+                target
+                and target["name"] != original
+                and (kind == "Factory" or user.can_see(target["name"]))
+            ):
+                order[key + "_master"] = target["name"]
+
+
+def merge_partner(c, source_id, data, actor, commit=False):
+    require(source_id != data.target, "Choose a different partner to keep.")
+    if commit:
+        c.execute(
+            select(partners.c.id)
+            .where(partners.c.id.in_([source_id, data.target]))
+            .order_by(partners.c.id)
+            .with_for_update()
+        ).all()
+    masters = partner_rows(c)
+    by_id = {p["id"]: p for p in masters}
+    source, target = by_id.get(source_id), by_id.get(data.target)
+    if not source or not target:
+        raise LookupError("Partner not found")
+    require(source["kind"] == target["kind"], "Merge partners of the same type.")
+    require(
+        not source.get("merged_into") and target["status"] == "Active",
+        "Choose an unmerged source and an active partner to keep.",
+    )
+    if (source["version"], target["version"]) != (
+        data.source_version,
+        data.target_version,
+    ):
+        raise RuntimeError("Partner changed. Refresh before merging.")
+    canonical = canonical_partners(masters)
+    source_names = [
+        p["name"]
+        for p in masters
+        if canonical[(p["kind"], p["name"])]["id"] == source_id
+    ]
+    target_names = [
+        p["name"]
+        for p in masters
+        if canonical[(p["kind"], p["name"])]["id"] == data.target
+    ]
+    kind = source["kind"].lower()
+    if kind == "buyer":
+        source_condition = orders.c.buyer_key.in_(
+            [name.casefold() for name in source_names]
+        )
+    else:
+        source_condition = orders.c.body["factory"].as_string().in_(source_names)
+    count = c.scalar(select(func.count()).select_from(orders).where(source_condition))
+    collisions = []
+    if kind == "buyer":
+        same_ref = orders.alias("retained")
+        collisions = list(
+            c.scalars(
+                select(orders.c.po_key)
+                .where(
+                    source_condition,
+                    select(same_ref.c.id)
+                    .where(
+                        same_ref.c.buyer_key.in_(
+                            [name.casefold() for name in target_names]
+                        ),
+                        same_ref.c.po_key == orders.c.po_key,
+                    )
+                    .exists(),
+                )
+                .distinct()
+                .order_by(orders.c.po_key)
+                .limit(20)
+            )
+        )
+    result = {
+        "source": source["name"],
+        "target": target["name"],
+        "orders": count,
+        "conflicts": collisions,
+    }
+    if not commit:
+        return result
+    require(
+        not collisions, "Resolve matching PO references before merging these buyers."
+    )
+    version = source["version"] + 1
+    profile = {k: source[k] for k in ("display_name", "country", "code")}
+    profile.update(status="Merged", merged_into=data.target)
+    values = {
+        "version": version,
+        "body": profile,
+        "code_key": source["code"].casefold() or None,
+    }
+    if source["version"]:
+        updated = c.execute(
+            partner_profiles.update()
+            .where(
+                partner_profiles.c.partner == source_id,
+                partner_profiles.c.version == source["version"],
+            )
+            .values(**values)
+        )
+        if updated.rowcount != 1:
+            raise RuntimeError("Partner changed. Refresh before merging.")
+    else:
+        c.execute(
+            partner_profiles.insert().values(
+                partner=source_id,
+                kind=source["kind"],
+                name_key=" ".join(source["name"].split()).casefold(),
+                **values,
+            )
+        )
+    c.execute(
+        partner_events.insert().values(
+            partner=source_id,
+            version=version,
+            body={
+                "before": source,
+                "after": source | profile | {"version": version},
+                "reason": data.reason,
+                "by": actor,
+                "at": now(),
+                "orders": count,
+            },
+        )
+    )
+    return result
+
+
 def require_partner(c, kind, name, active=True):
     row = c.execute(
         select(partners.c.id)
@@ -170,8 +319,6 @@ def require_partner(c, kind, name, active=True):
 
 
 def save_partner(c, data, actor, pid=None):
-    from domain import require
-
     if pid is None:
         name_key = " ".join(data.name.split()).casefold()
         require(
@@ -201,6 +348,9 @@ def save_partner(c, data, actor, pid=None):
         if not row:
             raise LookupError("Partner not found")
         previous = next(r for r in partner_rows(c) if r["id"] == pid)
+        require(
+            not previous.get("merged_into"), "A merged partner is retained as an alias."
+        )
         if previous["version"] != data.version:
             raise RuntimeError("Partner changed. Refresh before saving.")
         name, kind, contact, reason = row.name, row.kind, data.contact, data.reason
@@ -265,10 +415,49 @@ def save_partner(c, data, actor, pid=None):
     return current
 
 
-def create(c, data, actor):
+def create(c, data, actor, masters=None):
     o = new_order(data, actor)
-    for kind, name in [("Buyer", data.buyer), ("Factory", data.factory)]:
-        require_partner(c, kind, name)
+    pairs = [("Buyer", data.buyer), ("Factory", data.factory)]
+    if masters is None:
+        c.execute(
+            select(partners.c.id)
+            .where(
+                (partners.c.kind == "Buyer") & (partners.c.name == data.buyer)
+                | (partners.c.kind == "Factory") & (partners.c.name == data.factory)
+            )
+            .order_by(partners.c.id)
+            .with_for_update()
+        ).all()
+        masters = partner_rows(c)
+    registered = {(p["kind"], p["name"]): p for p in masters}
+    for kind, name in pairs:
+        master = registered.get((kind, name))
+        require(master, "Select an existing " + kind)
+        require(
+            master["status"] == "Active",
+            kind + " is archived or merged. Choose an active partner.",
+        )
+    if any(p.get("merged_into") and p["kind"] == "Buyer" for p in masters):
+        canonical = canonical_partners(masters)
+        aliases = [
+            p["name"].casefold()
+            for p in masters
+            if p["kind"] == "Buyer"
+            and p["name"] != data.buyer
+            and canonical[("Buyer", p["name"])]["name"] == data.buyer
+        ]
+        require(
+            not aliases
+            or not c.scalar(
+                select(orders.c.id)
+                .where(
+                    orders.c.buyer_key.in_(aliases),
+                    orders.c.po_key == data.ref.casefold(),
+                )
+                .limit(1)
+            ),
+            "This PO already exists under a merged buyer alias.",
+        )
     oid = c.execute(
         orders.insert().values(
             body=o,

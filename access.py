@@ -94,12 +94,17 @@ class User(str):
         self.allow(self.can_see(row.body["buyer"]))
         return db.record(row)
 
-    def orders(self, c):
+    def orders(self, c, query=None, details=True):
         items = []
-        for r in c.execute(select(db.orders).order_by(db.orders.c.id)):
+        query = select(db.orders) if query is None else query
+        for r in c.execute(query.order_by(db.orders.c.id)):
             if not self.can_see(r.body["buyer"]):
                 continue
-            o = db.record(r)
+            o = (
+                db.record(r)
+                if details or self.masked
+                else dict(r.body, id=r.id, code=f"GC-{r.id:03d}")
+            )
             if self.masked:
                 for line in o["lines"]:
                     for key in ("buyer", "supplier", "confirmed", "proposed"):

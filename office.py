@@ -13,7 +13,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from pydantic import ValidationError
-from sqlalchemy import JSON, Column, Integer, Table, select
+from sqlalchemy import JSON, Column, Integer, Table, or_, select
 
 import store as db
 from domain import Line, NewOrder, now, require, today
@@ -209,11 +209,52 @@ def inspect(
     if commit:
         u.edit()
     data = rows(raw)
-    partners = {(r["kind"], r["name"]): r for r in db.partner_rows(c)}
-    existing = {(o["buyer"].casefold(), o["ref"].casefold()): o for o in u.orders(c)}
+    masters = db.partner_rows(c)
+    partners = {(r["kind"], r["name"]): r for r in masters}
+    canonical = db.canonical_partners(masters)
+
+    def resolved(kind, name):
+        return canonical.get((kind, name), {}).get("name", name)
 
     def key(r):
-        return tuple(r[k].casefold() for k in ("Buyer", "PO", "Style", "Colour"))
+        return (
+            resolved("Buyer", r["Buyer"]).casefold(),
+            r["PO"].casefold(),
+            r["Style"].casefold(),
+            r["Colour"].casefold(),
+        )
+
+    buyer_names = defaultdict(list)
+    for p in masters:
+        if p["kind"] == "Buyer" and u.can_see(p["name"]):
+            buyer_names[resolved("Buyer", p["name"]).casefold()].append(
+                p["name"].casefold()
+            )
+    pairs = sorted(
+        {
+            (name, key(r)[1])
+            for _, r in data
+            for name in buyer_names[key(r)[0]]
+            if u.can_see(r["Buyer"])
+        }
+    )
+    existing = {}
+    for offset in range(0, len(pairs), 300):
+        references = defaultdict(list)
+        for buyer_key, po_key in pairs[offset : offset + 300]:
+            references[buyer_key].append(po_key)
+        query = select(db.orders).where(
+            or_(
+                *(
+                    (db.orders.c.buyer_key == buyer_key) & db.orders.c.po_key.in_(refs)
+                    for buyer_key, refs in references.items()
+                )
+            )
+        )
+        for order in u.orders(c, query):
+            existing[
+                (resolved("Buyer", order["buyer"]).casefold(), order["ref"].casefold())
+            ] = order
 
     count = Counter(key(r) for i, r in data)
     grouped = defaultdict(list)
@@ -221,7 +262,9 @@ def inspect(
     results = []
     for i, r in data:
         group = key(r)[:2]
-        old = existing.get(group)
+        old = existing.get(group) if u.can_see(r["Buyer"]) else None
+        buyer = resolved("Buyer", r["Buyer"])
+        factory = resolved("Factory", r["Factory"])
         errors = []
         missing = [k for k in HEAD[:10] if not r[k]]
         if max(len(r[k]) for k in ("PO", "Owner", "Buyer", "Factory")) > 90:
@@ -235,8 +278,10 @@ def inspect(
         if ("Factory", r["Factory"]) not in partners:
             errors.append("Unknown factory")
         if not old:
+            if not u.can_see(buyer):
+                errors.append("Merged buyer is outside your assignment for new orders")
             for kind in ("Buyer", "Factory"):
-                partner = partners.get((kind, r[kind]))
+                partner = canonical.get((kind, r[kind]))
                 if partner and partner["status"] == "Archived":
                     errors.append(kind + " is archived")
         try:
@@ -286,16 +331,19 @@ def inspect(
                             errors.append(f"{k} • ERP {prev} → sheet {value}")
                     if match["buyer"].get("before"):
                         errors.append("Buyer deadline is strictly before this date")
-                if old["factory"] != r["Factory"] or old["owner"] != r["Owner"]:
+                if (
+                    resolved("Factory", old["factory"]) != factory
+                    or old["owner"] != r["Owner"]
+                ):
                     errors.append("Factory or owner differs")
             elif not errors:
                 items = grouped[group]
                 if items and (items[0][0]["Factory"], items[0][0]["Owner"]) != (
-                    r["Factory"],
+                    factory,
                     r["Owner"],
                 ):
                     errors.append("Factory or owner differs within PO")
-                items.append((r, line))
+                items.append((r | {"Buyer": buyer, "Factory": factory}, line))
         except ValidationError as exc:
             errors.append("Check " + str(exc.errors()[0]["loc"][0]))
         except (ValueError, OverflowError):
@@ -313,7 +361,13 @@ def inspect(
                 "Order ID": old["id"] if old else None,
                 "Status": "Exception" if errors else "Matched" if old else "Ready",
                 "Details": " | ".join(errors)
-                or ("Already recorded" if old else "New order line"),
+                or ("Already recorded" if old else "New order line")
+                + (
+                    f" · Partner {buyer} / {factory}"
+                    if (buyer, factory) != (r["Buyer"], r["Factory"])
+                    and u.can_see(buyer)
+                    else ""
+                ),
             }
         )
     ready = []
@@ -355,14 +409,28 @@ def inspect(
             "Resolve workbook exceptions before importing in all-or-nothing mode",
         )
         require(ready, "No new valid orders. Refresh the preview.")
-        for kind, name in sorted(
-            {
-                pair
-                for order in ready
-                for pair in (("Buyer", order.buyer), ("Factory", order.factory))
-            }
+        partner_ids = {
+            partners[(kind, name)]["id"]
+            for order in ready
+            for kind, name in (("Buyer", order.buyer), ("Factory", order.factory))
+        }
+        c.execute(
+            select(db.partners.c.id)
+            .where(db.partners.c.id.in_(partner_ids))
+            .order_by(db.partners.c.id)
+            .with_for_update()
+        ).all()
+        locked_masters = db.partner_rows(c)
+        current = db.canonical_partners(locked_masters)
+        if any(
+            current[(kind, r[kind])]["name"] != resolved(kind, r[kind])
+            for _, r in data
+            for kind in ("Buyer", "Factory")
+            if (kind, r[kind]) in current
         ):
-            db.require_partner(c, kind, name)
+            raise RuntimeError(
+                "Partner links changed. Check the workbook again before importing."
+            )
         batch = {
             "digest": digest,
             "file": filename,
@@ -377,7 +445,7 @@ def inspect(
         created = {}
         for order in ready:
             order.text = f"Excel batch #{bid} · {order.ref}"
-            oid = db.create(c, order, u.actor)
+            oid = db.create(c, order, u.actor, masters=locked_masters)
             batch["created"].append(
                 {
                     "id": oid,

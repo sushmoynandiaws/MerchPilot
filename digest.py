@@ -332,7 +332,9 @@ def generate(days, u, slot=None):
     with db.engine.begin() as c:
         if slot and c.scalar(select(outbox.c.id).where(outbox.c.slot == slot)):
             return
-        summary, sheets = build(c, u.orders(c), end, days, pipeline(c, u))
+        orders = u.orders(c)
+        db.show_canonical_partners(orders, db.partner_rows(c), u)
+        summary, sheets = build(c, orders, end, days, pipeline(c, u))
         info = {
             "by": "Scheduler" if slot else u.actor,
             "at": now(),

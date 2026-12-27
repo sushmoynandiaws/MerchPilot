@@ -22,7 +22,18 @@ test("partner history, quality report and movement export work through Managemen
   await expect(row).toContainText("BP-25");
   await row.getByRole("button", { name: "Details" }).click();
   await expect(modal.getByText(/Verified customer profile/)).toBeVisible();
-  await modal.getByRole("button", { name: "Close", exact: true }).click();
+  await modal
+    .getByRole("combobox", { name: "Partner to keep" })
+    .selectOption({ label: "Northline" });
+  await modal.getByLabel("Merge reason").fill("Duplicate browser customer");
+  await modal.getByRole("button", { name: "Preview merge" }).click();
+  await expect(modal.getByText(/Browser Partner → Northline/)).toBeVisible();
+  await modal.getByRole("button", { name: "Confirm merge" }).click();
+  await expect(row).toContainText("Merged");
+  await row.getByRole("button", { name: "Open retained partner" }).click();
+  await expect(
+    page.getByRole("row").filter({ hasText: "Northline" }),
+  ).toBeVisible();
   await nav("Data quality").click();
   await page
     .getByRole("button", { name: "Exception report", exact: true })
