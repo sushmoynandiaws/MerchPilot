@@ -360,3 +360,106 @@ def test_oauth_state_mismatch_does_not_connect(c, monkeypatch):
     )
     c.get("/api/google/callback?code=fixture&state=wrong", follow_redirects=False)
     assert vault.read("account") is None
+
+
+def test_gateway_benchmark(c, monkeypatch):
+    calls = []
+    key = "synthetic-private-credential"
+
+    def model(provider, token, payload=None):
+        calls.append(provider)
+        assert key == token
+        if not payload:
+            return {"data": [{"id": "models/alpha"}, {"id": key}]}
+        if "response_format" in payload:
+            return {"choices": [{"message": {"content": '{"ok":true}'}}]}
+        if provider == "OpenAI":
+            raise httpx.ReadTimeout("upstream")
+        return {
+            "model": "beta-1",
+            "choices": [{"message": {"content": "Ready"}}],
+            "usage": {"prompt_tokens": 4, "completion_tokens": 2},
+        }
+
+    monkeypatch.setattr(gateway, "request", model)
+    test = "/api/gateway/benchmark"
+    prompt = {"text": "private test prompt"}
+    assert c.post(test, json=prompt).status_code == 403
+    protect(c)
+    for provider, m in (("OpenAI", "alpha"), ("Gemini", "beta")):
+        saved = c.post(
+            "/api/gateway/add", json={"model": m, "provider": provider, "secret": key}
+        )
+        assert saved.is_success and key not in saved.text
+    first = saved.json()["items"][0]
+    assert first["masked"].endswith(key[-4:])
+    assert c.get("/api/gateway/models/" + first["id"]).json() == ["alpha"]
+    assert not saved.json()["totals"]
+    calls.clear()
+    data = c.post(test, json=prompt).json()
+    assert data["reply"] == "Ready" and calls == ["OpenAI", "Gemini"]
+    assert [r["result"] for r in data["attempts"]] == ["Unavailable", "OK"]
+    assert data["attempts"][1]["tokens"] == 6
+    calls.clear()
+    assert c.post(test, json=prompt).json()["attempts"][0]["skipped"]
+    assert c.post(test, json=prompt | {"skip": True}).json()["reply"] == "Ready"
+    assert calls == ["Gemini", "Gemini"]
+    status = c.get("/api/gateway?days=7")
+    assert key not in status.text and prompt["text"] not in status.text
+    assert status.json()["items"][0]["cooldown"] > 0
+    assert sum(t["attempts"] for t in status.json()["totals"]) == 4
+    assert sum(t["messages"] for t in status.json()["totals"]) == 3
+    assert (
+        next(t for t in status.json()["totals"] if t["model"] == "beta-1")["tokens"]
+        == 18
+    )
+    assert c.get("/api/gateway?days=5").status_code == 422
+    assert (
+        c.post("/api/gateway/edit", json={"action": "ping", "id": first["id"]}).json()[
+            "items"
+        ][0]["cooldown"]
+        == 0
+    )
+    login(c, "assistant", creds["assistant"])
+    assert "masked" not in c.get("/api/gateway").json()["items"][0]
+    assert c.get("/api/gateway/models/" + first["id"]).status_code == 403
+    assert c.post(test, json=prompt).status_code == 403
+
+
+def test_custom_gateway(c, monkeypatch):
+    protect(c)
+    data = {
+        "provider": "OpenAI",
+        "secret": "fictional-credential",
+        "model": "alpha",
+        "base": "https://model.example.com",
+    }
+    cred = gateway.Credentials(**data)
+    assert gateway.endpoint(cred) == "https://model.example.com/v1"
+    monkeypatch.setattr(
+        gateway.socket,
+        "getaddrinfo",
+        lambda *a, **kw: [(0, 0, 0, "", ("127.0.0.1", 443))],
+    )
+    for base in (
+        "http://api.example.com",
+        "https://a:b@host.example",
+        "https://example.com?key=s",
+        "https://api.example.com:81",
+        data["base"],
+    ):
+        assert (
+            c.post("/api/gateway/models", json=data | {"base": base}).status_code == 422
+        )
+    calls = []
+
+    def request(provider, key, payload=None):
+        calls.append(provider)
+        if not payload:
+            return {"data": [{"id": "alpha"}]}
+        return {"choices": [{"message": {"content": '{"ok":true}'}}]}
+
+    monkeypatch.setattr(gateway, "request", request)
+    assert c.post("/api/gateway/models", json=data).json() == ["alpha"]
+    assert c.post("/api/gateway/add", json=data).is_success
+    assert calls == ["https://model.example.com/v1"] * 2

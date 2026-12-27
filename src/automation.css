@@ -2,9 +2,7 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.auto .notice,
-.emptyroute,
-.autoheads > .card {
+.auto .notice {
   display: flex;
   gap: 14px;
   align-items: center;
@@ -34,29 +32,6 @@
 .auto .reader strong,
 .auto .letter strong {
   font-size: 13px;
-}
-.autoheads {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
-}
-.autoheads strong {
-  display: block;
-  margin-top: 4px;
-}
-.autoheads small {
-  margin-top: 0;
-}
-.emptyroute {
-  background: #f8fafb;
-  border-radius: 10px;
-  margin: 0 20px 20px;
-  align-items: flex-start;
-}
-.emptyroute > svg.lucide {
-  width: 20px;
-  height: 20px;
-  color: var(--teal);
 }
 .auto .tabs button em {
   margin-left: 1px;
@@ -176,21 +151,7 @@
   white-space: normal;
   margin-bottom: 10px;
 }
-@media (max-width: 1090px) {
-  .autoheads {
-    gap: 10px;
-  }
-  .autoheads > .card {
-    padding: 12px;
-    gap: 8px;
-  }
-  .autoheads .tile {
-    width: 30px;
-    height: 30px;
-  }
-}
 @media (max-width: 760px) {
-  .autoheads,
   .sandbox,
   .mailgrid {
     grid-template-columns: minmax(0, 1fr);
@@ -224,10 +185,5 @@
   }
   .auto .badge {
     white-space: normal;
-  }
-  .autoheads small,
-  .autoheads strong {
-    display: inline-block;
-    margin: 0 8px 0 0;
   }
 }

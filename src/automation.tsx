@@ -1,3 +1,4 @@
+import { Gateway } from "./gateway";
 import { Inbox } from "./inbox";
 import {
   useState,
@@ -8,21 +9,13 @@ import {
 } from "react";
 import {
   ShieldCheck,
-  Waypoints,
-  ArrowDown,
-  ArrowUp,
-  KeyRound,
-  Plus,
   RefreshCw,
   Play,
   LockKeyhole,
   FlaskConical,
-  History,
-  Server,
 } from "lucide-react";
 import {
   api,
-  timestamp,
   roles,
   type Order,
   type Identity,
@@ -88,14 +81,18 @@ function Hints({ fields, d }: { fields: Values; d: Data }) {
 export function Automation(props: Props) {
   const { id, screen, d, Modal, notify } = props;
   const [settings, set] = useState<Values>(),
+    [days, range] = useState(1),
     [title, open] = useState(""),
     [picked, select] = useState<Values>({}),
     [error, fail] = useState(""),
     [busy, wait] = useState(false);
   const mailbox = screen === "Mailbox",
     admin = id.role === "manager" && !id.demo;
+  const sequence = useRef(0);
   const refresh = async () => {
-    set(await api(mailbox ? "mail" : "gateway"));
+    const ticket = ++sequence.current;
+    const response = await api(mailbox ? "mail" : "gateway?days=" + days);
+    if (ticket === sequence.current) set(response);
   };
   const work = async (cb: () => Promise<unknown>) => {
     wait(true);
@@ -115,7 +112,20 @@ export function Automation(props: Props) {
   };
   useEffect(() => {
     work(refresh);
-  }, [d]);
+  }, [d, days]);
+  const configured = !!settings?.items?.length;
+  useEffect(() => {
+    if (mailbox || title || busy || !configured) return;
+    const timer = setInterval(() => {
+      if (!document.hidden)
+        refresh().catch(() =>
+          fail(
+            "Could not update usage. Showing the last result. Refresh to retry.",
+          ),
+        );
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [mailbox, title, busy, configured, days]);
   if (!settings)
     return error ? (
       <p role="alert">
@@ -154,7 +164,14 @@ export function Automation(props: Props) {
           )}
         </div>
       )}
-      {mailbox ? <Inbox {...panel} /> : <Gateway {...panel} />}
+      {mailbox ? (
+        <Inbox {...panel} />
+      ) : (
+        <>
+          <Gateway {...panel} days={days} range={range} />
+          <Extraction {...panel} />
+        </>
+      )}
       {title && (
         <Modal
           title={title}
@@ -313,7 +330,11 @@ function Connector({ work, busy, settings, done }: Panel & Done) {
             );
             return;
           }
-          await api("mail/connect", { ...f, provider, allow_send: f.allow_send === "on" });
+          await api("mail/connect", {
+            ...f,
+            provider,
+            allow_send: f.allow_send === "on",
+          });
           await done("Connected. First sync starts shortly.");
         });
       }}
@@ -369,14 +390,15 @@ function Connector({ work, busy, settings, done }: Panel & Done) {
       </label>
       <p>
         Use a dedicated order folder. The first sync reads up to 20 recent
-        messages. The server checks for new mail every {settings.syncMinutes || 5} minutes.
-        Team members can read imported messages. Sync never deletes messages or marks them as read.
+        messages. The server checks for new mail every{" "}
+        {settings.syncMinutes || 5} minutes. Team members can read imported
+        messages. Sync never deletes messages or marks them as read.
       </p>
       {provider === "Gmail" && (
         <label>
           <input type="checkbox" name="allow_send" />
-          Allow the manager to send approved reports and follow-ups via this Gmail account.
-          Leave unchecked for read-only sync.
+          Allow the manager to send approved reports and follow-ups via this
+          Gmail account. Leave unchecked for read-only sync.
         </label>
       )}
       <p>
@@ -407,10 +429,48 @@ function Provider({
   item,
   done,
 }: Panel & Done & { item: Values }) {
-  const [provider, choose] = useState(item.provider || "OpenAI"),
+  const [provider, choose] = useState<string>(item.provider || "OpenAI"),
+    [base, setBase] = useState(""),
     [catalog, list] = useState<string[]>([]),
-    [model, select] = useState(item.model || "");
+    [model, select] = useState<string>(item.model || ""),
+    [status, setStatus] = useState(""),
+    [revision, reload] = useState(0);
   const key = useRef<HTMLInputElement>(null);
+  function reset() {
+    list([]);
+    select("");
+    setStatus("");
+    reload((n) => n + 1);
+  }
+  useEffect(() => {
+    const secret = key.current?.value.trim() || "";
+    if (!item.id && (secret.length < 8 || base.trim())) return;
+    let stale = false;
+    const timer = setTimeout(
+      async () => {
+        setStatus("Loading models…");
+        try {
+          const models = await api(
+            item.id ? "gateway/models/" + item.id : "gateway/models",
+            item.id ? undefined : { provider, secret },
+          );
+          if (!stale) {
+            list(models);
+            setStatus(
+              models.length ? "" : "No models returned. Enter an exact ID.",
+            );
+          }
+        } catch (e: any) {
+          if (!stale) setStatus(e.message);
+        }
+      },
+      item.id ? 0 : 650,
+    );
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [provider, revision, item.id, base]);
   return (
     <form
       onSubmit={(e) => {
@@ -425,12 +485,13 @@ function Provider({
               model,
               provider,
               label,
+              base,
             });
           await done("Verified and saved");
         });
       }}
     >
-      {!item.id && (
+      {!item.id ? (
         <>
           <div className="grid">
             <label>
@@ -440,79 +501,130 @@ function Provider({
                 value={provider}
                 onChange={(e) => {
                   choose(e.target.value);
-                  list([]);
-                  select("");
+                  setBase("");
                   key.current!.value = "";
+                  reset();
                 }}
               >
                 {Object.keys(settings.providers).map((k) => (
-                  <option key={k}>{k}</option>
+                  <option key={k} value={k}>
+                    {k === "Gemini" ? "Google Gemini" : k}
+                  </option>
                 ))}
               </select>
             </label>
             <label>
               Route label
-              <input
-                name="label"
-                maxLength={50}
-                placeholder="Primary extraction"
-              />
+              <input name="label" maxLength={50} placeholder="Optional name" />
             </label>
           </div>
-          <small>{settings.providers[provider]}</small>
+          {provider === "OpenAI" && (
+            <label>
+              Gateway / Base URL (optional)
+              <input
+                type="url"
+                maxLength={512}
+                disabled={busy}
+                placeholder={settings.providers.OpenAI}
+                value={base}
+                onChange={(e) => {
+                  setBase(e.target.value);
+                  key.current!.value = "";
+                  reset();
+                }}
+              />
+            </label>
+          )}
+          <small>
+            {base
+              ? "Only use a trusted endpoint. Load models and verification send the key to this address."
+              : "Provider endpoint · " + settings.providers[provider]}
+          </small>
           <label>
             API key
             <input
               {...secretInput}
               minLength={8}
+              maxLength={1024}
               disabled={busy}
               ref={key}
-              onChange={() => {
-                list([]);
-                select("");
+              onChange={(e) => {
+                const value = e.target.value.trim();
+                if (!base && provider !== "Compatible") {
+                  if (value.startsWith("AIza")) choose("Gemini");
+                  if (value.startsWith("sk-")) choose("OpenAI");
+                }
+                reset();
               }}
             />
           </label>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() =>
-              work(async () => {
-                const models = await api("gateway/models", {
-                  provider,
-                  secret: key.current!.value,
-                });
-                list(models);
-                if (!models.length)
-                  throw Error("Empty catalog. Type an exact model ID.");
-              })
-            }
-          >
-            <RefreshCw />
-            Load models
-          </button>
         </>
+      ) : (
+        <strong>
+          {item.provider} · {item.label}
+        </strong>
+      )}
+      <div className="row between">
+        <small role="status">
+          {status ||
+            (catalog.length
+              ? catalog.length + " models available"
+              : "Enter a model ID or load the catalog.")}
+        </small>
+        <button
+          type="button"
+          disabled={busy || status === "Loading models…"}
+          onClick={() => {
+            if (!base) {
+              reload((n) => n + 1);
+              return;
+            }
+            work(async () => {
+              const models = await api("gateway/models", {
+                provider,
+                base,
+                secret: key.current!.value,
+              });
+              list(models);
+              setStatus(
+                models.length ? "" : "No models returned. Enter an exact ID.",
+              );
+            });
+          }}
+        >
+          <RefreshCw />
+          Load models
+        </button>
+      </div>
+      {catalog.length > 0 && (
+        <label>
+          Available models
+          <select
+            value={catalog.includes(model) ? model : ""}
+            onChange={(e) => select(e.target.value)}
+          >
+            <option value="">Select a model</option>
+            {catalog.map((m) => (
+              <option key={m}>{m}</option>
+            ))}
+          </select>
+        </label>
       )}
       <label>
         Model ID
         <input
-          list="models"
-          placeholder="Select or enter a model ID"
+          placeholder="Exact model ID"
+          maxLength={160}
           value={model}
           required
           onChange={(e) => select(e.target.value)}
         />
-        <datalist id="models">
-          {catalog.map((m) => (
-            <option key={m} value={m} />
-          ))}
-        </datalist>
       </label>
       <small>
-        Saving makes a short live JSON generation request. Only verified models
-        enter routing. Credentials stay encrypted on the server.{" "}
+        Saving runs a live JSON generation check and may incur charges. Keys are
+        encrypted on the server.{" "}
         {settings.mail || settings.documents
-          ? "This model may immediately receive enabled sources."
+          ? "This model may receive data from enabled sources."
           : "Cloud processing is off until you enable a source."}
       </small>
       <button className="primary" disabled={busy}>
@@ -521,280 +633,84 @@ function Provider({
     </form>
   );
 }
-function Gateway({
-  id,
-  settings: s,
-  d,
-  admin,
-  work,
-  busy,
-  dialog,
-  refresh,
-  notify,
-}: Panel) {
+
+function Extraction({ id, settings: s, d, admin, work, busy, refresh }: Panel) {
   const [input, write] = useState(id.demo ? sample : ""),
     [result, hint] = useState<Values>(),
     [which, pick] = useState("rules");
   const routes: Values[] = s.items;
-  const edit = (id: string, action: string) =>
-    work(async () => {
-      try {
-        await api("gateway/edit", { id, action });
-        notify(action === "ping" ? "Generation verified" : "Routing updated");
-      } finally {
-        await refresh();
-      }
-    });
   return (
-    <>
-      <div className="autoheads">
-        <div className="card pad">
-          <span className="tile green">
-            <Waypoints />
-          </span>
-          <div>
-            <small>Primary model</small>
-            <strong>{routes[0]?.model || "Local rules"}</strong>
-          </div>
-        </div>
-        <div className="card pad">
-          <span className="tile blue">
-            <Server />
-          </span>
-          <div>
-            <small>Verified routes</small>
-            <strong>{routes.length} / 5</strong>
-          </div>
-        </div>
-        <div className="card pad">
-          <span className="tile purple">
-            <ShieldCheck />
-          </span>
-          <div>
-            <small>Email processing</small>
-            <strong>{s.mail ? "Cloud enabled" : "Local only"}</strong>
-          </div>
-        </div>
+    <div className="card">
+      <div className="heading">
+        <h2>
+          <FlaskConical /> Extraction sandbox
+        </h2>
+        <Badge text="No order changes" tone="green" />
       </div>
-      <section className="card">
-        <div className="heading">
-          <h2>Provider routing</h2>
+      <div className="sandbox">
+        <div className="stack">
+          <textarea
+            aria-label="Sandbox source"
+            rows={5}
+            value={input}
+            maxLength={10000}
+            onChange={(e) => {
+              write(e.target.value);
+              hint(undefined);
+            }}
+          />
           <div className="row">
-            {admin && (
-              <>
-                <button
-                  disabled={!routes.length}
-                  onClick={() => dialog("Cloud processing")}
+            <select
+              aria-label="Test route"
+              value={which}
+              onChange={(e) => pick(e.target.value)}
+            >
+              {Object.entries(modes).map(([v, t]) => (
+                <option
+                  key={v}
+                  value={v}
+                  disabled={
+                    v !== "rules" &&
+                    (!admin ||
+                      !routes.length ||
+                      (v === "backup" && routes.length < 2))
+                  }
                 >
-                  Cloud processing
-                </button>
-                <button
-                  className="primary"
-                  onClick={() => dialog("Add provider")}
-                >
-                  <Plus />
-                  Add provider
-                </button>
-              </>
-            )}
-            <button title="Refresh routes" onClick={() => work(refresh)}>
-              <RefreshCw />
+                  {t}
+                </option>
+              ))}
+            </select>
+            <button
+              className="primary"
+              disabled={busy || !input.trim()}
+              onClick={() =>
+                work(async () => {
+                  hint(await api("gateway/test", { text: input, mode: which }));
+                  await refresh();
+                })
+              }
+            >
+              <Play />
+              {busy ? "Working…" : "Run test"}
             </button>
           </div>
+          {which !== "rules" && (
+            <small>
+              This sends the test text to live providers and may incur charges.
+            </small>
+          )}
         </div>
-        {!routes.length && (
-          <div className="pad emptyroute">
-            <KeyRound />
-            <div>
-              <strong>No external provider connected</strong>
-              <p>
-                Add an OpenAI or Gemini model as Manager. If a verified route
-                fails, the next backup is tried automatically. Local rules stay
-                available.
-              </p>
-            </div>
-          </div>
-        )}
-        {routes.map((r, i) => (
-          <div className="issue" key={r.id}>
-            <Badge
-              text={i ? "Backup " + i : "Primary"}
-              tone={i ? "blue" : "green"}
-            />
-            <span className="grow">
-              <strong>
-                {r.label} · {r.model}
-              </strong>
-              <small>
-                {r.provider} · Verified {timestamp(r.verified)}{" "}
-                {r.cooldown > 0 ? "· Cooling down " + r.cooldown + "s" : ""}
-              </small>
-            </span>
-            {admin && (
-              <div className="row">
-                {i > 0 && (
-                  <>
-                    <button
-                      disabled={busy}
-                      onClick={() => edit(r.id, "promote")}
-                    >
-                      Make primary
-                    </button>
-                    {i > 1 && (
-                      <button title="Move up" onClick={() => edit(r.id, "up")}>
-                        <ArrowUp />
-                      </button>
-                    )}
-                    {i < routes.length - 1 && (
-                      <button
-                        title="Move down"
-                        onClick={() => edit(r.id, "down")}
-                      >
-                        <ArrowDown />
-                      </button>
-                    )}
-                  </>
-                )}
-                <button disabled={busy} onClick={() => edit(r.id, "ping")}>
-                  Ping
-                </button>
-                <button onClick={() => dialog("Change model", r)}>Edit</button>
-                <button onClick={() => dialog("Remove provider", r)}>
-                  Remove
-                </button>
-              </div>
-            )}
-          </div>
-        ))}
-        <footer>
-          Manual files ·{" "}
-          {s.documents
-            ? "Cloud enabled"
-            : s.ollama
-              ? "Ollama + rules"
-              : "Local rules"}
-          <span>New mail · {s.mail ? "Cloud enabled" : "Local rules"}</span>
-        </footer>
-      </section>
-      <div className="card">
-        <div className="heading">
-          <h2>
-            <FlaskConical /> Extraction sandbox
-          </h2>
-          <Badge text="No order changes" tone="green" />
-        </div>
-        <div className="sandbox">
-          <div className="stack">
-            <textarea
-              aria-label="Sandbox source"
-              rows={5}
-              value={input}
-              maxLength={10000}
-              onChange={(e) => {
-                write(e.target.value);
-                hint(undefined);
-              }}
-            />
-            <div className="row">
-              <select
-                aria-label="Test route"
-                value={which}
-                onChange={(e) => pick(e.target.value)}
-              >
-                {Object.entries(modes).map(([v, t]) => (
-                  <option
-                    key={v}
-                    value={v}
-                    disabled={
-                      v !== "rules" &&
-                      (!admin ||
-                        !routes.length ||
-                        (v === "backup" && routes.length < 2))
-                    }
-                  >
-                    {t}
-                  </option>
-                ))}
-              </select>
-              <button
-                className="primary"
-                disabled={busy || !input.trim()}
-                onClick={() =>
-                  work(async () => {
-                    hint(
-                      await api("gateway/test", { text: input, mode: which }),
-                    );
-                    await refresh();
-                  })
-                }
-              >
-                <Play />
-                {busy ? "Working…" : "Run test"}
-              </button>
-            </div>
-            {which !== "rules" && (
-              <small>
-                This sends the test text to live providers and may incur
-                charges.
-              </small>
-            )}
-          </div>
-          <div>
-            {result ? (
-              <>
-                <Badge text={result.mode} tone="green" />
-                <Hints fields={result.fields} d={d} />
-              </>
-            ) : (
-              <Empty>Test output and supporting quotes appear here.</Empty>
-            )}
-          </div>
+        <div>
+          {result ? (
+            <>
+              <Badge text={result.mode} tone="green" />
+              <Hints fields={result.fields} d={d} />
+            </>
+          ) : (
+            <Empty>Test output and supporting quotes appear here.</Empty>
+          )}
         </div>
       </div>
-      <section className="card">
-        <div className="heading">
-          <h2>
-            <History /> Route activity
-          </h2>
-          <small>Last 40 attempts · Dhaka time</small>
-        </div>
-        {!s.activity.length ? (
-          <Empty>
-            Provider calls will appear here without keys or message content.
-          </Empty>
-        ) : (
-          <div className="scroll">
-            <table>
-              <thead>
-                <tr>
-                  {[
-                    "Time",
-                    "Model",
-                    "Purpose",
-                    "Result",
-                    "Latency",
-                    "Tokens",
-                  ].map((k) => (
-                    <th key={k}>{k}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {s.activity.map((a: Values, i: number) => (
-                  <tr key={i}>
-                    <td>{timestamp(a.at)}</td>
-                    <td>{a.model}</td>
-                    <td>{a.purpose}</td>
-                    <td>{a.result}</td>
-                    <td>{a.ms} ms</td>
-                    <td>{a.tokens ?? "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-    </>
+    </div>
   );
 }

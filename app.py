@@ -497,9 +497,20 @@ def secure(body: dict[str, str], request: Request, user=current_user):
 
 
 @app.get("/api/gateway")
-def routes(user=current_user):
+def routes(user=current_user, days: int = 1):
     user.allow(user.full)
-    return gateway.public()
+    require(days in (1, 7, 30, 90), "Choose a supported activity range")
+    return gateway.public(days, user == "manager")
+
+
+@app.get("/api/gateway/models/{identity}")
+def route_models(identity: str, authorized=manager):
+    return gateway.saved_models(identity)
+
+
+@app.post("/api/gateway/benchmark")
+def benchmark(body: gateway.Benchmark, authorized=manager):
+    return gateway.benchmark(body)
 
 
 @app.post("/api/gateway/models")
@@ -510,19 +521,19 @@ def catalog(body: gateway.Credentials, authorized=manager):
 @app.post("/api/gateway/add")
 def add_route(body: gateway.Credentials, authorized=manager):
     gateway.add(body)
-    return gateway.public()
+    return gateway.public(manager=True)
 
 
 @app.post("/api/gateway/edit")
 def edit_route(body: gateway.RouteOp, authorized=manager):
     gateway.edit(body)
-    return gateway.public()
+    return gateway.public(manager=True)
 
 
 @app.post("/api/gateway/policy")
 def policy(body: gateway.Policy, authorized=manager):
     gateway.set_policy(body)
-    return gateway.public()
+    return gateway.public(manager=True)
 
 
 class Trial(Model):
