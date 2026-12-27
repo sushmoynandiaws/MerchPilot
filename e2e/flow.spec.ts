@@ -160,14 +160,20 @@ test("lock guide, mistake-proof reference, and record evidence shortcuts", async
   await page.getByRole("button", { name: "Review & link" }).click();
   const dlg = page.getByRole("dialog");
   await expect(dlg.getByText(/Side-by-side diff/)).toBeVisible();
-  await expect(dlg.getByText("Matches ERP")).toBeVisible();
+  const qtyRow = dlg.getByRole("row").filter({ hasText: "Quantity" });
+  const refRow = dlg.getByRole("row").filter({ hasText: "Reference" });
+  await expect(qtyRow.getByText("Matches ERP")).toBeVisible();
+  await expect(refRow.getByText("Matches ERP")).toBeVisible();
+  await expect(dlg.getByLabel(/Change PO reference/)).not.toBeChecked();
   const orderSel = dlg.getByRole("combobox", { name: "Order", exact: true });
   const optCount = await orderSel.locator("option").count();
   await orderSel.selectOption({ index: optCount - 1 });
   await dlg
     .getByRole("combobox", { name: "Order line", exact: true })
     .selectOption({ index: 1 });
-  await expect(dlg.getByText("Changed / new")).toBeVisible();
+  await expect(qtyRow.getByText("Changed / new")).toBeVisible();
+  await expect(refRow.getByText("Changed / new")).toBeVisible();
+  await expect(dlg.getByLabel(/Change PO reference/)).toBeChecked();
   await dlg.getByRole("button", { name: "Close" }).click();
 
   await page.locator("nav").getByRole("button", { name: "Follow-ups", exact: true }).click();

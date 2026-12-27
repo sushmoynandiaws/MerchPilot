@@ -207,6 +207,23 @@ def test_grounded():
     )
 
 
+def test_evidence_must_match_the_source_field(c):
+    quote = "S:200, M:400. Total 600 pieces at USD 5.20"
+    assert not grounded(
+        quote,
+        {
+            "qty": {"value": 200, "page": 1, "quote": quote},
+            "sizes": {"value": {"M": 200, "S": 400}, "page": 1, "quote": quote},
+        },
+    )
+    text = "PO-9654: 1,200 pcs or 1,300 pcs. USD 5.20 excluding packaging."
+    result = c.post("/api/extract", data={"text": text}).json()
+    assert (
+        "qty" not in result["fields"] and result["fields"]["ref"]["value"] == "PO-9654"
+    )
+    assert any("Multiple quantities" in w for w in result["warnings"])
+
+
 def sample():
     m = EmailMessage()
     m["From"] = "orders@example.test"
@@ -510,9 +527,15 @@ def test_image_and_scanned_pdf_ocr(c, monkeypatch):
     monkeypatch.setattr(gateway, "request", fake_request)
     assert c.post(
         "/api/gateway/add",
-        json={"provider": "Gemini", "model": "gemini-2.5-flash", "secret": "fake-key-12345"},
+        json={
+            "provider": "Gemini",
+            "model": "gemini-2.5-flash",
+            "secret": "fake-key-12345",
+        },
     ).is_success
-    assert c.post("/api/gateway/policy", json={"documents": True, "mail": False}).is_success
+    assert c.post(
+        "/api/gateway/policy", json={"documents": True, "mail": False}
+    ).is_success
     login(c, "assistant", creds["assistant"])
 
     # 1. PNG screenshot OCR
@@ -537,4 +560,18 @@ def test_image_and_scanned_pdf_ocr(c, monkeypatch):
     )
     assert res_pdf.is_success
     assert res_pdf.json()["fields"]["qty"]["value"] == 1200
+    assert len(seen) == 2
+
+    # Do not silently treat the first four scans as the whole PO.
+    scans = io.BytesIO()
+    cv = Canvas(scans)
+    for _ in range(5):
+        cv.drawImage(ImageReader(io.BytesIO(png_bytes)), 10, 10, width=40, height=20)
+        cv.showPage()
+    cv.save()
+    response = c.post(
+        "/api/extract",
+        files={"file": ("long.pdf", scans.getvalue(), "application/pdf")},
+    )
+    assert response.status_code == 422 and "4" in response.json()["detail"]
     assert len(seen) == 2

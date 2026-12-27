@@ -74,7 +74,9 @@ function Fields({
   hints?: Values;
   currentRef?: string;
 }) {
-  const [editRef, setEditRef] = useState(Boolean(hints.ref?.value));
+  const [manualRef, setEditRef] = useState<boolean>();
+  const editRef =
+    manualRef ?? Boolean(hints.ref?.value && hints.ref.value !== currentRef);
   const [refVal, setRefVal] = useState(String(hints.ref?.value || ""));
   const refMismatch =
     !po &&
@@ -212,7 +214,9 @@ export function Forms({
 }: Props) {
   const [oid, set] = useState(s.order?.id || (s.mail ? "" : d.orders[0]?.id)),
     [line, lineSet] = useState<number>(s.mail ? (s.i ?? -1) : s.i || 0),
-    [kind, type] = useState(s.kind || s.mail?.kind || (s.mail ? "" : "Supplier")),
+    [kind, type] = useState(
+      s.kind || s.mail?.kind || (s.mail ? "" : "Supplier"),
+    ),
     [evidence, text] = useState<string>(s.mail?.text || ""),
     [result, hint] = useState<Values | undefined>(s.mail),
     [rev, refresh] = useState(0),
@@ -364,6 +368,17 @@ export function Forms({
           Suggest fields
         </button>
       </div>
+      {id.full && (
+        <small>
+          When manual cloud processing is on, suggestions may send the first
+          10,000 characters or up to 4 scanned pages to a configured provider.
+        </small>
+      )}
+      {result?.warnings?.map((warning: string) => (
+        <p key={warning} className="danger">
+          {warning}
+        </p>
+      ))}
       {result && (
         <p>
           {result.mode} · {Object.keys(result.fields).length} suggestions.

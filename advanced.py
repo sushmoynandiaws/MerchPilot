@@ -1,5 +1,6 @@
 """Operational registers and authorized, evidence-grounded analytics."""
 
+import re
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal as D
@@ -1156,6 +1157,7 @@ def bi(c, u):
 
 
 def copilot(c, u, body):
+    u.allow(not u.masked and (not body.ai or u.full))
     q = body.question.casefold()
     if any(
         x in q
@@ -1196,9 +1198,8 @@ def copilot(c, u, body):
         intent = "quality"
     elif any(x in q for x in ("factory", "supplier", "ফ্যাক্টরি", "কারখানা")):
         intent = "factory"
-    elif any(
-        x in q
-        for x in ("delay", "risk", "late", "overdue", "deadline", "দেরি", "ঝুঁকি", "সময়")
+    elif re.search(
+        r"\b(?:delay\w*|risks?|late|overdue|deadlines?)\b|দেরি|ঝুঁকি|বিলম্ব", q
     ):
         intent = "risk"
     elif any(x in q for x in ("ship", "delivery", "order", "অর্ডার", "শিপমেন্ট")):
@@ -1209,16 +1210,14 @@ def copilot(c, u, body):
     if body.ai:
         require(gateway.config()["documents"], "Enable manual cloud processing first")
         output, provider = gateway.route(body.question, "copilot")
-        if output and output.get("intent") in (
-            "finance",
-            "quality",
-            "factory",
-            "risk",
-            "orders",
-            "unsupported",
-        ):
-            intent = output["intent"]
-            mode = provider + " / question classification only"
+        if output:
+            if intent == "risk" and output["intent"] in ("orders", "unsupported"):
+                mode = "Local delivery risk matching"
+            else:
+                intent = output["intent"]
+                mode = provider + " / question classification only"
+        else:
+            mode = provider + " / local intent matching"
     facts = bi(c, u)
     if intent == "finance":
         rows = [

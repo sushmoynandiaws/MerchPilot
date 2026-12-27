@@ -1355,7 +1355,9 @@ function Analytics(p: Panel) {
           onSubmit={(e) => {
             e.preventDefault();
             p.run(async () =>
-              setAnswer(await api("copilot", { question, ai })),
+              setAnswer(
+                await api("copilot", { question, ai: ai && !!p.w.cloud }),
+              ),
             );
           }}
         >
@@ -1384,15 +1386,17 @@ function Analytics(p: Panel) {
               </button>
             ))}
           </div>
-          <label className="inline-check">
-            <input
-              type="checkbox"
-              checked={ai}
-              onChange={(e) => setAi(e.target.checked)}
-            />{" "}
-            Use configured AI for question classification (sends only your
-            question, not ERP records)
-          </label>
+          {p.w.cloud && (
+            <label className="inline-check">
+              <input
+                type="checkbox"
+                checked={ai}
+                onChange={(e) => setAi(e.target.checked)}
+              />{" "}
+              Use configured AI for question classification (sends only your
+              question, not ERP records)
+            </label>
+          )}
           <button className="primary" disabled={p.busy}>
             Ask Copilot
           </button>

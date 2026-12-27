@@ -289,7 +289,8 @@ export function Automation(props: Props) {
                 <p>
                   Only enable a source if its data may be processed by every
                   provider in the fallback chain. The first 10,000 characters,
-                  including PDF text, may leave this device. Generation charges
+                  including PDF text, may leave this device. Manual OCR sends
+                  the uploaded image or up to 4 scanned pages. Generation charges
                   may apply.
                 </p>
                 <label className="inline choice">

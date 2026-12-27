@@ -1536,7 +1536,7 @@ function Assistant(p: Panel) {
             Buyer or supplier message
             <textarea
               rows={6}
-              readOnly={!!mid}
+              readOnly={!!mid || p.busy}
               value={text}
               maxLength={58000}
               onChange={(e) => {
@@ -1547,19 +1547,25 @@ function Assistant(p: Panel) {
           </label>
           <div className="between">
             <small>
-              {mid
-                ? "Using saved suggestions and current order evidence."
-                : mode === "cloud"
-                  ? "Message text will be sent to a configured provider."
+              {mode === "cloud"
+                ? "Only the first 10,000 characters go to the configured provider. Local rules check the full text."
+                : mid
+                  ? "Using saved suggestions and current order evidence."
                   : "Local analysis"}
             </small>
-            {!mid && p.w.cloud && (
+            {p.w.cloud && (
               <select
                 aria-label="Analysis mode"
                 value={mode}
-                onChange={(e) => selectMode(e.target.value)}
+                disabled={p.busy}
+                onChange={(e) => {
+                  selectMode(e.target.value);
+                  set(undefined);
+                }}
               >
-                <option value="local">Local analysis</option>
+                <option value="local">
+                  {mid ? "Saved analysis" : "Local analysis"}
+                </option>
                 <option value="cloud">Cloud analysis</option>
               </select>
             )}
@@ -1629,7 +1635,12 @@ function Assistant(p: Panel) {
                 ([k, v]) => (
                   <div key={k}>
                     <strong>
-                      {p.d.labels[k] || k} · {String(v.value)}
+                      {p.d.labels[k] || k} ·{" "}
+                      {k === "sizes"
+                        ? Object.entries(v.value)
+                            .map(([size, n]) => `${size}: ${n}`)
+                            .join(", ")
+                        : String(v.value)}
                     </strong>
                     <small>{v.quote}</small>
                   </div>
@@ -1671,6 +1682,7 @@ function Assistant(p: Panel) {
                           i: result.line,
                           mail: {
                             id: result.source.mail,
+                            sender: result.source.sender,
                             text,
                             kind: result.source.kind,
                             fields: result.fields,
@@ -2070,7 +2082,11 @@ function Follow(p: Panel) {
           <div className="between">
             <small>{v.mode}</small>
             {w.cloud && (
-              <button disabled={busy} onClick={() => compose(v, true)}>
+              <button
+                disabled={busy || draftText !== v.text}
+                title="Rewrites the original follow-up before manual edits"
+                onClick={() => compose(v, true)}
+              >
                 <Sparkles />
                 Rewrite with AI
               </button>
@@ -2112,6 +2128,7 @@ function Follow(p: Panel) {
                 rows={10}
                 maxLength={4500}
                 value={draftText}
+                readOnly={busy}
                 onChange={(e) => setDraftText(e.target.value)}
               />
             </label>

@@ -47,6 +47,8 @@ def _ocr_images(images: list[str]) -> dict:
             f"OCR unavailable ({provider}). Check AI gateway or transcribe manually."
         )
     text = res["text"]
+    if len(text.split("\f")) != len(images):
+        raise ValueError("OCR could not verify all pages. Upload each scan separately.")
     fields = extract(text, "rules")["fields"]
     fields.update(res.get("fields") or {})
     return {
@@ -75,19 +77,33 @@ def extract_upload(data: bytes) -> dict:
             "Cannot read PDF. Use an unencrypted text PDF up to 25 pages or enter the text manually."
         ) from e
     if any(pages):
-        return extract("\f".join(pages))
-    # Scanned PDF fallback: extract embedded raster page images for Vision OCR.
+        result = extract("\f".join(pages))
+        if not all(pages):
+            result["warnings"] = [
+                "Some pages have no selectable text. Check them separately before saving."
+            ]
+        return result
+    # Keep one scan per page so that OCR citations refer to the source page.
+    if len(pages) > 4:
+        raise ValueError("Split scanned PDFs into files of up to 4 pages for OCR.")
     images = []
     for p in reader.pages:
-        for img in getattr(p, "images", []):
-            try:
-                images.append(_encode_image(img.data))
-            except ValueError:
-                continue
-            if len(images) >= 4:
-                break
-        if len(images) >= 4:
-            break
+        if len(p.images) != 1:
+            raise ValueError(
+                "OCR needs one image per page. Upload each scan separately."
+            )
+        try:
+            images.append(_encode_image(p.images[0].data))
+        except (
+            ValueError,
+            OSError,
+            KeyError,
+            IndexError,
+            Image.DecompressionBombError,
+        ) as exc:
+            raise ValueError(
+                "Unreadable PDF scan. Upload each page separately."
+            ) from exc
     if not images:
         raise ValueError("No readable text. Transcribe this scan manually.")
     return _ocr_images(images)
@@ -108,6 +124,12 @@ def pdf_text(data):
     if not any(pages):
         raise ValueError("No readable text. Transcribe this scan manually.")
     return "\f".join(pages)
+
+
+QTY = r"\b(\d+(?:,\d{3})*)\s*(?:pcs|pieces|units)\b"
+GSM = r"\b(\d{2,4})\s*gsm\b"
+PRICE = r"(?:USD|EUR|BDT|\$)\s*(\d+(?:\.\d{1,2})?)(?!\w|\.\d)"
+SIZE = r"\b(XXS|XS|S|M|L|XL|XXL|2XL|3XL|4XL)\s*[:=-]\s*(\d+(?:,\d{3})*)\b"
 
 
 def grounded(text, fields):
@@ -139,17 +161,29 @@ def grounded(text, fields):
                 continue
             value = Values(**{key: item["value"]}).clean()[key]
             if key == "sizes":
-                nums = set(re.findall(r"\d+", quote.replace(",", "")))
-                if not value or not all(str(v) in nums for v in value.values()):
+                pairs = {
+                    k.upper(): int(v.replace(",", ""))
+                    for k, v in re.findall(SIZE, quote, re.I)
+                }
+                if not value or any(
+                    pairs.get(k.upper()) != v for k, v in value.items()
+                ):
                     continue
             elif key in {"qty", "gsm", "price", "pack"}:
                 from decimal import Decimal
 
-                if not any(
-                    Decimal(n) == Decimal(value)
-                    for n in re.findall(
-                        r"(?<![\d.-])\d+(?:\.\d+)?(?![\d.]\d)", quote.replace(",", "")
+                pattern = {"qty": QTY, "gsm": GSM, "price": PRICE, "pack": PRICE}[key]
+                numbers = re.findall(pattern, quote, re.I)
+                if not numbers:
+                    if any(re.search(p, quote, re.I) for p in (QTY, GSM, PRICE, SIZE)):
+                        continue
+                    numbers = re.findall(
+                        r"(?<![\w.-])\d+(?:,\d{3})*(?:\.\d+)?(?!\w|\.\d)", quote
                     )
+                    if len(numbers) != 1:
+                        continue
+                if not any(
+                    Decimal(n.replace(",", "")) == Decimal(value) for n in numbers
                 ):
                     continue
             elif str(value).casefold() not in quote.casefold():
@@ -167,16 +201,16 @@ def extract(text, purpose="documents", skip=False):
     for number, page in enumerate(text.split("\f"), 1):
         for line in page.splitlines():
             for key, pat in {
-                "qty": r"\b([\d,]+)\s*(?:pcs|pieces|units)\b",
-                "gsm": r"\b(\d{2,4})\s*gsm\b",
+                "qty": QTY,
+                "gsm": GSM,
                 "color": r"\bcolou?r\s*(?:is|:|=)\s*([a-z -]{2,25})",
-                "ref": r"\bP\.?O\.?\s*(?:ref|number|no\.?)?\s*[:#]\s*([A-Z0-9/-]+)",
-                "price": r"(?:USD|EUR|BDT|\$)\s*(\d+(?:\.\d{1,2})?)\b",
+                "ref": r"\bP\.?O\.?\s*(?:ref|number|no\.?)?\s*[:#]\s*([A-Z0-9/-]+)|\b(PO-[A-Z0-9][A-Z0-9/-]*)\b",
+                "price": PRICE,
                 "currency": r"\b(USD|EUR|BDT)\b",
                 "delivery": r"\b(\d{4}-\d\d-\d\d)\b",
             }.items():
                 for m in re.finditer(pat, line, re.IGNORECASE):
-                    v = m[1].strip()
+                    v = m[m.lastindex].strip()
                     try:
                         if key in ("qty", "gsm"):
                             v = int(v.replace(",", ""))
@@ -187,7 +221,7 @@ def extract(text, purpose="documents", skip=False):
                         val = Values(**{key: v}).clean()[key]
                         result[key] = {
                             "value": val,
-                            "quote": line[:500],
+                            "quote": line[max(0, m.end() - 500) : max(500, m.end())],
                             "page": number,
                         }
                     except ValueError:
@@ -204,15 +238,11 @@ def extract(text, purpose="documents", skip=False):
                 }
             if re.search(r"\bbefore\s+\d{4}-", line, re.IGNORECASE):
                 result["before"] = {"value": True, "quote": line[:500], "page": number}
-            pairs = re.findall(
-                r"\b(XXS|XS|S|M|L|XL|XXL|2XL|3XL|4XL)\s*[:=-]\s*(\d+)\b",
-                line,
-                re.IGNORECASE,
-            )
+            pairs = re.findall(SIZE, line, re.IGNORECASE)
             if len(pairs) >= 2:
                 try:
                     sz = Values(
-                        sizes={k.upper(): int(v) for k, v in pairs}
+                        sizes={k.upper(): int(v.replace(",", "")) for k, v in pairs}
                     ).clean()["sizes"]
                     result["sizes"] = {
                         "value": sz,

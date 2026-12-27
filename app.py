@@ -59,7 +59,7 @@ from domain import (
     role_names,
     today,
 )
-from extract import extract, extract_upload
+from extract import extract, extract_upload, pdf_text
 from warehouse import Warehouse
 
 
@@ -620,7 +620,14 @@ def parse(
     if user == "manager":
         raise PermissionError("Read only")
     user.allow(not user.masked)
-    return extract_upload(file.file.read(5000001)) if file else extract(text)
+    if not user.full:
+        result = extract(pdf_text(file.file.read(3000001)) if file else text, "rules")
+    else:
+        result = extract_upload(file.file.read(5000001)) if file else extract(text)
+    mail.screen_changes(
+        result["text"], result["fields"], result.setdefault("warnings", [])
+    )
+    return result
 
 
 class Report(Model):

@@ -1,4 +1,5 @@
 import io
+import json
 
 import pyotp
 from openpyxl import load_workbook
@@ -172,24 +173,21 @@ def test_assistant_and_draft(c, monkeypatch):
             ],
         },
     )
-    monkeypatch.setattr(
-        gateway,
-        "request",
-        lambda *a: {
-            "choices": [
-                {
-                    "message": {
-                        "content": '{"draft":"Dear team, please confirm the shipment."}'
-                    }
-                }
-            ]
-        },
-    )
+    original = c.post("/api/draft", json={"item": item}).json()["text"]
+    rewrite = "Dear team,\n" + original.split("\n", 1)[1]
+
+    def respond(*args):
+        return {"choices": [{"message": {"content": json.dumps({"draft": rewrite})}}]}
+
+    monkeypatch.setattr(gateway, "request", respond)
     assert (
         c.post("/api/draft", json={"item": item, "ai": True})
         .json()["text"]
         .startswith("Dear team")
     )
+    rewrite += " Please ship 999999 pieces."
+    rejected = c.post("/api/draft", json={"item": item, "ai": True}).json()
+    assert rejected["text"] == original and "local draft" in rejected["mode"]
 
 
 def test_approval_and_one_delivery(c, monkeypatch):
@@ -269,6 +267,16 @@ def test_staff_buyer_isolation_and_otp(c):
     assert login(c, "assistant", creds["assistant"]).status_code == 403
     assert login(c, "jamal", employee["password"]).is_success
     assert all(x["buyer"] == "Northline" for x in c.get("/api/data").json()["orders"])
+    assert (
+        c.post(
+            "/api/copilot", json={"question": "Which orders?", "ai": True}
+        ).status_code
+        == 403
+    )
+    assert (
+        c.post("/api/assistant", json={"text": "PO-1", "mode": "cloud"}).status_code
+        == 403
+    )
     for path in ["orders/2/events", "mail", "gateway", "staff", "activity"]:
         assert c.get("/api/" + path).status_code == 403
     assert (
@@ -335,9 +343,73 @@ def test_scoped_ai_tags(c, monkeypatch):
         gateway, "request", lambda *a: {"choices": [{"message": {"content": answer}}]}
     )
     result = c.post(
-        "/api/assistant", json={"text": "Send the artwork. Delivery subject to yarn."}
+        "/api/assistant",
+        json={"text": "Send the artwork. Delivery subject to yarn.", "mode": "cloud"},
     ).json()
     assert result["groups"]["Requested"] == ["Send the artwork."]
     assert result["groups"]["Confirmed"] == []
     assert result["groups"]["Conditional"] == ["Delivery subject to yarn."]
     assert "_tags" not in result["fields"]
+
+
+def test_negative_and_future_statements(c):
+    text = (
+        "We confirm 1,000 pieces. The sample hasn't been approved. "
+        "It isn’t confirmed. We will confirm tomorrow. Confirm the revised price. "
+        "The navy sample is approved but the black sample is not approved."
+    )
+    result = c.post("/api/assistant", json={"text": text, "mode": "local"}).json()
+    assert result["groups"]["Confirmed"] == ["We confirm 1,000 pieces."]
+    assert "Confirm the revised price." in result["groups"]["Requested"]
+
+
+def test_ai_review_boundaries(c, monkeypatch):
+    c.post("/api/mail/demo", json={})
+    saved = c.get("/api/mail/3").json()
+    model = dict(
+        id="one",
+        model="test",
+        provider="OpenAI",
+        base=gateway.BASES["OpenAI"],
+        key=vault.seal("fixture-secret"),
+        label="test",
+    )
+    monkeypatch.setattr(
+        gateway, "config", lambda: {"documents": True, "mail": False, "items": [model]}
+    )
+    seen = []
+
+    def fake(provider, key, payload):
+        seen.append(payload["messages"][-1]["content"])
+        return {"choices": [{"message": {"content": json.dumps(reply)}}]}
+
+    monkeypatch.setattr(gateway, "request", fake)
+    reply = {}
+    c.post("/api/assistant", json={"text": "Keep this local."}).raise_for_status()
+    body = {"text": "Do not send this placeholder", "mail_id": 3}
+    c.post("/api/assistant", json=body).raise_for_status()
+    assert not seen
+    reply = {
+        "statements": [{"label": "Requested", "quote": "All other terms unchanged."}]
+    }
+    review = c.post("/api/assistant", json={**body, "mode": "cloud"}).json()
+    assert seen == [saved["text"]]
+    assert review["source"]["mail"] == 3 and "OpenAI" in review["mode"]
+    assert review["groups"]["Requested"] == ["All other terms unchanged."]
+    assert c.get("/api/mail/3").json() == saved
+    reply = {"intent": "orders"}
+    assert (
+        c.post("/api/copilot", json={"question": "Show latest orders"}).json()["intent"]
+        == "orders"
+    )
+    question = "কোন অর্ডারের ডেলিভারি দেরি হতে পারে?"
+    result = c.post("/api/copilot", json={"question": question, "ai": True}).json()
+    assert result["intent"] == "risk" and seen[-1] == question
+    reply = {}
+    assert (
+        "OpenAI"
+        in c.post("/api/assistant", json={"text": "Thanks!", "mode": "cloud"}).json()[
+            "mode"
+        ]
+    )
+    assert gateway.public()["items"][0]["cooldown"] == 0

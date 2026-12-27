@@ -427,7 +427,7 @@ def quality(orders, partners=None):
 class Message(Model):
     text: str = Field(min_length=1, max_length=58000)
     mail_id: int | None = None
-    mode: Literal["local", "cloud"] | None = None
+    mode: Literal["local", "cloud"] = "local"
 
 
 def classify(text, fields, warnings, orders, tags=None):
@@ -443,13 +443,13 @@ def classify(text, fields, warnings, orders, tags=None):
         ):
             label = "Conditional"
         elif re.search(
-            r"\?|please|request|would like|kindly|need |could you|can you|require",
+            r"\?|^(?:confirm|approve)\b|\b(?:please|request(?:ed)?|would like|kindly|need|could you|can you|require)\b",
             line,
             re.IGNORECASE,
         ):
             label = "Requested"
         elif re.search(
-            r"\b(no|not|never|unconfirmed|cannot|can't|awaiting|without)\b",
+            r"n['’]t\b|\b(no|not|never|unconfirmed|unapproved|cannot|awaiting|without|rejected|declined|cancelled|canceled|will|may(?!\s+\d)|might|would|if|yet|to be)\b",
             line,
             re.IGNORECASE,
         ):
@@ -506,36 +506,41 @@ def classify(text, fields, warnings, orders, tags=None):
 
 def assist(u, v):
     u.allow(not u.masked)
-    with db.engine.connect() as c:
-        orders = u.orders(c)
-        if v.mail_id:
-            u.allow(u.full)
-            data = mail_sync.get_item(c, v.mail_id, refresh=True)
-            text = data["text"]
-            return {
-                **classify(text, data["fields"], list(data["warnings"]), orders),
-                "mode": data["mode"],
-                "fields": data["fields"],
-                "source": {
-                    "mail": data["id"],
-                    "status": data["status"],
-                    "kind": data["kind"],
-                    "linked": data["linked"],
-                },
-            }
-    if v.mode == "cloud":
+    cloud = v.mode == "cloud"
+    if cloud or v.mail_id is not None:
         u.allow(u.full)
+    if cloud:
         require(
             gateway.config()["documents"], "Cloud analysis is disabled in AI gateway."
         )
-    data = extract(v.text, "communication" if u.full and v.mode != "local" else "rules")
-    warnings = []
-    mail_sync.screen_changes(v.text, data["fields"], warnings)
-    return {
-        **classify(v.text, data["fields"], warnings, orders, data.get("tags")),
+    with db.engine.connect() as c:
+        orders = u.orders(c)
+        saved = (
+            mail_sync.get_item(c, v.mail_id, refresh=True)
+            if v.mail_id is not None
+            else None
+        )
+    text = saved["text"] if saved else v.text
+    warnings = list(saved["warnings"]) if saved else []
+    if saved and not cloud:
+        data = saved
+    else:
+        data = extract(text, "communication" if cloud else "rules")
+        mail_sync.screen_changes(text, data["fields"], warnings)
+    result = {
+        **classify(text, data["fields"], warnings, orders, data.get("tags")),
         "mode": data["mode"],
         "fields": data["fields"],
     }
+    if saved:
+        result["source"] = {
+            "mail": saved["id"],
+            "sender": saved["sender"],
+            "status": saved["status"],
+            "kind": saved["kind"],
+            "linked": saved["linked"],
+        }
+    return result
 
 
 def compose(order, item, use_ai):
@@ -543,6 +548,7 @@ def compose(order, item, use_ai):
     subject = f"Follow-up on {order['ref']} • {item['title']}"
     context = f"{order['ref']} / {l['style']} / {l['color']}"
     text = f"Dear {item['owner']},\n\nPlease share an update on {context}.\n\n{item['title']} — {item['next']}\nOur follow-up date is {item['due']}. Please confirm the current status and attach the supporting record. If anything is pending, please provide the expected completion date.\n\nThank you,\nMerchandising team"
+    mode = "Local draft"
     if use_ai:
         require(
             gateway.config()["documents"],
@@ -550,9 +556,20 @@ def compose(order, item, use_ai):
         )
         answer, mode = gateway.route(text, "draft")
         if answer:
-            return {"subject": subject, "text": answer["draft"], "mode": mode}
+            draft = answer["draft"]
+            numbers = r"\d+(?:[.,/-]\d+)*"
+            if (
+                order["ref"] in draft
+                and str(item["due"]) in draft
+                and sorted(re.findall(numbers, text))
+                == sorted(re.findall(numbers, draft))
+            ):
+                return {"subject": subject, "text": draft, "mode": mode}
+            mode = "AI changed a reference, date or number • local draft"
+        else:
+            mode += " • local draft"
     return {
         "subject": subject,
         "text": text,
-        "mode": "Local draft" if not use_ai else "Provider unavailable • local draft",
+        "mode": mode,
     }

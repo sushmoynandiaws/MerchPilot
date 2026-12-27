@@ -42,6 +42,27 @@ test("mailbox to human review and AI sandbox", async ({ page }) => {
     .first()
     .click();
   await expect(page.getByText(/Linked by Noor/)).toBeVisible();
+  await page.route("**/api/work", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: { ...(await response.json()), cloud: true },
+    });
+  });
+  await button("Analyse message").click();
+  const mode = page.getByLabel("Analysis mode");
+  await expect(mode).toHaveValue("local");
+  await expect(page.getByText("Source review")).toBeVisible();
+  await mode.selectOption("cloud");
+  await expect(page.getByText("Source review")).toBeHidden();
+  const sent = page.waitForRequest("**/api/assistant");
+  await button("Analyse message").click();
+  expect((await sent).postDataJSON()).toMatchObject({
+    mail_id: 1,
+    mode: "cloud",
+  });
+  await expect(page.getByText(/Cloud analysis is disabled/)).toBeVisible();
+  await page.unroute("**/api/work");
   await button("AI gateway").click();
   await button("Run test").click();
   await expect(page.getByText("Quantity · 1200")).toBeVisible();
