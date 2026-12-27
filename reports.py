@@ -13,7 +13,7 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-from domain import DHAKA
+from domain import DHAKA, LABEL
 
 
 def local(at):
@@ -72,6 +72,27 @@ def rows(orders, events, start, end):
     return result
 
 
+def actions(orders, tasks):
+    by_id = {o["id"]: o for o in orders}
+    result, links = [], []
+    for t in tasks:
+        order = by_id.get(t.get("oid"))
+        result.append(
+            {
+                "Reference": order["ref"] if order else t["id"],
+                "Line": t["line"] + 1 if order else "—",
+                "Action": t["title"],
+                "Owner": t["owner"],
+                "Due": t["due"],
+                "Priority": t["priority"],
+                "Email": t.get("tracking", "—"),
+                "Next step": t["next"],
+            }
+        )
+        links.append((t.get("oid"), t.get("line")))
+    return result, links
+
+
 def dataset(view, orders, events, start, end, checks=(), milestones=()):
     if view == "Monitoring":
         result = rows(orders, events, start, end)
@@ -86,7 +107,36 @@ def dataset(view, orders, events, start, end, checks=(), milestones=()):
         return result, [lookup[(r["Order"], r["Line"])] for r in result]
     by_id = {o["id"]: o for o in orders}
     result, links = [], []
-    if view == "Production movements":
+    if view == "PO revisions":
+        for e in events:
+            if e["action"] != "approve" or not start <= local(e["at"]) <= end:
+                continue
+            order = by_id[e["oid"]]
+            line = order["lines"][e["line"]]
+            for k, label in LABEL.items():
+                old, new = e["before"].get(k), e["after"].get(k)
+                if old == new:
+                    continue
+                sources = e["after"].get("_sources", {}).get(k, {})
+                result.append(
+                    {
+                        "PO": order["ref"],
+                        "Style / colour": line["style"] + " / " + line["color"],
+                        "Version": e["version"],
+                        "Date": local(e["at"]),
+                        "Field": label,
+                        "Before": str(old) if old is not None else "—",
+                        "Approved": str(new),
+                        "Evidence": ", ".join(
+                            f"{side} #{n}" for side, n in sources.items()
+                        )
+                        or "See history",
+                        "Reviewer": e["actor"],
+                        "Reason": e["reason"],
+                    }
+                )
+                links.append((e["oid"], e["line"]))
+    elif view == "Production movements":
         quantities = defaultdict(lambda: defaultdict(int))
         for event in events:
             day = local(event["at"])

@@ -1,6 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { CheckCheck, Plus, ArrowRight, LockKeyhole } from "lucide-react";
 import {
+  api,
   type Order,
   type Line,
   type Data,
@@ -61,6 +62,327 @@ function shortcutLabel(a: Issue, kind: "Buyer" | "Supplier") {
   if (a.key === "qty" && kind === "Supplier") return "Add Supplier reply";
   return `Add ${kind} evidence`;
 }
+function Revisions({
+  o,
+  l,
+  i,
+  d,
+  detail,
+}: Pick<Props, "o" | "l" | "i" | "d" | "detail">) {
+  const [preview, setPreview] = useState<Values>();
+  const [failure, setFailure] = useState("");
+  const [quantity, simulate] = useState("");
+  const [revision, select] = useState("current");
+  useEffect(() => {
+    let live = true;
+    setFailure("");
+    setPreview(undefined);
+    api(
+      "orders/" +
+        o.id +
+        "/revisions/" +
+        i +
+        (quantity ? "?quantity=" + quantity : ""),
+    )
+      .then((data) => {
+        if (live) {
+          if (data.version !== o.version)
+            setFailure("Order changed. Refresh to review the latest version.");
+          else setPreview(data);
+        }
+      })
+      .catch((e) => {
+        if (live) setFailure(e.message);
+      });
+    return () => {
+      live = false;
+    };
+  }, [o.id, o.version, i, quantity]);
+  if (failure) return <p role="alert">{failure}</p>;
+  if (!preview) return <p role="status">Checking order changes…</p>;
+  const revisions: Values[] = preview.revisions;
+  const event = revisions.find((x) => String(x.version) === revision);
+  const original = l.docs[0].values;
+  const before = event ? event.before : preview.baseline;
+  const after = event ? event.after : preview.proposed;
+  const source = (n: number) => (
+    <button
+      type="button"
+      className="link"
+      onClick={() => detail(o, i, "Documents", n)}
+    >
+      #{n}
+    </button>
+  );
+  const signed = (n: number | string) => (Number(n) > 0 ? "+" + n : String(n));
+  const currency = preview.baseline.currency;
+  return (
+    <div className="stack merch revisions">
+      <section className="card">
+        <div className="heading">
+          <h2>PO revisions</h2>
+          <select
+            value={revision}
+            aria-label="Compare revision"
+            onChange={(e) => select(e.target.value)}
+          >
+            <option value="current">Current proposal</option>
+            {revisions.map((r) => (
+              <option value={r.version} key={r.version}>
+                Approved v{r.version} · {timestamp(r.at)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="sheet">
+          <strong>
+            {o.ref} · {l.style} · {l.color}
+          </strong>
+          {event ? (
+            <p>
+              {event.reason} · {event.actor} · {timestamp(event.at)} Dhaka
+            </p>
+          ) : (
+            <p>
+              Compare the latest request with approved fields. Unapproved fields
+              use the original PO. {quantity && "Quantity is simulated."}
+            </p>
+          )}
+          <div className="row wrap-row">
+            Original {source(1)}
+            {l.docs
+              .filter((x) => x.kind === "Buyer")
+              .map((x) => (
+                <span key={x.id}>
+                  Buyer {source(x.id)} · {day(x.date, true)}{" "}
+                  {x.rejected ? "· Rejected" : ""}
+                </span>
+              ))}
+          </div>
+        </div>
+        <div className="scroll comparison">
+          <table>
+            <thead>
+              <tr>
+                {[
+                  "Field",
+                  "Original",
+                  event ? "Before" : "Baseline",
+                  event ? "Approved" : quantity ? "Scenario" : "Proposed",
+                  "Evidence",
+                ].map((k) => (
+                  <th key={k}>{k}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {Object.entries(d.labels)
+                .filter(
+                  ([k]) =>
+                    original[k] != null ||
+                    before[k] != null ||
+                    after[k] != null,
+                )
+                .map(([k, label]) => {
+                  const changed =
+                    display(before[k], k, before) !==
+                    display(after[k], k, after);
+                  const ids = event
+                    ? Object.values<number>(event.after._sources?.[k] || {})
+                    : quantity && k === "qty"
+                      ? []
+                      : [l.links.Buyer[k], l.links.Supplier[k]].filter(Boolean);
+                  return (
+                    <tr key={k}>
+                      <td>{label}</td>
+                      <td data-label="Original">
+                        {display(original[k], k, original)}
+                      </td>
+                      <td data-label={event ? "Before" : "Baseline"}>
+                        {display(before[k], k, before)}
+                      </td>
+                      <td
+                        data-label={
+                          event
+                            ? "Approved"
+                            : quantity
+                              ? "Scenario"
+                              : "Proposed"
+                        }
+                      >
+                        {changed ? (
+                          <strong className="delta-value">
+                            {display(after[k], k, after)}
+                          </strong>
+                        ) : (
+                          display(after[k], k, after)
+                        )}
+                      </td>
+                      <td data-label="Evidence">
+                        {[...new Set(ids)].map((n) => (
+                          <span key={n}>{source(n)} </span>
+                        ))}
+                        {!ids.length && "—"}
+                      </td>
+                    </tr>
+                  );
+                })}
+            </tbody>
+          </table>
+        </div>
+        <footer>
+          {event
+            ? "Approval reason and values are preserved in History."
+            : "Open a document number to check the source before approving changes."}
+          <button onClick={() => detail(o, i, "Verification")}>
+            Open verification
+          </button>
+        </footer>
+      </section>
+      {!event && (
+        <section className="card sheet stack">
+          <div className="between">
+            <h2>Change impact</h2>
+            <Badge
+              text={quantity ? "Simulation" : "Current proposal"}
+              tone="blue"
+            />
+          </div>
+          <form
+            className="impact-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              simulate(String(new FormData(e.currentTarget).get("qty")));
+            }}
+          >
+            <label>
+              Scenario quantity
+              <input
+                type="number"
+                name="qty"
+                required
+                min={1}
+                max={10000000}
+                defaultValue={after.qty}
+              />
+            </label>
+            <button className="primary">Calculate impact</button>
+            {quantity && (
+              <button type="button" onClick={() => simulate("")}>
+                Reset
+              </button>
+            )}
+          </form>
+          <div className="impact-grid" aria-live="polite">
+            {[
+              ["Quantity change", signed(preview.quantityDelta) + " pcs"],
+              [
+                "Order value (excl. pack)",
+                preview.valueDelta == null
+                  ? "Reprice"
+                  : currency + " " + signed(preview.valueDelta),
+              ],
+              [
+                "Material cost change",
+                preview.materialDelta == null
+                  ? "No estimate"
+                  : currency + " " + signed(preview.materialDelta),
+              ],
+              [
+                "Total cost change",
+                preview.costDelta == null
+                  ? "No estimate"
+                  : currency + " " + signed(preview.costDelta),
+              ],
+              [
+                "Delivery target",
+                day(preview.target, true) +
+                  " (" +
+                  signed(preview.daysDelta) +
+                  "d)",
+              ],
+              [
+                "Packing required",
+                preview.daily == null
+                  ? fmt(preview.remaining) + " pcs left"
+                  : fmt(preview.daily) + " pcs/day",
+              ],
+            ].map(([k, v]) => (
+              <div key={k}>
+                <small>{k}</small>
+                <strong>{v}</strong>
+              </div>
+            ))}
+          </div>
+          {!!preview.materials.length && (
+            <>
+              <h3>Material requirements</h3>
+              <div className="scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Material</th>
+                      <th>Required</th>
+                      <th>Change</th>
+                      {preview.materials[0].ordered != null && (
+                        <>
+                          <th>Ordered</th>
+                          <th>Committed</th>
+                          <th>PO gap</th>
+                        </>
+                      )}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {preview.materials.map((m: Values) => (
+                      <tr key={m.item + "/" + m.unit}>
+                        <td>
+                          {m.item} · {m.unit}
+                        </td>
+                        <td>{m.required}</td>
+                        <td>{signed(m.delta)}</td>
+                        {m.ordered != null && (
+                          <>
+                            <td>{m.ordered}</td>
+                            <td>{m.committed}</td>
+                            <td>{signed(m.gap)}</td>
+                          </>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {preview.materials[0].ordered != null && (
+                <small>
+                  PO gap is required less ordered for this line. Committed stock
+                  includes reserved and issued quantities. Review stock before
+                  purchasing.
+                </small>
+              )}
+            </>
+          )}
+          {!!preview.risks.length && (
+            <div className="impact-notes">
+              <h3>Review before approval</h3>
+              <ul>
+                {preview.risks.map((r: string) => (
+                  <li key={r}>{r}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <small>
+            Estimates use the current BOM and unit costs, with calendar days
+            including today. A simulation leaves orders, stock and accounts
+            unchanged.
+          </small>
+        </section>
+      )}
+    </div>
+  );
+}
+
 export function Detail({
   o,
   l,
@@ -106,6 +428,13 @@ export function Detail({
       .getElementById("doc" + n)
       ?.scrollIntoView({ block: "center" });
   }
+  if (tab === "PO revisions")
+    return (
+      <Revisions
+        key={d.revision + "/" + o.id + "/" + i}
+        {...{ o, l, i, d, detail }}
+      />
+    );
   if (tab === "Documents")
     return (
       <div className="stack">
@@ -407,7 +736,10 @@ export function Detail({
       <section className="card">
         <div className="heading">
           <h2>Source comparison</h2>
-          <div className="row">
+          <div className="row wrap-row">
+            <button onClick={() => detail(o, i, "PO revisions")}>
+              Review change impact
+            </button>
             {review && (
               <button
                 onClick={() =>

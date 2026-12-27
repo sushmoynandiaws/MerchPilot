@@ -81,7 +81,14 @@ const menu: [string, LucideIcon][] = [
 const workMenu = Object.entries(extra).map(
   ([name, [icon]]) => [name, icon] as [string, LucideIcon],
 );
-const tabs = ["Verification", "Documents", "Production", "Tasks", "History"];
+const tabs = [
+  "Verification",
+  "PO revisions",
+  "Documents",
+  "Production",
+  "Tasks",
+  "History",
+];
 const names: Record<string, string> = {
   Navy: "#273b62",
   Sage: "#729882",
@@ -1333,6 +1340,7 @@ function App() {
               alerts.deadlines > 0 ||
               alerts.inquiries > 0 ||
               alerts.approval > 0 ||
+              Object.values(d.signals || {}).some((n) => n > 0) ||
               pendingMail > 0) && <i />}
           </button>
         </header>
@@ -1986,6 +1994,8 @@ function App() {
                           {[
                             "Monitoring",
                             "Production movements",
+                            "PO revisions",
+                            "Follow-ups",
                             "Data exceptions",
                             "Milestones",
                           ].map((v) => (
@@ -2066,7 +2076,9 @@ function App() {
                                           idx,
                                           reportView === "Production movements"
                                             ? "Production"
-                                            : "Verification",
+                                            : reportView === "PO revisions"
+                                              ? "PO revisions"
+                                              : "Verification",
                                         );
                                     }}
                                   >
@@ -2122,6 +2134,26 @@ function App() {
                       alerts.inquiries,
                       "inquiry follow-ups due",
                     ],
+                    [
+                      "Follow-ups/overdue",
+                      d.signals?.escalated || 0,
+                      "overdue actions escalated to management",
+                    ],
+                    [
+                      "Follow-ups/upcoming",
+                      d.signals?.upcoming || 0,
+                      "actions due within three days",
+                    ],
+                    [
+                      "Follow-ups/reminders",
+                      d.signals?.reminders || 0,
+                      "reminders due after 48 hours",
+                    ],
+                    [
+                      "Follow-ups/replies",
+                      d.signals?.replies || 0,
+                      "matched replies to review",
+                    ],
                     ["Review queue", allIssues.length, "open order issues"],
                     ["Mailbox", pendingMail, "emails awaiting review"],
                     [
@@ -2147,6 +2179,7 @@ function App() {
                     </button>
                   ))}
                 {!allIssues.length &&
+                  !Object.values(d.signals || {}).some((n) => n > 0) &&
                   !alerts.deadlines &&
                   !alerts.inquiries &&
                   !alerts.approval &&

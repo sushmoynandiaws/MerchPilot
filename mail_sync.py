@@ -334,6 +334,8 @@ def ingest(raw, account, source_id, demo=False, gmail_thread=None):
             if parent and parent.info.get("thread"):
                 thread = parent.info["thread"]
         info["thread"] = thread
+        if refs:
+            info["replyKeys"] = [vault.fingerprint(x) for x in refs[-20:]]
         orders = match_orders(c)
         masters = store.partner_rows(c)
         match_info = source_match(text, info["sender"], orders, masters)

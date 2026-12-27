@@ -1436,6 +1436,25 @@ function Analytics(p: Panel) {
         </div>
         <h3>Buyer profitability and receivables (per currency)</h3>
         <Report rows={data.buyers || []} />
+        <h3>Follow-up priorities</h3>
+        <div className="facts">
+          <button onClick={() => p.go("Follow-ups/overdue")}>
+            Escalated · {p.d.signals?.escalated || 0}
+          </button>
+          <button onClick={() => p.go("Follow-ups/upcoming")}>
+            Due within 3 days · {p.d.signals?.upcoming || 0}
+          </button>
+          {p.id.full && (
+            <>
+              <button onClick={() => p.go("Follow-ups/reminders")}>
+                Reminders due · {p.d.signals?.reminders || 0}
+              </button>
+              <button onClick={() => p.go("Follow-ups/replies")}>
+                Replies to review · {p.d.signals?.replies || 0}
+              </button>
+            </>
+          )}
+        </div>
         <h3>Merchandiser workload</h3>
         <Report rows={data.owners || []} />
         <h3>Finance by currency</h3>

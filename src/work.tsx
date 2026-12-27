@@ -1830,7 +1830,7 @@ function Outbox({ p, rows }: { p: Panel; rows: Values[] }) {
                   type="email"
                   required
                   defaultValue={v.recipient}
-                  readOnly={!!v.mail}
+                  readOnly={!!v.mail || !!v.reminder_for}
                 />
               </label>
               <button className="primary" disabled={busy}>
@@ -1912,18 +1912,32 @@ function Outbox({ p, rows }: { p: Panel; rows: Values[] }) {
 function Follow(p: Panel) {
   const { w, d, dialog, title, Modal, run, busy, save, can } = p;
   const [tab, change] = useState(
-      location.hash.endsWith("/drafts") ? "Email drafts" : "Actions",
+      location.hash.endsWith("/drafts")
+        ? "Email drafts"
+        : /\/(reminders|replies)$/.test(location.hash)
+          ? "Reply tracking"
+          : "Actions",
     ),
     [q, set] = useState(""),
     [owner, filter] = useState(""),
     [only, limit] = useState(location.hash.endsWith("/overdue")),
+    [soon, upcoming] = useState(location.hash.endsWith("/upcoming")),
+    [status, setStatus] = useState(
+      location.hash.endsWith("/replies")
+        ? "Reply received"
+        : location.hash.endsWith("/reminders")
+          ? "Reminder due"
+          : "All",
+    ),
     [v, pick] = useState<Values>({}),
     [draftText, setDraftText] = useState("");
+  const tracked = (w.letters as Values[]).filter((x) => x.tracking);
   const tasks: Values[] = w.tasks,
     owners = [...new Set(tasks.map((x) => x.owner))].sort();
   const items = tasks.filter(
     (x) =>
       (!only || x.due < d.today) &&
+      (!soon || ["Due today", "Due soon"].includes(x.priority)) &&
       (!owner || owner === x.owner) &&
       matches(
         q,
@@ -1942,7 +1956,11 @@ function Follow(p: Panel) {
         ai,
       });
       pick({ ...x, ...r });
-      setDraftText(r.text || "");
+      setDraftText(
+        x.reminder_for
+          ? "Following up on our previous message.\n\n" + r.text
+          : r.text || "",
+      );
       dialog("Reminder draft");
     });
   useEffect(() => {
@@ -1962,7 +1980,16 @@ function Follow(p: Panel) {
           ],
         ]}
       />
-      <Tabs options={["Actions", "Email drafts"]} value={tab} change={change} />
+      <Tabs
+        options={[
+          "Actions",
+          "Email drafts",
+          ...(p.id.full ? ["Reply tracking"] : []),
+          "Workload",
+        ]}
+        value={tab}
+        change={change}
+      />
       {tab === "Actions" ? (
         <section className="card">
           <div className="heading">
@@ -1982,9 +2009,23 @@ function Follow(p: Panel) {
                 <input
                   type="checkbox"
                   checked={only}
-                  onChange={(e) => limit(e.target.checked)}
+                  onChange={(e) => {
+                    limit(e.target.checked);
+                    upcoming(false);
+                  }}
                 />
                 Overdue only
+              </label>
+              <label className="inline">
+                <input
+                  type="checkbox"
+                  checked={soon}
+                  onChange={(e) => {
+                    upcoming(e.target.checked);
+                    limit(false);
+                  }}
+                />
+                Due within 3 days
               </label>
             </div>
           </div>
@@ -2011,11 +2052,28 @@ function Follow(p: Panel) {
                 <td className="wrap">
                   <strong>{x.title}</strong>
                   <small>{x.next}</small>
+                  {x.tracking && (
+                    <small>
+                      {x.tracking} · Email #{x.letter}
+                    </small>
+                  )}
+                  {x.reply && (
+                    <button
+                      className="link"
+                      onClick={() => p.go("Mailbox/" + x.reply)}
+                    >
+                      Check reply #{x.reply}
+                    </button>
+                  )}
                 </td>
                 <td>{x.owner}</td>
                 <td>{x.wait}d</td>
                 <td>
-                  {due(x.due, d.today)}
+                  {x.priority === "Escalated" ? (
+                    <Badge tone="red" text="Escalated" />
+                  ) : (
+                    due(x.due, d.today)
+                  )}
                   <small>{day(x.due, true)}</small>
                 </td>
                 <td>
@@ -2089,8 +2147,146 @@ function Follow(p: Panel) {
             ))}
           </Table>
           <footer>
-            Includes open inquiries, order actions and milestones due within
-            three days or planned past delivery.
+            Overdue actions appear in the manager’s escalation list until
+            resolved or rescheduled. Milestones appear within three days or when
+            at risk.
+          </footer>
+        </section>
+      ) : tab === "Workload" ? (
+        <section className="card">
+          <div className="heading">
+            <h2>Owner workload</h2>
+          </div>
+          <Table
+            heads={[
+              "Owner",
+              "Open",
+              "Escalated",
+              "Due within 3 days",
+              "Next deadline",
+            ]}
+          >
+            {owners.map((name) => {
+              const list = tasks.filter((t) => t.owner === name);
+              return (
+                <tr key={name}>
+                  <td>
+                    <button
+                      className="link"
+                      onClick={() => {
+                        filter(name);
+                        change("Actions");
+                        limit(false);
+                        upcoming(false);
+                        set("");
+                      }}
+                    >
+                      {name}
+                    </button>
+                  </td>
+                  <td>{list.length}</td>
+                  <td>
+                    {list.filter((t) => t.priority === "Escalated").length}
+                  </td>
+                  <td>
+                    {
+                      list.filter((t) =>
+                        ["Due today", "Due soon"].includes(t.priority),
+                      ).length
+                    }
+                  </td>
+                  <td>{day(list[0].due, true)}</td>
+                </tr>
+              );
+            })}
+          </Table>
+        </section>
+      ) : tab === "Reply tracking" ? (
+        <section className="card">
+          <div className="heading">
+            <h2>Reply tracking</h2>
+            <select
+              aria-label="Reply status"
+              value={status}
+              onChange={(e) => setStatus(e.target.value)}
+            >
+              {["All", "Awaiting reply", "Reminder due", "Reply received"].map(
+                (s) => (
+                  <option key={s}>{s}</option>
+                ),
+              )}
+            </select>
+          </div>
+          <Table
+            heads={[
+              "Sent message",
+              "Owner",
+              "Recipient",
+              "Status",
+              "Next step",
+            ]}
+            empty="No matching sent messages. Replies are checked in the connected mailbox folder."
+          >
+            {tracked
+              .filter((x) => status === "All" || status === x.tracking)
+              .map((x) => (
+                <tr key={x.id}>
+                  <td className="wrap">
+                    <strong>{x.subject}</strong>
+                    <small>
+                      #{x.id} · {timestamp(x.acted)}
+                    </small>
+                  </td>
+                  <td>{x.owner}</td>
+                  <td>{x.recipient}</td>
+                  <td>
+                    <Badge
+                      text={x.tracking}
+                      tone={
+                        x.reply
+                          ? "green"
+                          : x.tracking === "Reminder due"
+                            ? "gold"
+                            : "blue"
+                      }
+                    />
+                    {x.replyDue && <small>{timestamp(x.replyDue)}</small>}
+                  </td>
+                  <td>
+                    {x.reply ? (
+                      <button onClick={() => p.go("Mailbox/" + x.reply)}>
+                        {x.pendingReply ? "Review reply" : "Linked reply"} #
+                        {x.reply}
+                      </button>
+                    ) : x.tracking === "Reminder due" && can ? (
+                      <button
+                        disabled={busy}
+                        onClick={() =>
+                          compose({
+                            item: x.item,
+                            mail: x.mail,
+                            reminder_for: x.id,
+                            recipient: x.recipient,
+                          })
+                        }
+                      >
+                        Prepare reminder
+                      </button>
+                    ) : x.mail ? (
+                      <button onClick={() => p.go("Mailbox/" + x.mail)}>
+                        View source
+                      </button>
+                    ) : (
+                      "Monitor"
+                    )}
+                  </td>
+                </tr>
+              ))}
+          </Table>
+          <footer>
+            Reminders become due after 48 hours. Verify the sender and link the
+            reply before updating the order. Each reminder needs manager
+            approval.
           </footer>
         </section>
       ) : (
@@ -2111,7 +2307,7 @@ function Follow(p: Panel) {
             <small>{v.mode}</small>
             {w.cloud && (
               <button
-                disabled={busy || draftText !== v.text}
+                disabled={busy || !!v.reminder_for || draftText !== v.text}
                 title="Rewrites the original follow-up before manual edits"
                 onClick={() => compose(v, true)}
               >
@@ -2125,7 +2321,12 @@ function Follow(p: Panel) {
               const f = form(e);
               save(
                 "letters",
-                { ...f, item: v.item || v.id, version: v.version },
+                {
+                  ...f,
+                  item: v.item || v.id,
+                  version: v.version,
+                  reminder_for: v.reminder_for,
+                },
                 "Draft queued for approval",
               );
             }}
@@ -2138,7 +2339,7 @@ function Follow(p: Panel) {
                 required
                 placeholder="merchandiser@example.com"
                 defaultValue={v.recipient}
-                readOnly={!!v.mail}
+                readOnly={!!v.mail || !!v.reminder_for}
               />
             </label>
             <label>

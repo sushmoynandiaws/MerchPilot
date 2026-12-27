@@ -565,6 +565,17 @@ def change(c, oid, a, role):
             l["confirmed"].get("qty"),
             actor,
         )
+    current = state()
+    if a.action == "approve":
+        changed = [k for k in current if current[k] != old.get(k)]
+        current["_sources"] = {
+            k: {
+                side: docs[k]
+                for side, docs in snapshot(l)["links"].items()
+                if k in docs
+            }
+            for k in changed
+        }
     log(
         c,
         oid,
@@ -578,7 +589,7 @@ def change(c, oid, a, role):
             else a.stage or "Document archived"
         ),
         old,
-        state(),
+        current,
         a.line,
     )
 

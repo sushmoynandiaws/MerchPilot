@@ -452,7 +452,7 @@ def apply(order, a, actor):
     dateval = a.date.isoformat() if a.date else today()
     require(dateval <= today(), "Source date cannot be in the future")
     if kind in ("approve", "reject", "clarify", "sample", "complete"):
-        require(reason, "Give a decision reason")
+        require(reason.strip(), "Give a decision reason")
     if kind == "document":
         vals = a.values.clean()
         require(
@@ -555,6 +555,16 @@ def apply(order, a, actor):
         }
         if kind == "task":
             require(a.depends <= len(l["tasks"]), "Unknown dependency")
+            require(
+                not any(
+                    not t.get("done")
+                    and t.get("depends", 0) == a.depends
+                    and " ".join(t["next"].casefold().split())
+                    == " ".join(reason.casefold().split())
+                    for t in l["tasks"]
+                ),
+                "This line already has an open task for that action",
+            )
             l["tasks"].append(dict(task, depends=a.depends))
         else:
             require(

@@ -246,7 +246,8 @@ def test_scheduled_reports(c):
     url = "/api/brief/" + str(r["id"]) + "/download"
     wb = load_workbook(io.BytesIO(c.get(url).content))
     assert (
-        len(wb.worksheets) == 5
+        len(wb.worksheets) == 7
+        and {"Follow-ups", "PO revisions"} <= set(wb.sheetnames)
         and "Data exceptions" in wb.sheetnames
         and r["status"] == "Pending"
         and "Previous" in r["text"]
@@ -277,7 +278,15 @@ def test_staff_buyer_isolation_and_otp(c):
         c.post("/api/assistant", json={"text": "PO-1", "mode": "cloud"}).status_code
         == 403
     )
-    for path in ["orders/2/events", "mail", "gateway", "staff", "activity"]:
+    assert c.get("/api/orders/1/revisions/0").is_success
+    for path in [
+        "orders/2/events",
+        "orders/2/revisions/0",
+        "mail",
+        "gateway",
+        "staff",
+        "activity",
+    ]:
         assert c.get("/api/" + path).status_code == 403
     assert (
         c.post(
@@ -316,6 +325,7 @@ def test_staff_buyer_isolation_and_otp(c):
     assert r["masked"] and r["partners"] == []
     assert '"price"' not in c.get("/api/data").text
     assert set(work(c)) == {"calendar", "revision"}
+    assert c.get("/api/orders/1/revisions/0").status_code == 403
     assert "qc_action" not in str(r) and "issueSince" not in str(r)
     assert (
         c.post(

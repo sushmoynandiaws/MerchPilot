@@ -64,6 +64,7 @@ class Draft(Model):
 
 
 class Letter(Model):
+    reminder_for: int | None = Field(default=None, gt=0)
     version: int
     item: str
     recipient: str = Field(max_length=254)
@@ -288,6 +289,86 @@ def enqueue(c, **values):
     ).rowcount
 
 
+def reminder_due(acted):
+    return datetime.fromisoformat(acted) + timedelta(hours=48)
+
+
+def track_replies(c, u, letters, tasks):
+    if not u.full:
+        return
+    active = {t["id"]: t for t in tasks}
+    by_mail = {mid: t for t in tasks if t.get("mail") for mid in t["ids"]}
+    latest = {}
+    waiting = set()
+    for row in letters:
+        key = ("mail", row["mail"]) if row.get("mail") else ("action", row["item"])
+        if row["status"] == "Sent" and row.get("messageId"):
+            latest.setdefault(key, row)
+        elif row["status"] not in ("Dismissed", "Sent") and key not in latest:
+            waiting.add(key)
+    if not latest:
+        return
+    incoming = {}
+    for mid, info, status in c.execute(
+        select(mail.messages.c.id, mail.messages.c.info, mail.messages.c.status)
+        .where(
+            mail.messages.c.status != "Dismissed",
+            mail.messages.c.info["replyKeys"].as_string().is_not(None),
+        )
+        .order_by(mail.messages.c.id)
+    ):
+        for key in info.get("replyKeys", []):
+            incoming[(key, info["sender"].casefold())] = (mid, status)
+    for key, row in latest.items():
+        task = by_mail.get(row["mail"]) if row.get("mail") else active.get(row["item"])
+        match = incoming.get(
+            (vault.fingerprint(row["messageId"]), row["recipient"].casefold())
+        )
+        if match:
+            row.update(
+                reply=match[0],
+                pendingReply=match[1] == "Pending",
+                tracking="Reply received",
+            )
+        elif key not in waiting and (task or row.get("mail")):
+            due = reminder_due(row["acted"])
+            row.update(
+                replyDue=due.isoformat(),
+                tracking="Reminder due"
+                if due <= datetime.now(UTC)
+                else "Awaiting reply",
+            )
+        if task and row.get("tracking"):
+            task.update(
+                tracking=row["tracking"], reply=row.get("reply"), letter=row["id"]
+            )
+
+
+def check_reminder(c, u, rid, item, recipient, queued=None):
+    u.allow(u.full)
+    letters = listing(c, u, "mail")
+    if queued:
+        letters = [x for x in letters if x["id"] != queued]
+    orders = u.orders(c)
+    track_replies(
+        c,
+        u,
+        letters,
+        worklist(
+            orders, milestones=advanced.milestone_calendar(orders, advanced.all_rows(c))
+        ),
+    )
+    previous = next((x for x in letters if x["id"] == rid), None)
+    require(
+        previous
+        and previous.get("tracking") == "Reminder due"
+        and previous["item"] == item
+        and previous["recipient"] == recipient,
+        "This reminder is no longer due. Review replies and the original recipient.",
+    )
+    return previous["messageId"]
+
+
 def queue(c, u, body):
     u.edit()
     reply = {}
@@ -314,6 +395,13 @@ def queue(c, u, body):
         "owner": item["owner"],
     }
     slot = "follow-up " + body.item + " v" + str(body.version)
+    if body.reminder_for:
+        parent = check_reminder(c, u, body.reminder_for, body.item, body.recipient)
+        info.update(
+            inReplyTo=parent,
+            references=(info.get("references", "") + " " + parent).strip(),
+        )
+        slot = f"reminder {body.reminder_for}"
     require(
         enqueue(
             c,
@@ -393,6 +481,8 @@ def decide(u, rid, v):
                 row.status in ("Pending", "Approved"), "Cannot dismiss this message"
             )
         info = row.info
+        if info.get("reminder_for") and v.action in ("approve", "send"):
+            check_reminder(c, u, info["reminder_for"], info["item"], v.recipient, rid)
         if info.get("mail") and v.action in ("approve", "send"):
             check_reply(c, u, info["item"], v.recipient)
         elif row.kind == "Follow-up" and v.action in ("approve", "send"):
@@ -449,7 +539,26 @@ def decide(u, rid, v):
     return {"status": state}
 
 
-def build(c, orders, end, days, inquiries):
+def followups(c, u, orders, inquiries, milestones):
+    tasks = worklist(orders, inquiries, milestones)
+    letters = listing(c, u, "mail")
+    track_replies(c, u, letters, tasks)
+    return tasks, letters
+
+
+def signals(tasks, letters):
+    return dict(
+        escalated=sum(t["priority"] == "Escalated" for t in tasks),
+        upcoming=sum(t["priority"] in ("Due today", "Due soon") for t in tasks),
+        reminders=sum(r.get("tracking") == "Reminder due" for r in letters),
+        replies=sum(
+            r.get("tracking") == "Reply received" and r.get("pendingReply")
+            for r in letters
+        ),
+    )
+
+
+def build(c, orders, end, days, inquiries, u):
     start = (end - timedelta(days=days - 1)).isoformat()
     prior = (end - timedelta(days=days * 2 - 1)).isoformat()
     end_date = end.isoformat()
@@ -484,8 +593,12 @@ def build(c, orders, end, days, inquiries):
         }
         for k in ("Order updates", "Approvals", "Packing", "Shipped")
     ]
-    todo = worklist(
-        orders, inquiries, advanced.milestone_calendar(orders, advanced.all_rows(c))
+    todo, _ = followups(
+        c,
+        u,
+        orders,
+        inquiries,
+        advanced.milestone_calendar(orders, advanced.all_rows(c)),
     )
     owners = Counter(i["owner"] for i in todo)
     late = Counter(i["owner"] for i in todo if i["due"] < today())
@@ -518,6 +631,10 @@ def build(c, orders, end, days, inquiries):
     return summary, {
         "Period comparison": comparison,
         "Open actions by owner": owner_rows,
+        "Follow-ups": reports.actions(orders, todo)[0],
+        "PO revisions": reports.dataset(
+            "PO revisions", orders, events, start, end_date
+        )[0],
         "Production gaps": short,
         "Monitoring": details,
         "Data exceptions": checks,
@@ -535,7 +652,7 @@ def generate(days, u, slot=None):
         db.show_canonical_partners(orders, db.partner_rows(c), u)
         if u.full:
             mail.review_mail(c, orders)
-        summary, sheets = build(c, orders, end, days, pipeline(c, u))
+        summary, sheets = build(c, orders, end, days, pipeline(c, u), u)
         info = {
             "by": "Scheduler" if slot else u.actor,
             "at": now(),

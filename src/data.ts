@@ -77,6 +77,7 @@ export type Data = {
   inquiries: number;
   approval: number;
   overdueActions: number;
+  signals?: Record<string,number>;
   deadlines: number;
   masked: boolean;
   orders: Order[];

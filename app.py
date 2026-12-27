@@ -5,7 +5,7 @@ import os
 import secrets
 import time
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import UTC, date, datetime
 from threading import Event, Thread
 from typing import Literal
 
@@ -364,10 +364,21 @@ def workspace(c, user, orders, masters=None):
         []
         if user.masked
         else [
-            (r.id, r.status)
+            (
+                r.id,
+                r.status,
+                bool(
+                    r.status == "Sent"
+                    and r.acted
+                    and digest.reminder_due(r.acted) <= datetime.now(UTC)
+                ),
+            )
             for r in c.execute(
                 select(
-                    digest.outbox.c.id, digest.outbox.c.status, digest.outbox.c.buyer
+                    digest.outbox.c.id,
+                    digest.outbox.c.status,
+                    digest.outbox.c.buyer,
+                    digest.outbox.c.info["acted"].as_string().label("acted"),
                 ).order_by(digest.outbox.c.id)
             )
             if digest.visible(user, r)
@@ -457,7 +468,7 @@ def workspace(c, user, orders, masters=None):
             and (x["due"] <= today() or x["latePlan"] or x.get("status") == "Blocked")
             for x in [*ops.calendar(orders), *milestones]
         ),
-        "approval": sum(status == "Pending" for _, status in outbox)
+        "approval": sum(status == "Pending" for _, status, _ in outbox)
         if user == "manager"
         else 0,
         "inquiries": sum(
@@ -500,17 +511,19 @@ def data(user=current_user):
             mail.review_mail(c, orders)
         alerts, pipeline, milestones = workspace(c, user, orders, masters)
         db.show_canonical_partners(orders, masters, user)
+        signals = (
+            digest.signals(*digest.followups(c, user, orders, pipeline, milestones))
+            if not user.masked
+            else {}
+        )
         sources = {x["oid"]: x["id"] for x in pipeline if x.get("oid")}
         for o in orders:
             if o["id"] in sources:
                 o["inquiry"] = sources[o["id"]]
         return {
             **alerts,
-            "overdueActions": sum(
-                x["due"] < today() for x in ops.worklist(orders, pipeline, milestones)
-            )
-            if not user.masked
-            else 0,
+            "signals": signals,
+            "overdueActions": signals.get("escalated", 0),
             "orders": orders,
             "masked": user.masked,
             "partners": partners,
@@ -532,6 +545,13 @@ def history(oid: int, user=current_user):
         user.allow(not user.masked)
         user.order(c, oid)
         return db.history(c, oid)
+
+
+@app.get("/api/orders/{oid}/revisions/{line}")
+def revisions(oid: int, line: int, quantity: int | None = None, user=current_user):
+    user.allow(not user.masked)
+    with db.engine.connect() as c:
+        return advanced.change_impact(c, user, user.order(c, oid), line, quantity)
 
 
 @app.post("/api/partners")
@@ -648,7 +668,12 @@ class Report(Model):
     days: Literal[1, 7, 30] = 1
     start: date | None = None
     view: Literal[
-        "Monitoring", "Production movements", "Data exceptions", "Milestones"
+        "Monitoring",
+        "Production movements",
+        "Data exceptions",
+        "Milestones",
+        "PO revisions",
+        "Follow-ups",
     ] = "Monitoring"
     format: Literal["json", "pdf", "xlsx", "csv"]
     preview: str | None = None
@@ -679,10 +704,10 @@ def report(q: Report, request: Request, user=current_user):
             activity = activity.where(db.events.c.action == "production")
         events = (
             c.execute(activity.order_by(db.events.c.id)).mappings()
-            if q.view in ("Monitoring", "Production movements")
+            if q.view in ("Monitoring", "Production movements", "PO revisions")
             else ()
         )
-        if user.full and q.view in ("Monitoring", "Data exceptions"):
+        if user.full and q.view in ("Monitoring", "Data exceptions", "Follow-ups"):
             mail.review_mail(c, orders)
         checks = ops.quality(orders, masters) if q.view == "Data exceptions" else []
         milestones = (
@@ -693,12 +718,26 @@ def report(q: Report, request: Request, user=current_user):
             if q.view == "Milestones"
             else []
         )
-        result, links = reports.dataset(
-            q.view, orders, events, start, end, checks, milestones
-        )
+        if q.view == "Follow-ups":
+            tasks, _ = digest.followups(
+                c,
+                user,
+                orders,
+                [],
+                advanced.milestone_calendar(orders, advanced.all_rows(c)),
+            )
+            result, links = reports.actions(orders, tasks)
+        else:
+            result, links = reports.dataset(
+                q.view, orders, events, start, end, checks, milestones
+            )
     label = f"{q.view}   /   " if q.view != "Monitoring" else ""
     period = (
-        "Current exceptions" if q.view == "Data exceptions" else f"{start} to {end}"
+        "Open order actions"
+        if q.view == "Follow-ups"
+        else "Current exceptions"
+        if q.view == "Data exceptions"
+        else f"{start} to {end}"
     )
     title = f"MerchPilot   /   {label}{period}   /   Asia/Dhaka"
     fingerprint = hashlib.sha256(
@@ -1299,11 +1338,12 @@ def work(user=current_user):
             "revision": alerts["revision"],
         }
         if not user.masked:
+            tasks, letters = digest.followups(c, user, orders, pipeline, milestones)
             result.update(
                 inquiries=pipeline,
                 quality=ops.quality(orders, masters),
-                tasks=ops.worklist(orders, pipeline, milestones),
-                letters=digest.listing(c, user, "mail"),
+                tasks=tasks,
+                letters=letters,
                 reports=digest.listing(c, user, "reports"),
                 smtp=digest.configured(),
                 schedule=vault.read("schedule", digest.default_schedule)

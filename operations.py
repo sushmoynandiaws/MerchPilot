@@ -339,6 +339,17 @@ def worklist(orders, inquiries=(), milestones=()):
                 "wait": max(0, (date.fromisoformat(today()) - since).days),
             }
         )
+    for item in entries:
+        due = item["due"]
+        item["priority"] = (
+            "Escalated"
+            if due < today()
+            else "Due today"
+            if due == today()
+            else "Due soon"
+            if due <= today(3)
+            else "Scheduled"
+        )
     return sorted(entries, key=lambda x: x["due"])
 
 

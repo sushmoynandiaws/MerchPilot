@@ -55,6 +55,15 @@ Create a label or folder named **MerchPilot** in the email account first. Add a 
 - **Pending** lists incoming mail. The app checks PO reference, line colour and partner email. A sender match is a hint. Verify the actual sender, original date and terms. Multiple quantities, prices, dates or fabric weights can leave fields blank. Check packaging charges, conditional commitments and requests separately.
 - **Review & link** saves evidence against a selected line. **Create PO** requires a person to complete and save the new order. **Dismiss** removes a message from Pending and **Restore** returns it. Check **Linked** to see who filed it and which order received it. No action here changes the provider inbox.
 
+## Phase 2 — PO changes and follow-ups
+
+1. Open **Orders → PO revisions** on a style and colour. The current proposal compares the original PO, the last approved value of each field and the latest eligible or disputed request. Where approval is missing, the baseline uses the original value. Follow document numbers to verify the actual buyer and supplier evidence. The selector shows previous approvals with their reviewer and reason. Older approvals can lack field-level evidence links. Their documents and events are still available.
+2. Use **Calculate impact** to vary only the quantity. The preview estimates order value before packaging, gross material including waste, material and total cost changes, delivery risk and packing rate. The PO gap uses line purchases, including outstanding purchases. Check stock, lots and actual receipts separately. Daily packing assumes calendar days including today. These figures are estimates at existing rates.
+3. Return to **Verification** to resolve conflicts and approve grouped fields as a merchandiser. An approval requires a reason and the current order version. An approved quantity or currency change can make BOM and costing records outdated. Save a revised BOM and recost before committing more material. Existing purchases, shipments, ledger postings and invoices remain intact.
+4. Check the bell or **BI Dashboard → Follow-up priorities** for work due today or in the next three calendar days. Overdue items appear in the manager’s escalation list after the due date in Dhaka. **Follow-ups → Workload** opens the owner's tasks. Completing or rescheduling the source action updates all views on refresh.
+5. For full-access users, **Follow-ups → Reply tracking** checks the recipient address and message references in newly imported mail. Verify the reply before resolving the task. An unthreaded response, a different sender or mail outside the connected folder requires manual review. After 48 hours without a matched reply, select **Prepare reminder**. Review and send through the existing approval workflow. A reply detected before approval or sending blocks the queued reminder. These are in-app alerts. No automatic external messages are sent.
+6. Use **Reports → PO revisions** for approvals in a selected date range and **Reports → Follow-ups** for current open order actions. Daily and weekly workbooks also include these sheets. Scheduled Follow-ups include inquiries. Previous exports remain unchanged.
+
 ## Configure the AI gateway
 
 1. As Manager open **AI gateway → Add provider**. Select OpenAI or Gemini. Enter a provider API key in the app and choose **Load models**, or type a model ID. Use a model that can return JSON through the chat completions interface. See [OpenAI chat completions](https://platform.openai.com/docs/api-reference/chat/create) and [Gemini compatibility](https://ai.google.dev/gemini-api/docs/openai).
@@ -76,11 +85,10 @@ Create a label or folder named **MerchPilot** in the email account first. Add a 
 | Priority | Feature | What success looks like |
 |---|---|---|
 | 1 | T&A scheduling | Extend the current calendar with factory holidays, working days and dependent lead times. |
-| 2 | PO revision comparison | Compare a revised PO with the last approved version by style, colour, size, price and shipment date. Require a reason for changes and show the original evidence. |
-| 3 | Costing and margin | Combine bill of materials, consumption, wastage, sewing, packaging, freight and exchange rates. Show margin before and after a buyer price change. Flag missing costs. |
-| 4 | Supplier scorecard | Show on-time, in-full deliveries, rejection rate and sample lead time per supplier. Make each metric traceable to its orders. |
-| 5 | Quality inspections and corrective actions | Capture defects by batch, inspection outcome, photos, owner and deadline. Require a passed reinspection before releasing a blocked shipment. |
-| 6 | Buyer and factory portals | Restrict every external user to assigned orders. Give them a controlled upload and approval workflow with an audit trail. |
-| 7 | Reply tracking | Associate responses to approved reminders by message thread and notify the owner. |
+| 2 | Costing and margin | Combine bill of materials, consumption, wastage, sewing, packaging, freight and exchange rates. Show margin before and after a buyer price change. Flag missing costs. |
+| 3 | Supplier scorecard | Show on-time, in-full deliveries, rejection rate and sample lead time per supplier. Make each metric traceable to its orders. |
+| 4 | Quality inspections and corrective actions | Capture defects by batch, inspection outcome, photos, owner and deadline. Require a passed reinspection before releasing a blocked shipment. |
+| 5 | Buyer and factory portals | Restrict every external user to assigned orders. Give them a controlled upload and approval workflow with an audit trail. |
+
 
 For an interview demo, open the T&A calendar. Show an overdue sample, its effect on a shipment and the person who must act today. Track how many risks were found before the promised delivery date.

@@ -2,7 +2,7 @@
 
 import re
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal as D
 from typing import Annotated, Literal
 
@@ -13,6 +13,7 @@ import finance_ops
 import gateway
 import ledger
 import merch
+import operations
 import reports
 import store as db
 from domain import Action, Model, Short, now, require, today
@@ -352,7 +353,8 @@ def material_commitment(rows, order, line, purchase):
         if (
             reservation["order"] == order
             and reservation["line"] == line
-            and stock_key(source)[1:] == stock_key(purchase)[1:]
+            and source["item"] == purchase["item"]
+            and source["unit"] == purchase["unit"]
         ):
             committed += sign * D(row["quantity"])
     return committed
@@ -936,6 +938,141 @@ def milestone_calendar(orders, rows):
         )
         if (line := lines.get((m["order"], m["line"])))
     ]
+
+
+def change_impact(c, u, order, line, quantity=None):
+    require(0 <= line < len(order["lines"]), "Unknown line")
+    l = order["lines"][line]
+    original = l["docs"][0]["values"]
+    base = original | l["confirmed"]
+    if l["confirmed"].get("delivery"):
+        base["before"] = l["confirmed"].get("before", False)
+    proposed = dict(l["proposed"])
+    if quantity is not None:
+        require(1 <= quantity <= 10000000, "Quantity must be between 1 and 10,000,000")
+        proposed["qty"] = quantity
+    qty = proposed["qty"]
+    delta = qty - base["qty"]
+    target = date.fromisoformat(proposed["delivery"])
+    if proposed.get("before") and target > date.min:
+        target -= timedelta(days=1)
+    oid = order["id"]
+    rows = merch.history(c, f"O{oid}-{line}")
+    bom = merch.current_bom(rows, base["qty"], base["currency"])
+    cost = merch.find_kind(rows, "Costing")
+    register = all_rows(c)
+    purchases = {
+        r["revision"]: r
+        for r in register
+        if u.full
+        and r["kind"] == "Purchase order"
+        and r["order"] == oid
+        and r["line"] == line
+    }
+    received = defaultdict(D)
+    for r in register:
+        if r["kind"] == "Goods receipt" and r["purchase"] in purchases:
+            received[r["purchase"]] += D(r["quantity"])
+    risks = [
+        f"{x['title']}. {x['detail']}"
+        for x in l["issues"]
+        if x["category"] == "Conflict"
+    ]
+    if qty < l["counts"]["Cutting"]:
+        risks.append("Quantity falls below pieces already cut.")
+    if sum(proposed.get("sizes", {}).values()) != qty:
+        risks.append("Request a size breakdown matching the new quantity.")
+    if proposed["currency"] != base["currency"]:
+        risks.append(
+            "Currency changed. Reprice the BOM and costing before comparing values."
+        )
+    if not bom:
+        risks.append(
+            "No current BOM for this baseline. Material estimates are unavailable."
+        )
+    if not cost or not bom or cost["bom"] != bom["revision"]:
+        cost = None
+        risks.append("Save costing for the current BOM to estimate total cost.")
+    if delta or any(
+        proposed.get(k) != base.get(k) for k in ("gsm", "sizes", "color", "currency")
+    ):
+        risks.append(
+            "Review the tech pack, reservations, supplier commitments and costing before release."
+        )
+    gross = defaultdict(D)
+    for r in bom["requirements"] if bom else ():
+        gross[r["item"], r["unit"]] += D(r["gross"])
+    materials = []
+    for (item, unit), per_piece in gross.items():
+        need = per_piece * qty
+        row = dict(
+            item=item, unit=unit, required=str(need), delta=str(per_piece * delta)
+        )
+        if u.full:
+            ordered = sum(
+                (
+                    D(p["quantity"])
+                    for p in purchases.values()
+                    if (p["item"], p["unit"]) == (item, unit)
+                ),
+                D(0),
+            )
+            committed = material_commitment(register, oid, line, row)
+            row.update(
+                ordered=str(ordered), committed=str(committed), gap=str(need - ordered)
+            )
+        materials.append(row)
+    if any(
+        p["due"] > target.isoformat() and received[k] < D(p["quantity"])
+        for k, p in purchases.items()
+    ):
+        risks.append(
+            "An outstanding material purchase is due after the proposed delivery."
+        )
+    plan = operations.calendar([order]) + milestone_calendar([order], register)
+    for step in plan:
+        if (
+            step["line"] == line
+            and not step["done"]
+            and step["manual"]
+            and step["due"] > target.isoformat()
+        ):
+            risks.append(f"{step['stage']} is scheduled after the proposed delivery.")
+    days = (target - date.fromisoformat(today())).days + 1
+    left = max(0, qty - l["counts"]["Packing"])
+    if days <= 0 and left:
+        risks.append("The proposed delivery has passed with packing outstanding.")
+    if any(
+        r["kind"] in ("Booking", "Dispatch", "Financial invoice", "Proforma invoice")
+        for r in rows
+    ):
+        risks.append(
+            "Check existing shipment and commercial records. Signed documents stay unchanged."
+        )
+    return dict(
+        version=order["version"],
+        baseline=base,
+        proposed=proposed,
+        quantityDelta=delta,
+        target=target.isoformat(),
+        daysDelta=(target - date.fromisoformat(l["target"])).days,
+        remaining=left,
+        daily=(left + days - 1) // days if days > 0 else None,
+        valueDelta=str(D(proposed["price"]) * qty - D(base["price"]) * base["qty"])
+        if base["currency"] == proposed["currency"]
+        else None,
+        costDelta=merch.money(D(cost["unit_cost"]) * delta) if cost else None,
+        materialDelta=merch.money(D(bom["materials_cost"]) * delta)
+        if bom and all(D(m["rate"]) > 0 for m in bom["materials"])
+        else None,
+        materials=materials,
+        risks=risks,
+        revisions=[
+            {k: r[k] for k in ("version", "actor", "at", "reason", "before", "after")}
+            for r in db.history(c, oid)
+            if r["action"] == "approve" and r["line"] == line
+        ],
+    )
 
 
 def read(c, u):
