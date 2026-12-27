@@ -59,6 +59,7 @@ class Connection(Folder):
     provider: Literal["Gmail", "IMAP"]
     email: str = Field(max_length=180, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
     password: SecretStr
+    allow_send: bool = False
 
 
 class Plain(HTMLParser):
@@ -522,6 +523,7 @@ def connect(conn):
             "email": conn.email,
             "folder": conn.folder,
             "auth": vault.seal(pw),
+            "allow_send": conn.provider == "Gmail" and conn.allow_send,
         }
         try:
             with open_imap(a):
@@ -542,6 +544,7 @@ def public_account():
             "folder",
             "email",
             "paused",
+            "allow_send",
             "last",
             "error",
             "added",

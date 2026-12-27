@@ -1529,7 +1529,7 @@ function Outbox({ p, rows }: { p: Panel; rows: Values[] }) {
             ? "Demo mode · approval is available. External delivery is disabled."
             : w.smtp
               ? "External delivery requires manager approval."
-              : "Delivery offline · configure server SMTP to enable sending."}
+              : "Delivery offline · enable sending when connecting Gmail or configure server SMTP."}
       </footer>
       {title === "Delivery review" && (
         <Modal title={title} close={dialog}>
@@ -1855,6 +1855,8 @@ function Reports(p: Panel) {
                     <input
                       type="time"
                       name="time"
+                      max="23:30"
+                      step={1800}
                       defaultValue={s.time}
                       required
                     />
@@ -1888,8 +1890,8 @@ function Reports(p: Panel) {
                   />
                 </label>
                 <p>
-                  Schedules generate snapshots once per due day while the server
-                  runs. Email delivery always waits for approval.
+                  Cloud schedules run on the hour and half hour in Dhaka.
+                  Choose a time on or before 23:30. The manager reviews each report before sending.
                 </p>
                 <div>
                   <button className="primary" disabled={busy}>

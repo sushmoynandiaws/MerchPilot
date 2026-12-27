@@ -313,7 +313,7 @@ function Connector({ work, busy, settings, done }: Panel & Done) {
             );
             return;
           }
-          await api("mail/connect", { ...f, provider });
+          await api("mail/connect", { ...f, provider, allow_send: f.allow_send === "on" });
           await done("Connected. First sync starts shortly.");
         });
       }}
@@ -369,10 +369,16 @@ function Connector({ work, busy, settings, done }: Panel & Done) {
       </label>
       <p>
         Use a dedicated order folder. The first sync reads up to 20 recent
-        messages. Every five minutes the server checks for new mail. Team
-        members can read imported messages. The app never sends, deletes or
-        marks mail as read.
+        messages. The server checks for new mail every {settings.syncMinutes || 5} minutes.
+        Team members can read imported messages. Sync never deletes messages or marks them as read.
       </p>
+      {provider === "Gmail" && (
+        <label>
+          <input type="checkbox" name="allow_send" />
+          Allow the manager to send approved reports and follow-ups via this Gmail account.
+          Leave unchecked for read-only sync.
+        </label>
+      )}
       <p>
         {provider === "Google"
           ? "Google grants read-only mailbox access. MerchPilot filters by the chosen label."

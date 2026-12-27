@@ -76,13 +76,31 @@ def address(raw):
     return raw
 
 
+def sender():
+    account = vault.read("account") or {}
+    if (
+        account.get("provider") == "Gmail"
+        and account.get("allow_send")
+        and not account.get("paused")
+    ):
+        return ("smtp.gmail.com", 465, account["email"], vault.unlock(account["auth"]))
+    if all(os.getenv("ERP_SMTP_" + k) for k in ("HOST", "USER", "PASSWORD")):
+        return (
+            os.environ["ERP_SMTP_HOST"],
+            int(os.getenv("ERP_SMTP_PORT", "465")),
+            os.environ["ERP_SMTP_USER"],
+            os.environ["ERP_SMTP_PASSWORD"],
+        )
+
+
 def configured():
-    return all(os.getenv("ERP_SMTP_" + k) for k in ("HOST", "USER", "PASSWORD"))
+    return sender() is not None
 
 
 def send(info, sheets):
     msg = EmailMessage()
-    msg["From"] = address(os.environ["ERP_SMTP_USER"])
+    host, port, user, password = sender()
+    msg["From"] = address(user)
     msg["To"] = address(info["recipient"])
     msg["Subject"] = info["subject"]
     msg.set_content(info["text"])
@@ -93,15 +111,14 @@ def send(info, sheets):
             subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             filename="MerchPilot-report.xlsx",
         )
-    port = int(os.getenv("ERP_SMTP_PORT", "465"))
-    opts = {"host": os.environ["ERP_SMTP_HOST"], "port": port, "timeout": 25}
+    opts = {"host": host, "port": port, "timeout": 25}
     tls = ssl.create_default_context()
     with (
         smtplib.SMTP_SSL(**opts, context=tls) if port == 465 else smtplib.SMTP(**opts)
     ) as server:
         if port != 465:
             server.starttls(context=tls)
-        server.login(os.environ["ERP_SMTP_USER"], os.environ["ERP_SMTP_PASSWORD"])
+        server.login(user, password)
         server.send_message(msg)
 
 

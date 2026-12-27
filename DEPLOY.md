@@ -2,19 +2,15 @@
 
 The frontend project is arise-59e8/merchpilot. Its public entry point is https://merchpilot-ashen.vercel.app/. The database is merchpilot in Neon project my-neon-project-merchpilot (Singapore). The database includes protected access and may contain audit events from validation. Business tables started empty. No live Oracle VM has been provisioned.
 
-## Oracle backend
+## Live backend on Neon Free
 
-1. Create the Oracle Cloud account and select a home region with Always Free capacity. Prefer Singapore for the existing database. Choose an Always Free eligible Ubuntu VM and disk within the account's free allocation. Do not upgrade the plan automatically. Keep the SSH private key on your PC. Restrict SSH to administrators and allow web traffic on TCP 80 and 443. The API container port and PostgreSQL do not need any inbound VM rules.
-2. Install Docker Engine and the Compose plugin on the VM. Point a DNS hostname you control at the VM. Verify the SSH host key. Extract MerchPilot-api.zip into a private deployment folder. Create a .private directory with mode 700. Transfer only .private/oracle.env from the local PC using SSH to that directory. Set the remote file mode to 600. Never copy the login files or local databases to the VM.
-3. In the deployment folder, put API_HOST=your.actual.hostname in .env, using the bare domain without https or a trailing slash. Run the following on the VM.
+The production API runs as the Python 3.14 Function merchapi on the main branch in Singapore. Vercel proxies only /api paths. The native scheduler posts to /internal/scheduled and is authenticated using the Neon trigger header and matching event. There is no VM. Never run a second scheduler on this database.
 
-```sh
-docker compose -f oracle-compose.yaml config --quiet
-docker compose -f oracle-compose.yaml up -d --build
-docker compose -f oracle-compose.yaml ps
-```
+To release a backend update with the Neon CLI 9.20 or later, run `python deploy/neon/publish.py .private/neon.env` from the repository root. The environment file must contain the original ERP_VAULT_KEY and SESSION_SECRET only. The database and S3 credentials are injected by Neon. Keep the secrets out of Git. The publish script stages an allowlist in a temporary sibling directory and disables environment pull. For dependency changes update deploy/neon/pyproject.toml and run `uv lock --project deploy/neon`.
 
-Check https://your.actual.hostname/api/health and /api/session. Expect ok true, demo false and role null. Do not proceed if certificate validation fails. The configuration uses Caddy for HTTPS, a single FastAPI process, secure session cookies and Neon pooled TLS. Keep the vault key stable. Run only one scheduler. ERP_RUN_JOBS defaults to 0 in the supplied environment to avoid continuous database activity. To enable background mailbox and report schedules set it to 1 on the VM and recreate the API container. Monitor Neon usage when polling is on.
+PDF and JPEG evidence from merchandising records and portal submissions uses the private merchpilot-files bucket. Authorized viewers receive links valid for 30 minutes. Refresh the record for a new link and keep signed links private. The manager-only POST /api/storage/check verifies access with a temporary random object. Source email and extracted text remain in Postgres.
+
+As Manager open Mailbox and choose Connect mailbox. Use a dedicated Gmail label named MerchPilot and a Google app password. The first sync reads up to 20 recent messages. An optional checkbox allows Gmail delivery. The manager must approve each draft and send it separately. No messages are sent by the schedule. Daily and weekly reports are opt-in. The trigger checks at :00 and :30 each hour. Avoid constant polling and monitor the free quotas. The Vercel Hobby deployment is intended for personal non-commercial demonstration.
 
 ## Automatic deployment
 
@@ -24,13 +20,7 @@ Vercel is connected directly to [sushmoynandiaws/MerchPilot](https://github.com/
 
 The Vercel project uses the repository root. Keep the production branch set to `main` in Vercel. The checked-in vercel.json runs npm ci, builds the Vite app and packages the public frontend with Python 3. Only web-release is published. Do not commit that directory, Vercel credentials, database URLs or keys. Check the commit SHA in Vercel Deployments after pushing.
 
-Sign-in is intentionally disabled until the Oracle HTTPS endpoint is verified. When it is ready, add the following top-level property to the root vercel.json, replacing the example hostname, then push to main.
-
-```json
-"rewrites": [{"source": "/api/:path*", "destination": "https://your.actual.hostname/api/:path*"}]
-```
-
-The packaging script reads this route to enable login on Vercel. Verify /api/session on Vercel, sign in at /?login, check empty orders, verify the portal at /?portal, and sign out. Use /about/ for the public introduction. If you change the Vercel domain also update ERP_PUBLIC_ORIGIN and ERP_HOSTS. Register the exact Vercel /api/google/callback URL with Google if using Gmail.
+The HTTPS destination in vercel.json points to the Neon Function. After a deployment, check /api/health and /api/session, sign in at /?login and sign out. Check /?portal and /about/. If the Vercel domain changes, update the trusted domain in deploy/neon/cloud.py and redeploy the API.
 
 ## Access and recovery
 

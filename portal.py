@@ -10,6 +10,7 @@ from pydantic import Field, SecretStr
 from sqlalchemy import JSON, Column, Integer, String, Table, select
 
 import access
+import file_store
 import merch
 import store as db
 import vault
@@ -181,7 +182,12 @@ def public_order(c, info, o):
                     "due": r["due"],
                     "status": last.get("decision", last.get("status", "Requested")),
                     "photo": next(
-                        (e["photo"] for e in reversed(events) if e.get("photo")), ""
+                        (
+                            file_store.links(e)["photo"]
+                            for e in reversed(events)
+                            if e.get("photo")
+                        ),
+                        "",
                     ),
                     "ready_for_buyer": last.get("status") == "Received"
                     and "decision" not in last,
@@ -330,14 +336,14 @@ def submit(c, info, v):
     )
     require(not duplicate, "Equivalent submission already awaiting review")
     return c.execute(
-        submissions.insert().values(body=body, status="Pending")
+        submissions.insert().values(body=file_store.store(body), status="Pending")
     ).inserted_primary_key[0]
 
 
 def queue(c, u):
     ids = {o["id"] for o in u.orders(c)}
     return [
-        {"id": r.id, "status": r.status, **r.body}
+        {"id": r.id, "status": r.status, **file_store.links(r.body)}
         for r in c.execute(select(submissions).order_by(submissions.c.id.desc()))
         if r.body["order"] in ids
     ]

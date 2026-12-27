@@ -137,7 +137,7 @@ export function Inbox({
                     " · " +
                     (info.paused
                       ? "Sync paused"
-                      : "Read only · every 5 minutes")
+                      : `Read only · every ${box.syncMinutes || 5} minutes`)
                   : id.demo ? "Connect a dedicated folder or try three sample emails." : "Connect a dedicated mailbox folder."}
               </small>
             </div>

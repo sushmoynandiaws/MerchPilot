@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 from pydantic import Field
 from sqlalchemy import JSON, Column, Integer, String, Table, UniqueConstraint, select
 
+import file_store
 import operations as ops
 import store as db
 from domain import Model, Short, now, require, today
@@ -1212,5 +1213,6 @@ def save(c, u, s):
     body = dict(
         v.model_dump(mode="json"), **extra, revision=len(rows) + 1, by=u.actor, at=now()
     )
+    body = file_store.store(body)
     c.execute(records.insert().values(scope=key, revision=len(rows) + 1, body=body))
     return body

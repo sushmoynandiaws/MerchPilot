@@ -31,6 +31,7 @@ import access
 import advanced
 import carrier
 import digest
+import file_store
 import gateway
 import mail_sync as mail
 import merch
@@ -126,6 +127,26 @@ app.add_middleware(
 
 @app.middleware("http")
 async def guard(request, call_next):
+    if request.url.path.rstrip("/") == "/internal/scheduled":
+        # Neon strips client-supplied x-neon-* headers at its native ingress.
+        ident = request.headers.get("x-neon-trigger-invocation-id")
+        if (
+            request.method != "POST"
+            or not ident
+            or not os.getenv("NEON_BRANCH_ID")
+            or os.getenv("NEON_BRANCH") != "main"
+        ):
+            return Response(status_code=403)
+        event = await request.json()
+        trigger = event.get("trigger", {})
+        if (
+            event.get("version") != 1
+            or event.get("invocation_id") != ident
+            or trigger.get("name") != "merchpilot-mail"
+            or trigger.get("type") != "schedule"
+        ):
+            return Response(status_code=403)
+        return await call_next(request)
     if request.method == "POST":
         if (
             request.headers.get("x-merchpilot", request.headers.get("x-merchtrack"))
@@ -585,6 +606,7 @@ def inbox(
         "items": [mail.summary(row) for row in items],
         "counts": counts,
         "account": mail.public_account(),
+        "syncMinutes": 30 if os.getenv("NEON_BRANCH_ID") else 5,
         "hosts": mail.HOSTS,
         "google": mail.google_ready(),
         "cloud": gateway.config()["mail"],
@@ -705,9 +727,9 @@ def merch_read(body: merch.Scope, user=current_user):
         return {
             "forms": merch.forms,
             "version": version,
-            "rows": rows,
+            "rows": [file_store.links(r) for r in rows],
             "finance": merch.finance_summary(rows, info.get("currency")),
-            "profiles": merch.history(c, "Factories")
+            "profiles": [file_store.links(r) for r in merch.history(c, "Factories")]
             if body.inquiry and user.full
             else [],
         }
@@ -716,7 +738,7 @@ def merch_read(body: merch.Scope, user=current_user):
 @app.post("/api/merch/save")
 def merch_save(body: merch.Entry, request: Request, user=current_user):
     with db.engine.begin() as c:
-        result = merch.save(c, user, body)
+        result = file_store.links(merch.save(c, user, body))
         request.state.event = f"{body.data.kind} / PO {body.order} / IN {body.inquiry} / line {body.line + 1}"
         return result
 
