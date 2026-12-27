@@ -3,7 +3,7 @@ WORKDIR /erp
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && useradd --create-home erp
 COPY app.py domain.py store.py extract.py reports.py vault.py gateway.py mail_sync.py operations.py digest.py office.py access.py advanced.py carrier.py merch.py portal.py ./
-COPY file_store.py ledger.py warehouse.py ./
+COPY file_store.py ledger.py warehouse.py finance_ops.py ./
 USER erp
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 EXPOSE 8127

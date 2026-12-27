@@ -10,6 +10,7 @@ from pydantic import Field
 from sqlalchemy import JSON, Column, Integer, String, Table, UniqueConstraint, select
 
 import file_store
+import finance_ops
 import ledger
 import operations as ops
 import store as db
@@ -291,6 +292,7 @@ class Invoice(Model):
     issued: date
     due: date
     amount: Amount
+    tax_code: Short | None = None
     consignment: str = Field(default="", max_length=90)
     notes: Note = ""
     attachment: str = Field(default="", max_length=1500000)
@@ -940,7 +942,17 @@ def scope_record(c, u, s, v, rows, info, line):
                 "Choose a booked consignment",
             )
         validate_pdf(v.attachment)
-        extra = {"currency": currency}
+        extra = {
+            "currency": currency,
+            **finance_ops.tax_fields(
+                c,
+                v.tax_code,
+                v.amount,
+                currency,
+                str(v.issued),
+                "output" if v.invoice_type.endswith("receivable") else "input",
+            ),
+        }
     elif isinstance(v, FinanceCorrection):
         u.allow(u == "reviewer")
         is_void = v.kind == "Void invoice"
@@ -986,6 +998,10 @@ def scope_record(c, u, s, v, rows, info, line):
                     ),
                 ]
             )
+        if is_void and source.get("tax_code"):
+            finance_ops.tax_open(
+                ledger.manual_rows(c), source["currency"], str(v.event_date)
+            )
         require(
             str(v.event_date) >= cutoff,
             "Correction cannot precede the source or its settlement reversal",
@@ -1016,7 +1032,7 @@ def scope_record(c, u, s, v, rows, info, line):
             ),
             "Duplicate transaction reference",
         )
-        outstanding = D(invoice["amount"]) - sum(
+        outstanding = D(invoice.get("gross", invoice["amount"])) - sum(
             (
                 D(r["amount"])
                 for r in payments
@@ -1084,7 +1100,7 @@ def finance_summary(rows, currency):
             ),
             D(0),
         )
-        balance = amount - paid
+        balance = D(inv.get("gross", inv["amount"])) - paid
         typ = inv["invoice_type"]
         inbound = typ.endswith("receivable")
         totals[
@@ -1203,6 +1219,8 @@ def invoice_pdf(row, account, info):
         "incoterm",
         "payment_terms",
         "consignment",
+        "tax_code",
+        "tax",
         "notes",
     ):
         if row.get(key) is not None:
@@ -1215,7 +1233,9 @@ def invoice_pdf(row, account, info):
             y -= 18
     pdf.line(40, y, 555, y)
     pdf.setFont("Helvetica-Bold", 16)
-    pdf.drawString(40, y - 28, f"Total: {row['currency']} {row['amount']}")
+    pdf.drawString(
+        40, y - 28, f"Total: {row['currency']} {row.get('gross', row['amount'])}"
+    )
     pdf.setFont("Helvetica", 10)
     pdf.drawString(
         40,
@@ -1229,10 +1249,15 @@ def invoice_pdf(row, account, info):
 
 def save(c, u, s):
     u.edit()
-    if isinstance(s.data, (Invoice, Settlement, FinanceCorrection)):
+    if isinstance(s.data, (Invoice, Settlement, FinanceCorrection, Dispatch)):
         _, closed = ledger.lock(c)
         ledger.check_day(
-            s.data.issued if isinstance(s.data, Invoice) else s.data.event_date, closed
+            s.data.issued
+            if isinstance(s.data, Invoice)
+            else s.data.departed
+            if isinstance(s.data, Dispatch)
+            else s.data.event_date,
+            closed,
         )
     key, version, info, line = context(c, u, s)
     rows = history(c, key)
@@ -1358,6 +1383,17 @@ def save(c, u, s):
                 target["consignments"] = True
                 if isinstance(v, Dispatch):
                     target["counts"]["Shipped"] += extra["quantity"]
+                    ledger.dispatch_cost(
+                        c,
+                        s.order,
+                        s.line,
+                        version + 1,
+                        str(v.departed),
+                        before["Shipped"],
+                        target["counts"]["Shipped"],
+                        target["confirmed"].get("qty"),
+                        u.actor,
+                    )
             if (
                 c.execute(
                     db.orders.update()

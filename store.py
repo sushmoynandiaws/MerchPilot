@@ -166,6 +166,13 @@ def change(c, oid, a, role):
         )
     ):
         raise PermissionError("Merchandiser review required")
+    dispatch = a.action == "production" and a.stage == "Shipped"
+    if dispatch:
+        import ledger
+
+        _, closed = ledger.lock(c)
+        day = str(a.date) if a.date else today()
+        ledger.check_day(day, closed)
     row = read(c, oid)
     if a.version != row.version:
         raise RuntimeError("Order changed. Refresh before editing.")
@@ -206,6 +213,18 @@ def change(c, oid, a, role):
     )
     if result.rowcount != 1:
         raise RuntimeError("Stale edit. Refresh and retry.")
+    if dispatch:
+        ledger.dispatch_cost(
+            c,
+            oid,
+            a.line,
+            a.version + 1,
+            day,
+            old["Shipped"],
+            l["counts"]["Shipped"],
+            l["confirmed"].get("qty"),
+            actor,
+        )
     log(
         c,
         oid,

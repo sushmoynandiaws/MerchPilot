@@ -26,4 +26,4 @@ Existing receipts without a bin appear under **MAIN/RECEIVING**. Existing reserv
 
 ## Scope
 
-These are transaction-currency books. Currency translation, tax filing, bank feeds, supplier credit notes and automatic conversion of work in progress to cost of sales are outside this implementation. Use a reviewed manual journal for WIP reclassification. Company-wide books and stock are accessible to full-workspace accounts. Very large histories will need performance benchmarking because reports replay their source records.
+The general ledger keeps transaction-currency postings. Dated FX reports, tax worksheets and remittances, bank reconciliation, supplier credits and dispatch costing are described in [Financial operations](FINANCIAL_OPERATIONS.md). Company-wide books and stock are accessible to full-workspace accounts. Very large histories will need performance benchmarking because reports replay their source records.

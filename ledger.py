@@ -29,15 +29,18 @@ journal = Table(
 CHART = {
     "1000": ("Bank", "Asset"),
     "1010": ("Cash", "Asset"),
+    "1020": ("FX clearing", "Asset"),
     "1100": ("Buyer receivables", "Asset"),
     "1110": ("Commission receivables", "Asset"),
     "1200": ("Raw materials inventory", "Asset"),
     "1210": ("Work in progress", "Asset"),
+    "1220": ("Recoverable input tax", "Asset"),
     "1500": ("Equipment", "Asset"),
     "2000": ("Commercial payables", "Liability"),
     "2010": ("Goods received not invoiced", "Liability"),
     "2020": ("Materials supplier payables", "Liability"),
-    "2100": ("Tax payable", "Liability"),
+    "2100": ("Output tax", "Liability"),
+    "2120": ("Filed tax settlement", "Liability"),
     "3000": ("Owner equity", "Equity"),
     "3100": ("Opening balance equity", "Equity"),
     "4000": ("Sales", "Income"),
@@ -47,8 +50,20 @@ CHART = {
     "5100": ("Factory expense", "Expense"),
     "5200": ("Operating expense", "Expense"),
     "5300": ("Inventory adjustments", "Expense"),
+    "5400": ("Supplier purchase credits", "Expense"),
 }
-CONTROL = {"1100", "1110", "1200", "2000", "2010", "2020"}
+CONTROL = {
+    "1020",
+    "1220",
+    "2100",
+    "2120",
+    "1100",
+    "1110",
+    "1200",
+    "2000",
+    "2010",
+    "2020",
+}
 INVOICE_ACCOUNTS = {
     "Buyer receivable": ("1100", "4000"),
     "Commission receivable": ("1110", "4100"),
@@ -233,6 +248,31 @@ def pair(
     }
 
 
+def tax_lines(entry, row, reverse=False):
+    if not row.get("tax_code"):
+        return entry
+    tax = D(row["tax"])
+    net = D(row["amount"])
+    sign = -1 if reverse else 1
+    entry.update(
+        tax_code=row["tax_code"],
+        tax_direction=row["tax_direction"],
+        tax_base=str(net * sign),
+        tax_value=str(tax * sign),
+    )
+    if tax:
+        if row["tax_direction"] == "output":
+            entry["lines"][0]["debit"] = str(net + tax)
+            entry["lines"].append({"account": "2100", "debit": "0", "credit": str(tax)})
+        elif reverse:
+            entry["lines"][0]["debit"] = str(net + tax)
+            entry["lines"].append({"account": "1220", "debit": "0", "credit": str(tax)})
+        else:
+            entry["lines"][1]["credit"] = str(net + tax)
+            entry["lines"].append({"account": "1220", "debit": str(tax), "credit": "0"})
+    return entry
+
+
 def commercial(c):
     import merch
 
@@ -269,6 +309,14 @@ def commercial(c):
                     "date": row["event_date"],
                     "reference": row["reference"],
                     "memo": row["kind"],
+                    **(
+                        {
+                            "tax_base": str(-D(original["tax_base"])),
+                            "tax_value": str(-D(original["tax_value"])),
+                        }
+                        if original.get("tax_code")
+                        else {}
+                    ),
                     "lines": [
                         {
                             "account": line["account"],
@@ -283,17 +331,20 @@ def commercial(c):
             invoices[(key, row["revision"])] = row
             dr, cr = INVOICE_ACCOUNTS[row["invoice_type"]]
             result.append(
-                pair(
-                    source,
-                    row["issued"],
-                    row["currency"],
-                    row["amount"],
-                    dr,
-                    cr,
-                    row["reference"],
-                    row["invoice_type"],
-                    order,
-                    line,
+                tax_lines(
+                    pair(
+                        source,
+                        row["issued"],
+                        row["currency"],
+                        row["amount"],
+                        dr,
+                        cr,
+                        row["reference"],
+                        row["invoice_type"],
+                        order,
+                        line,
+                    ),
+                    row,
                 )
             )
         else:
@@ -334,14 +385,19 @@ def materials(rows, warehouse):
             "Stock adjustment",
             "Supplier bill",
             "Supplier payment",
+            "Supplier credit note",
         ):
-            if kind == "Supplier payment":
+            if kind in ("Supplier payment", "Supplier credit note"):
                 bill = indexed[row["bill"]]
                 lot = warehouse.lots[bill["receipt"]]
                 amount, dr, cr = (
                     D(row["amount"]),
                     "2020",
-                    "1010" if row["method"] == "Cash" else "1000",
+                    "5400"
+                    if kind == "Supplier credit note"
+                    else "1010"
+                    if row["method"] == "Cash"
+                    else "1000",
                 )
             else:
                 lot = warehouse.lots[
@@ -355,19 +411,22 @@ def materials(rows, warehouse):
                     "Stock adjustment": ("1200", "5300") if q > 0 else ("5300", "1200"),
                 }[kind]
             purchase = indexed[lot["purchase"]]
+            entry = pair(
+                source,
+                row.get("received") or row["event_date"],
+                lot["currency"],
+                amount,
+                dr,
+                cr,
+                row["reference"],
+                kind,
+                purchase["order"],
+                purchase["line"],
+            )
             result.append(
-                pair(
-                    source,
-                    row.get("received") or row["event_date"],
-                    lot["currency"],
-                    amount,
-                    dr,
-                    cr,
-                    row["reference"],
-                    kind,
-                    purchase["order"],
-                    purchase["line"],
-                )
+                tax_lines(entry, row, reverse=kind == "Supplier credit note")
+                if kind in ("Supplier bill", "Supplier credit note")
+                else entry
             )
         elif kind in ("Material issue", "Material return"):
             returned = kind == "Material return"
@@ -397,13 +456,105 @@ def materials(rows, warehouse):
     return result
 
 
+def entries(c, procurement=None, warehouse=None, manual=None):
+    if procurement is None:
+        import advanced
+
+        procurement = advanced.all_rows(c)
+    if warehouse is None:
+        from warehouse import Warehouse
+
+        warehouse = Warehouse(procurement)
+    if manual is None:
+        manual = manual_rows(c)
+    result = commercial(c) + materials(procurement, warehouse)
+    result.extend(dict(r, source=f"GL/{r['id']}") for r in manual if r.get("lines"))
+    for r in (x for x in manual if x["kind"] == "FX exchange"):
+        result.extend(
+            (
+                pair(
+                    f"GL/{r['id']}/SOLD",
+                    r["date"],
+                    r["sold"],
+                    r["sold_amount"],
+                    "1020",
+                    "1000",
+                    r["reference"],
+                    "FX sold",
+                ),
+                pair(
+                    f"GL/{r['id']}/BOUGHT",
+                    r["date"],
+                    r["bought"],
+                    r["bought_amount"],
+                    "1000",
+                    "1020",
+                    r["reference"],
+                    "FX bought",
+                ),
+            )
+        )
+    return result
+
+
+def wip_balance(postings, order, line, day):
+    result = defaultdict(D)
+    for r in postings:
+        if r.get("order") == order and r.get("line") == line and r["date"] <= day:
+            for x in r["lines"]:
+                if x["account"] == "1210":
+                    result[r["currency"]] += D(x["debit"]) - D(x["credit"])
+    return result
+
+
+def dispatch_cost(c, order, line, version, day, previous, current, qty, actor):
+    from finance_ops import append
+
+    require(
+        qty and previous < current <= qty, "Invalid dispatch quantity for cost posting"
+    )
+    postings = entries(c)
+    require(
+        not any(
+            r.get("order") == order
+            and r.get("line") == line
+            and r["date"] > day
+            and any(x["account"] == "1210" for x in r["lines"])
+            for r in postings
+        ),
+        "Dispatch date cannot precede the latest WIP movement on this line",
+    )
+    for currency, balance in sorted(wip_balance(postings, order, line, day).items()):
+        require(balance >= 0, "Review negative work in progress before dispatch")
+        amount = (
+            balance
+            if current == qty
+            else (balance * D(current - previous) / D(qty - previous)).quantize(
+                D(".000000000001"), rounding="ROUND_DOWN"
+            )
+        )
+        if amount:
+            entry = pair(
+                f"O{order}-{line}/SHIP/{version}",
+                day,
+                currency,
+                amount,
+                "5000",
+                "1210",
+                f"PO {order} / v{version}",
+                "Dispatch cost",
+                order,
+                line,
+            )
+            append(c, entry | {"kind": "Dispatch cost", "by": actor, "at": now()})
+
+
 def report(c, procurement, warehouse, as_of, start=None, detail=True):
     manual = manual_rows(c)
     accounts = chart(manual)
-    entries = commercial(c) + materials(procurement, warehouse)
-    entries.extend(dict(r, source=f"GL/{r['id']}") for r in manual if "lines" in r)
+    postings = entries(c, procurement, warehouse, manual)
     dated = sorted(
-        (r for r in entries if r["date"] <= as_of),
+        (r for r in postings if r["date"] <= as_of),
         key=lambda r: (r["date"], r["source"]),
     )
     balances = defaultdict(lambda: [D(0), D(0)])
@@ -484,6 +635,14 @@ def report(c, procurement, warehouse, as_of, start=None, detail=True):
                 "liabilities": str(item["liabilities"]),
                 "equity": str(closing_equity),
                 "period_profit": str(item["period_profit"]),
+                "wip": str(
+                    balances[(currency, "1210")][0] - balances[(currency, "1210")][1]
+                ),
+                "cogs": str(-income[(currency, "5000")]),
+                "supplier_credits": str(income[(currency, "5400")]),
+                "filed_tax_balance": str(
+                    balances[(currency, "2120")][1] - balances[(currency, "2120")][0]
+                ),
                 "inventory": str(
                     balances[(currency, "1200")][0] - balances[(currency, "1200")][1]
                 ),
@@ -502,5 +661,11 @@ def report(c, procurement, warehouse, as_of, start=None, detail=True):
         "trial": trial,
         "pnl": pnl,
         "summary": summary,
-        "history": [r for r in manual if r["kind"] != "Account"] if detail else [],
+        "history": [
+            r
+            for r in manual
+            if r["kind"] in ("Journal", "Reverse journal", "Close period")
+        ]
+        if detail
+        else [],
     }

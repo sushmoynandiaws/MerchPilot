@@ -31,6 +31,7 @@ FILES = [
     "portal",
     "file_store",
     "ledger",
+    "finance_ops",
     "warehouse",
 ]
 

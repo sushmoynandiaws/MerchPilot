@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, timestamp, type Values } from "./data";
 import type { Panel } from "./work";
-import { GeneralLedger } from "./advanced";
+import { FinanceTools, GeneralLedger } from "./advanced";
 import "./merch.css";
 
 const labels: Values = {
@@ -77,6 +77,12 @@ function fileData(f: File) {
 }
 
 export function Merch(p: Panel) {
+  if (
+    p.screen === "Commercial & Finance" &&
+    p.id.full &&
+    location.hash.endsWith("/financial-operations")
+  )
+    return <FinanceTools {...p} />;
   if (
     p.screen === "Commercial & Finance" &&
     p.id.full &&
@@ -508,6 +514,11 @@ function Sheet({
               <span>
                 {bill.currency} {bill.balance} outstanding · Due {bill.due}
               </span>
+              {Number(bill.credited) > 0 && (
+                <span>
+                  Credit {bill.currency} {bill.credited}
+                </span>
+              )}
             </div>
           ))}
           <button onClick={() => go("Procurement")}>

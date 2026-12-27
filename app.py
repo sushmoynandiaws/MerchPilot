@@ -33,6 +33,7 @@ import advanced
 import carrier
 import digest
 import file_store
+import finance_ops
 import gateway
 import ledger
 import mail_sync as mail
@@ -967,6 +968,37 @@ def ledger_write(body: ledger.Write, request: Request, user=current_user):
         posted = ledger.save(c, user, body.data)
         request.state.event = f"Ledger / {posted['kind']} / #{posted['id']}"
         return posted
+
+
+@app.get("/api/finance-ops")
+def finance_tools(
+    user=current_user,
+    base: finance_ops.Currency = "BDT",
+    currency: finance_ops.Currency = "BDT",
+    start: date | None = None,
+    end: date | None = None,
+):
+    user.allow(user.full)
+    last = str(end) if end else today()
+    first = str(start) if start else last[:8] + "01"
+    require(first <= last <= today(), "Check financial report dates")
+    with db.engine.connect() as c:
+        return finance_ops.view(c, base, first, last, currency)
+
+
+@app.post("/api/finance-ops")
+def finance_action(body: finance_ops.Write, request: Request, user=current_user):
+    user.allow(user.full and user in ("reviewer", "manager"))
+    data = body.data
+    imported = (
+        finance_ops.import_bank(data)
+        if isinstance(data, (finance_ops.BankImport, finance_ops.BankSync))
+        else None
+    )
+    with db.engine.begin() as c:
+        result = finance_ops.save(c, user, data, imported)
+    request.state.event = f"Finance / {data.kind}"
+    return result
 
 
 @app.get("/api/bi")

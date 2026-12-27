@@ -75,6 +75,7 @@ def activate(folder, cfg):
         "GOOGLE_CLIENT_ID",
         "GOOGLE_CLIENT_SECRET",
         "ERP_BUCKET",
+        "MERCH_BANK_FEEDS",
     ):
         os.environ.pop(key, None)
     for key in (

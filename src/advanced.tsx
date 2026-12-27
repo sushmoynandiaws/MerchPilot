@@ -214,6 +214,11 @@ export function GeneralLedger(p: Panel) {
             Order finance
           </button>
           <button onClick={() => p.go("Procurement")}>Procurement</button>
+          <button
+            onClick={() => p.go("Commercial & Finance/financial-operations")}
+          >
+            FX, tax & bank feeds
+          </button>
         </div>
         <p>
           {data?.closed_through
@@ -465,6 +470,421 @@ export function GeneralLedger(p: Panel) {
   );
 }
 
+export function FinanceTools(p: Panel) {
+  const [tab, setTab] = useState("FX");
+  const [start, setStart] = useState(p.d.today.slice(0, 8) + "01");
+  const [end, setEnd] = useState(p.d.today);
+  const [base, setBase] = useState("BDT");
+  const [currency, setCurrency] = useState("BDT");
+  const [operation, setOperation] = useState("");
+  const [transaction, setTransaction] = useState("");
+  const [statement, setStatement] = useState("");
+  const opts: string[] =
+    tab === "FX"
+      ? p.id.role === "manager"
+        ? ["FX rate", "FX exchange"]
+        : ["FX exchange"]
+      : tab === "Tax filings"
+        ? p.id.role === "manager"
+          ? ["Tax rate", "Tax filing"]
+          : ["Tax payment"]
+        : ["Bank import", "Bank sync", "Bank match"];
+  const kind = opts.includes(operation) ? operation : opts[0];
+  const can = p.id.role === "reviewer" || p.id.role === "manager";
+  const canPost = can;
+  const [filters, setFilters] = useState({
+    base: "BDT",
+    currency: "BDT",
+    start,
+    end,
+  });
+  const { data, error, refresh } = useLoad(
+    "finance-ops?" + new URLSearchParams(filters),
+    p.d.revision,
+  );
+  const field = (name: string, type = "text", initial = "") => (
+    <label key={name}>
+      {label(name)}
+      <input
+        name={name}
+        type={type}
+        defaultValue={initial}
+        required
+        {...(type === "date" ? { max: p.d.today } : {})}
+        {...(type === "number" ? { step: "any", min: "0" } : {})}
+        {...(["currency", "base", "sold", "bought"].includes(name)
+          ? { pattern: "[A-Z]{3}" }
+          : {})}
+      />
+    </label>
+  );
+  const submit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const template = e.currentTarget;
+    const values = Object.fromEntries(new FormData(template));
+    p.run(async () => {
+      const result = await api("finance-ops", { data: { kind, ...values } });
+      template.reset();
+      setStatement("");
+      setTransaction("");
+      await p.reload();
+      await refresh();
+      p.notify(
+        kind === "Bank import" || kind === "Bank sync"
+          ? result.imported + " imported · " + result.skipped + " duplicates"
+          : "Saved " + kind.toLowerCase(),
+      );
+    });
+  };
+  const unmatched = (data?.bank || []).filter((r: Values) => !r.matched_source);
+  const selected = unmatched.find((r: Values) => r.id === Number(transaction));
+  const candidates = (data?.unmatched_books || []).filter(
+    (r: Values) =>
+      selected &&
+      r.currency === selected.currency &&
+      Number(r.amount) === Number(selected.amount) &&
+      Math.abs(Date.parse(r.date) - Date.parse(selected.date)) <= 7 * 86400000,
+  );
+  const taxRows = (data?.tax || []) as Values[];
+  return (
+    <div className="stack merch">
+      <section className="card sheet stack">
+        <div className="row">
+          <h3>Financial operations</h3>
+          <button onClick={() => p.go("Commercial & Finance/ledger")}>
+            General ledger
+          </button>
+          <button onClick={() => p.go("Procurement")}>Procurement</button>
+        </div>
+        <div className="row">
+          {["FX", "Tax filings", "Bank feeds"].map((x) => (
+            <button
+              key={x}
+              className={x === tab ? "primary" : ""}
+              onClick={() => {
+                setTab(x);
+                setOperation("");
+              }}
+            >
+              {x}
+            </button>
+          ))}
+        </div>
+        {tab !== "Bank feeds" && (
+          <form
+            className="inputs"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setFilters({ start, end, currency, base });
+            }}
+          >
+            <label>
+              From
+              <input
+                type="date"
+                required
+                value={start}
+                max={end}
+                onChange={(e) => setStart(e.target.value)}
+              />
+            </label>
+            <label>
+              Through
+              <input
+                type="date"
+                required
+                value={end}
+                max={p.d.today}
+                onChange={(e) => setEnd(e.target.value)}
+              />
+            </label>
+            {tab === "FX" ? (
+              <label>
+                Reporting currency
+                <input
+                  value={base}
+                  pattern="[A-Z]{3}"
+                  required
+                  onChange={(e) => setBase(e.target.value.toUpperCase())}
+                />
+              </label>
+            ) : (
+              <label>
+                Filing currency
+                <input
+                  value={currency}
+                  pattern="[A-Z]{3}"
+                  required
+                  onChange={(e) => setCurrency(e.target.value.toUpperCase())}
+                />
+              </label>
+            )}
+            <button>Run report</button>
+          </form>
+        )}
+        {error && (
+          <p role="alert">
+            {error} <button onClick={refresh}>Retry</button>
+          </p>
+        )}
+        {data && tab === "FX" && (
+          <>
+            <h3>
+              Converted balances through {filters.end} · {data.fx.base}
+            </h3>
+            {data.fx.complete ? (
+              <Report
+                rows={data.fx.balances}
+                columns={["account", "net_debit"]}
+              />
+            ) : (
+              <>
+                <p role="status">
+                  Rates are missing for these posting dates. Add rates to
+                  calculate the complete balances.
+                </p>
+                <Report rows={data.fx.missing} />
+              </>
+            )}
+            <h3>Dated FX rates</h3>
+            <Report
+              rows={data.rates.filter((r: Values) => r.kind === "FX rate")}
+              columns={["date", "currency", "base", "rate", "reference"]}
+            />
+          </>
+        )}
+        {data && tab === "Tax filings" && (
+          <>
+            <div className="row">
+              <h3>Filing worksheet · {filters.currency}</h3>
+              <button
+                disabled={!taxRows.length}
+                onClick={() =>
+                  CSV(
+                    taxRows.map((row) => ({
+                      ...row,
+                      currency: filters.currency,
+                      start: filters.start,
+                      end: filters.end,
+                    })),
+                    "MerchPilot-tax-worksheet",
+                  )
+                }
+              >
+                Export worksheet
+              </button>
+            </div>
+            <Report
+              rows={taxRows}
+              columns={[
+                "code",
+                "sales_base",
+                "purchase_base",
+                "output",
+                "input",
+                "net_tax",
+              ]}
+            />
+            <h3>Filed periods</h3>
+            <Report
+              rows={data.filings}
+              columns={[
+                "currency",
+                "start",
+                "end",
+                "reference",
+                "tax_totals",
+                "balance",
+                "by",
+              ]}
+            />
+            <h3>Effective tax codes</h3>
+            <Report
+              rows={data.rates.filter((r: Values) => r.kind === "Tax rate")}
+              columns={["code", "date", "rate", "decimals", "reference"]}
+            />
+          </>
+        )}
+        {data && tab === "Bank feeds" && (
+          <>
+            <h3>Statement transactions</h3>
+            <p>{unmatched.length} unmatched statement transactions</p>
+            <Report
+              rows={data.bank}
+              columns={[
+                "bank",
+                "currency",
+                "transaction_id",
+                "date",
+                "amount",
+                "description",
+                "matched_source",
+              ]}
+            />
+            <h3>Unmatched bank movements in the ledger</h3>
+            <Report
+              rows={data.unmatched_books}
+              columns={["source", "currency", "date", "amount", "reference"]}
+            />
+          </>
+        )}
+      </section>
+      {data && canPost && (
+        <form className="card sheet stack" key={kind} onSubmit={submit}>
+          <h3>{kind}</h3>
+          <label>
+            Operation
+            <select value={kind} onChange={(e) => setOperation(e.target.value)}>
+              {opts.map((x) => (
+                <option key={x}>{x}</option>
+              ))}
+            </select>
+          </label>
+          <div className="inputs">
+            {kind === "FX rate" && [
+              field("date", "date", p.d.today),
+              field("currency"),
+              field("base", "text", base),
+              field("rate", "number"),
+              field("reference"),
+            ]}
+            {kind === "FX exchange" && [
+              field("date", "date", p.d.today),
+              field("sold"),
+              field("bought"),
+              field("sold_amount", "number"),
+              field("bought_amount", "number"),
+              field("reference"),
+            ]}
+            {kind === "Tax rate" && [
+              field("code"),
+              field("date", "date", p.d.today),
+              field("rate", "number"),
+              field("decimals", "number", "2"),
+              field("reference"),
+            ]}
+            {kind === "Tax filing" && [
+              field("start", "date", filters.start),
+              field("end", "date", filters.end),
+              field("currency", "text", filters.currency),
+              field("reference"),
+            ]}
+            {kind === "Tax payment" && (
+              <>
+                <label>
+                  Filing
+                  <select name="filing" required>
+                    <option value="">Choose…</option>
+                    {data.filings
+                      .filter((r: Values) => Number(r.balance) > 0)
+                      .map((r: Values) => (
+                        <option key={r.id} value={r.id}>
+                          {r.reference} · {r.currency} {r.balance}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                {field("date", "date", p.d.today)}
+                {field("amount", "number")}
+                {field("reference")}
+              </>
+            )}
+            {kind === "Bank import" && [
+              field("bank"),
+              field("currency", "text", currency),
+            ]}
+            {kind === "Bank sync" && (
+              <label>
+                Connected bank
+                <select name="bank" required>
+                  <option value="">Choose…</option>
+                  {data.feeds.map((x: string) => (
+                    <option key={x}>{x}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {kind === "Bank match" && (
+              <>
+                <label>
+                  Transaction
+                  <select
+                    name="transaction"
+                    required
+                    value={transaction}
+                    onChange={(e) => setTransaction(e.target.value)}
+                  >
+                    <option value="">Choose…</option>
+                    {unmatched.map((r: Values) => (
+                      <option value={r.id} key={r.id}>
+                        {r.bank} · {r.date} · {r.currency} {r.amount} ·{" "}
+                        {r.transaction_id}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Ledger movement
+                  <select name="source" required>
+                    <option value="">Choose…</option>
+                    {candidates.map((r: Values) => (
+                      <option key={r.source} value={r.source}>
+                        {r.reference} · {r.date} · {r.source}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </>
+            )}
+          </div>
+          {kind === "Tax filing" && (
+            <p>
+              Enter the authority acknowledgment reference after submitting the
+              worksheet on the relevant portal.
+            </p>
+          )}
+          {kind === "Bank import" && (
+            <>
+              <label>
+                Statement CSV file
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (file && file.size <= 200000)
+                      setStatement(await file.text());
+                    else if (file) p.notify("Use a CSV under 200 KB");
+                  }}
+                />
+              </label>
+              <label>
+                Statement CSV
+                <textarea
+                  name="csv"
+                  required
+                  value={statement}
+                  onChange={(e) => setStatement(e.target.value)}
+                  placeholder="transaction_id,date,amount,description"
+                />
+              </label>
+            </>
+          )}
+          {kind === "Bank sync" && !data.feeds.length && (
+            <p>Configure a read-only statement feed to sync a bank.</p>
+          )}
+          <button
+            className="primary"
+            disabled={p.busy || (kind === "Bank sync" && !data.feeds.length)}
+          >
+            Save {kind.toLowerCase()}
+          </button>
+        </form>
+      )}
+    </div>
+  );
+}
+
 export function Advanced(p: Panel) {
   if (p.screen === "BI Dashboard" || p.screen === "AI Copilot")
     return <Analytics key={p.screen} {...p} />;
@@ -486,6 +906,7 @@ function Register(p: Panel) {
         "Stock adjustment",
         "Material return",
         "Supplier bill",
+        "Supplier credit note",
         "Supplier payment",
         "Material issue",
         "Release reservation",
@@ -714,6 +1135,7 @@ function Register(p: Panel) {
                 "due",
                 "amount",
                 "paid",
+                "credited",
                 "balance",
               ]}
             />
@@ -1051,6 +1473,29 @@ function Analytics(p: Panel) {
               General ledger
             </button>
           </div>
+          {data.finance_activity && (
+            <div className="facts">
+              <span>
+                Unmatched bank transactions{" "}
+                {data.finance_activity.unmatched_bank}
+              </span>
+              <span>
+                Filed tax periods {data.finance_activity.filed_tax_periods}
+              </span>
+              <span>
+                {data.fx_summary?.complete
+                  ? "BDT COGS " + data.fx_summary.cogs
+                  : "BDT report needs dated FX rates"}
+              </span>
+              <button
+                onClick={() =>
+                  p.go("Commercial & Finance/financial-operations")
+                }
+              >
+                FX, tax & bank feeds
+              </button>
+            </div>
+          )}
           <Report
             rows={data.accounting}
             columns={[
@@ -1062,6 +1507,10 @@ function Analytics(p: Panel) {
               "inventory",
               "warehouse_value",
               "inventory_difference",
+              "wip",
+              "cogs",
+              "supplier_credits",
+              "filed_tax_balance",
               "balance_check",
             ]}
           />

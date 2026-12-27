@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 from pydantic import Field
 from sqlalchemy import JSON, Column, Integer, Table, select
 
+import finance_ops
 import gateway
 import ledger
 import merch
@@ -110,6 +111,16 @@ class SupplierBill(Model):
     quantity: Amount
     event_date: date
     due: date
+    tax_code: Short | None = None
+
+
+class SupplierCredit(Model):
+    kind: Literal["Supplier credit note"]
+    bill: Positive
+    reference: Short
+    amount: Amount
+    event_date: date
+    reason: Short
 
 
 class SupplierPayment(Model):
@@ -174,6 +185,7 @@ class Write(Model):
         | Adjustment
         | MaterialReturn
         | SupplierBill
+        | SupplierCredit
         | SupplierPayment
         | Reserve
         | Issue
@@ -199,6 +211,7 @@ for model in (
     Adjustment,
     MaterialReturn,
     SupplierBill,
+    SupplierCredit,
     SupplierPayment,
     Reserve,
     Issue,
@@ -220,6 +233,7 @@ PROC = {
     "Stock adjustment",
     "Material return",
     "Supplier bill",
+    "Supplier credit note",
     "Supplier payment",
     "Stock reservation",
     "Material issue",
@@ -361,7 +375,7 @@ def production_actuals(c, orders):
     return result
 
 
-def warehouse_action(user, v, rows, warehouse):
+def warehouse_action(c, user, v, rows, warehouse):
     if isinstance(v, Transfer):
         require(
             v.receipt in warehouse.lots
@@ -412,6 +426,19 @@ def warehouse_action(user, v, rows, warehouse):
             and v.bin in warehouse.bins,
             "Return quantity exceeds this issued lot, or bin is invalid",
         )
+        issue = by_id(rows, v.issue, "Material issue")
+        reservation = by_id(rows, issue["reservation"], "Stock reservation")
+        lot = warehouse.lots[v.receipt]
+        remaining = ledger.wip_balance(
+            ledger.entries(c, rows, warehouse),
+            reservation["order"],
+            reservation["line"],
+            today(),
+        )
+        require(
+            v.quantity * D(lot["unit_price"]) <= remaining[lot["currency"]],
+            "Return exceeds remaining WIP. Review posted shipment costs.",
+        )
         extra = {}
     elif isinstance(v, SupplierBill):
         receipt = by_id(rows, v.receipt, "Goods receipt")
@@ -436,23 +463,56 @@ def warehouse_action(user, v, rows, warehouse):
             "supplier": lot["supplier"],
             "currency": lot["currency"],
             "amount": str(v.quantity * D(lot["unit_price"])),
-        }
-    elif isinstance(v, SupplierPayment):
-        bill = by_id(rows, v.bill, "Supplier bill")
-        paid = sum(
-            (
-                D(r["amount"])
-                for r in rows
-                if r["kind"] == v.kind and r["bill"] == v.bill
+            **finance_ops.tax_fields(
+                c,
+                v.tax_code,
+                v.quantity * D(lot["unit_price"]),
+                lot["currency"],
+                str(v.event_date),
+                "input",
             ),
-            D(0),
-        )
+        }
+    elif isinstance(v, (SupplierPayment, SupplierCredit)):
+        bill = by_id(rows, v.bill, "Supplier bill")
+        movements = [
+            r
+            for r in rows
+            if r["kind"] in ("Supplier payment", "Supplier credit note")
+            and r["bill"] == v.bill
+        ]
+        paid = sum((D(r.get("gross", r["amount"])) for r in movements), D(0))
         require(
-            v.amount > 0 and paid + v.amount <= D(bill["amount"]),
-            "Payment exceeds bill balance",
+            v.amount > 0 and str(v.event_date) >= bill["event_date"],
+            "Enter a positive amount and a date on or after the bill",
         )
-        require(str(v.event_date) >= bill["event_date"], "Payment cannot precede bill")
         extra = {"supplier": bill["supplier"], "currency": bill["currency"]}
+        if isinstance(v, SupplierCredit):
+            credits = [r for r in movements if r["kind"] == "Supplier credit note"]
+            prior = sum((D(r["amount"]) for r in credits), D(0))
+            require(
+                prior + v.amount <= D(bill["amount"]),
+                "Credit exceeds original net bill",
+            )
+            if bill.get("tax_code"):
+                finance_ops.tax_open(
+                    ledger.manual_rows(c), bill["currency"], str(v.event_date)
+                )
+                tax = (
+                    D(bill["tax"]) * (prior + v.amount) / D(bill["amount"])
+                ).quantize(
+                    D(1).scaleb(-bill["tax_decimals"]), rounding="ROUND_HALF_UP"
+                ) - sum((D(r["tax"]) for r in credits), D(0))
+                extra.update(
+                    tax_code=bill["tax_code"],
+                    tax_direction="input",
+                    tax=str(tax),
+                    gross=str(v.amount + tax),
+                )
+        require(
+            paid + D(extra.get("gross", v.amount))
+            <= D(bill.get("gross", bill["amount"])),
+            "Payment or credit exceeds outstanding supplier balance",
+        )
     else:
         extra = {}
     require(
@@ -474,9 +534,12 @@ def warehouse_action(user, v, rows, warehouse):
 
 def supplier_balances(rows):
     paid = defaultdict(D)
+    credited = defaultdict(D)
     for row in rows:
         if row["kind"] == "Supplier payment":
             paid[row["bill"]] += D(row["amount"])
+        elif row["kind"] == "Supplier credit note":
+            credited[row["bill"]] += D(row.get("gross", row["amount"]))
     return [
         {
             "bill": r["revision"],
@@ -485,9 +548,14 @@ def supplier_balances(rows):
             "reference": r["reference"],
             "currency": r["currency"],
             "due": r["due"],
-            "amount": r["amount"],
+            "amount": r.get("gross", r["amount"]),
             "paid": str(paid[r["revision"]]),
-            "balance": str(D(r["amount"]) - paid[r["revision"]]),
+            "credited": str(credited[r["revision"]]),
+            "balance": str(
+                D(r.get("gross", r["amount"]))
+                - paid[r["revision"]]
+                - credited[r["revision"]]
+            ),
         }
         for r in rows
         if r["kind"] == "Supplier bill"
@@ -499,7 +567,15 @@ def save(c, u, body):
     v = body.data
     posted = (
         isinstance(
-            v, (Receipt, Adjustment, MaterialReturn, SupplierBill, SupplierPayment)
+            v,
+            (
+                Receipt,
+                Adjustment,
+                MaterialReturn,
+                SupplierBill,
+                SupplierCredit,
+                SupplierPayment,
+            ),
         )
         or v.kind == "Material issue"
     )
@@ -524,9 +600,17 @@ def save(c, u, body):
         if isinstance(v, Location):
             require(v.location not in warehouse.bins, "Bin already registered")
         elif isinstance(
-            v, (Transfer, Adjustment, MaterialReturn, SupplierBill, SupplierPayment)
+            v,
+            (
+                Transfer,
+                Adjustment,
+                MaterialReturn,
+                SupplierBill,
+                SupplierCredit,
+                SupplierPayment,
+            ),
         ):
-            extra = warehouse_action(u, v, rows, warehouse)
+            extra = warehouse_action(c, u, v, rows, warehouse)
         elif isinstance(v, Supplier):
             require(
                 not any(
@@ -638,6 +722,12 @@ def save(c, u, body):
                 )
                 purchase = by_id(rows, reservation["purchase"], "Purchase order")
                 target_order, target_line = reservation["order"], reservation["line"]
+                _, orderline = order_line(c, u, target_order, target_line)
+                require(
+                    orderline["counts"]["Shipped"]
+                    < orderline["confirmed"].get("qty", 0),
+                    "Cannot issue material to a fully shipped or unapproved order line",
+                )
                 need = bom_need(
                     c, target_order, target_line, purchase["item"], purchase["unit"]
                 )
@@ -1018,8 +1108,27 @@ def bi(c, u):
             )
             item["warehouse_value"] = str(value)
             item["inventory_difference"] = str(D(item["inventory"]) - value)
+    financial_rows = ledger.manual_rows(c) if books else []
+    matched = {r["transaction"] for r in financial_rows if r["kind"] == "Bank match"}
     return {
+        "finance_activity": {
+            "unmatched_bank": sum(
+                r["kind"] == "Bank transaction" and r["id"] not in matched
+                for r in financial_rows
+            ),
+            "filed_tax_periods": sum(r["kind"] == "Tax filing" for r in financial_rows),
+        }
+        if books
+        else None,
         "accounting": books["summary"] if books else [],
+        "fx_summary": finance_ops.fx_conversion(
+            ledger.entries(c, procurement, warehouse),
+            financial_rows,
+            "BDT",
+            today(),
+        )
+        if books
+        else None,
         "warehouse": warehouse.balances() if warehouse else [],
         "lines": entries,
         "factories": [
