@@ -133,8 +133,7 @@ async def guard(request, call_next):
         if (
             request.method != "POST"
             or not ident
-            or not os.getenv("NEON_BRANCH_ID")
-            or os.getenv("NEON_BRANCH") != "main"
+            or os.getenv("NEON_BRANCH_ID") != "br-small-rice-bs9vohjl"
         ):
             return Response(status_code=403)
         event = await request.json()
@@ -146,6 +145,11 @@ async def guard(request, call_next):
             or trigger.get("type") != "schedule"
         ):
             return Response(status_code=403)
+        # Native cron deliveries can use an internal Host. Only normalize it
+        # after verifying the Neon-only header, branch and schedule above.
+        request.scope["headers"] = [
+            (k, v) for k, v in request.scope["headers"] if k.lower() != b"host"
+        ] + [(b"host", os.environ["ERP_HOSTS"].split(",")[0].encode())]
         return await call_next(request)
     if request.method == "POST":
         if (
@@ -607,6 +611,7 @@ def inbox(
         "counts": counts,
         "account": mail.public_account(),
         "syncMinutes": 30 if os.getenv("NEON_BRANCH_ID") else 5,
+        "lastScheduledCheck": vault.read("lastScheduledCheck"),
         "hosts": mail.HOSTS,
         "google": mail.google_ready(),
         "cloud": gateway.config()["mail"],

@@ -23,7 +23,7 @@ env.update(
 from sqlalchemy import text
 
 import file_store
-from app import app, db, digest, mail, manager
+from app import app, db, digest, mail, manager, now, vault
 
 
 @app.post("/internal/scheduled")
@@ -34,7 +34,7 @@ def scheduled():
             return {"busy": True}
         digest.tick()
         result = mail.sync()
-        print("Scheduled mailbox and report check completed", flush=True)
+        vault.save("lastScheduledCheck", now())
     return {"ok": True, "checked": bool(result)}
 
 

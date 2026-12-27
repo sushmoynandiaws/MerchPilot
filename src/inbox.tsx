@@ -137,9 +137,12 @@ export function Inbox({
                     " · " +
                     (info.paused
                       ? "Sync paused"
-                      : `Read only · every ${box.syncMinutes || 5} minutes`)
+                      : `${info.allow_send ? "Manager-approved sending" : "Read only"} · every ${box.syncMinutes || 5} minutes`)
                   : id.demo ? "Connect a dedicated folder or try three sample emails." : "Connect a dedicated mailbox folder."}
               </small>
+              {admin && box.lastScheduledCheck && (
+                <div><small>Last scheduler check · {timestamp(box.lastScheduledCheck)}</small></div>
+              )}
             </div>
           </div>
           <div className="row">
