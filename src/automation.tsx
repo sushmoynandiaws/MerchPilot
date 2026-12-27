@@ -277,6 +277,10 @@ export function Automation(props: Props) {
                     await api("gateway/policy", {
                       documents: f.has("documents"),
                       mail: f.has("mail"),
+                      daily_attempts: Number(f.get("daily_attempts")),
+                      max_provider_attempts: Number(
+                        f.get("max_provider_attempts"),
+                      ),
                     });
                     await done("Routing preferences saved");
                   });
@@ -303,6 +307,32 @@ export function Automation(props: Props) {
                     defaultChecked={settings.mail}
                   />
                   Automatically process newly synced emails
+                </label>
+                <label>
+                  Attempt budget per rolling 24 hours
+                  <input
+                    type="number"
+                    name="daily_attempts"
+                    min={0}
+                    max={50000}
+                    defaultValue={settings.daily_attempts ?? 0}
+                    required
+                  />
+                </label>
+                <small>
+                  0 allows unlimited attempts. Recorded attempts in the last 24
+                  hours · {settings.attemptsLast24Hours ?? 0}
+                </small>
+                <label>
+                  Maximum provider attempts per request
+                  <input
+                    type="number"
+                    name="max_provider_attempts"
+                    min={1}
+                    max={8}
+                    defaultValue={settings.max_provider_attempts ?? 4}
+                    required
+                  />
                 </label>
                 <button disabled={busy} className="primary">
                   Save processing settings

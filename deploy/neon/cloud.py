@@ -32,10 +32,10 @@ def scheduled():
     with db.engine.begin() as c:
         if not c.scalar(text("select pg_try_advisory_xact_lock(413506711)")):
             return {"busy": True}
-        digest.tick()
+        reports_ok = digest.run_tick()
         result = mail.sync()
         vault.save("lastScheduledCheck", now())
-    return {"ok": True, "checked": bool(result)}
+    return {"ok": reports_ok, "checked": bool(result)}
 
 
 @app.post("/api/storage/check")

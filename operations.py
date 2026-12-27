@@ -427,6 +427,7 @@ def quality(orders, partners=None):
 class Message(Model):
     text: str = Field(min_length=1, max_length=58000)
     mail_id: int | None = None
+    mode: Literal["local", "cloud"] | None = None
 
 
 def classify(text, fields, warnings, orders, tags=None):
@@ -509,14 +510,25 @@ def assist(u, v):
         orders = u.orders(c)
         if v.mail_id:
             u.allow(u.full)
-            data = mail_sync.get_item(c, v.mail_id)
+            data = mail_sync.get_item(c, v.mail_id, refresh=True)
             text = data["text"]
             return {
                 **classify(text, data["fields"], list(data["warnings"]), orders),
                 "mode": data["mode"],
                 "fields": data["fields"],
+                "source": {
+                    "mail": data["id"],
+                    "status": data["status"],
+                    "kind": data["kind"],
+                    "linked": data["linked"],
+                },
             }
-    data = extract(v.text, "communication" if u.full else "rules")
+    if v.mode == "cloud":
+        u.allow(u.full)
+        require(
+            gateway.config()["documents"], "Cloud analysis is disabled in AI gateway."
+        )
+    data = extract(v.text, "communication" if u.full and v.mode != "local" else "rules")
     warnings = []
     mail_sync.screen_changes(v.text, data["fields"], warnings)
     return {

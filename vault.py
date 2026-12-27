@@ -5,11 +5,15 @@ import hashlib
 import json
 import os
 import secrets
+import time
+from contextlib import contextmanager
 from pathlib import Path
 from threading import RLock
 
 from cryptography.fernet import Fernet, InvalidToken
-from sqlalchemy import JSON, Column, String, Table, select
+from sqlalchemy import JSON, Column, Integer, String, Table, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 import store
 from domain import ROLES, require
@@ -20,7 +24,45 @@ config = Table(
     Column("name", String, primary_key=True),
     Column("value", JSON, nullable=False),
 )
+leases = Table(
+    "job_leases",
+    store.meta,
+    Column("name", String, primary_key=True),
+    Column("owner", String, nullable=False),
+    Column("until", Integer, nullable=False),
+)
 mutex = RLock()
+
+
+@contextmanager
+def exclusive_job(name, required=True):
+    owner = secrets.token_hex(16)
+    start = int(time.time())
+    with store.engine.begin() as c:
+        insert = pg_insert if c.dialect.name == "postgresql" else sqlite_insert
+        c.execute(
+            insert(leases).values(name=name, owner="", until=0).on_conflict_do_nothing()
+        )
+        claimed = (
+            c.execute(
+                leases.update()
+                .where(leases.c.name == name, leases.c.until <= start)
+                .values(owner=owner, until=start + 1800)
+            ).rowcount
+            == 1
+        )
+    if not claimed and required:
+        raise RuntimeError("Another mailbox operation is running. Try again shortly.")
+    try:
+        yield claimed
+    finally:
+        if claimed:
+            with store.engine.begin() as c:
+                c.execute(
+                    leases.update()
+                    .where(leases.c.name == name, leases.c.owner == owner)
+                    .values(owner="", until=0)
+                )
 
 
 def read(name, default=None):
@@ -31,10 +73,13 @@ def read(name, default=None):
 
 def save(name, value):
     with mutex, store.engine.begin() as c:
-        if not c.execute(
-            config.update().where(config.c.name == name).values(value=value)
-        ).rowcount:
-            c.execute(config.insert().values(name=name, value=value))
+        insert = pg_insert if c.dialect.name == "postgresql" else sqlite_insert
+        stmt = insert(config).values(name=name, value=value)
+        c.execute(
+            stmt.on_conflict_do_update(
+                index_elements=["name"], set_={"value": stmt.excluded.value}
+            )
+        )
 
 
 def cipher():

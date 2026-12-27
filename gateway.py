@@ -67,6 +67,8 @@ class RouteOp(Model):
 class Policy(Model):
     documents: bool
     mail: bool
+    daily_attempts: int | None = Field(default=None, ge=0, le=50000)
+    max_provider_attempts: int | None = Field(default=None, ge=1, le=8)
 
 
 def config():
@@ -125,6 +127,11 @@ def latest(c, item):
 def public(days=1, manager=False):
     conf = config()
     with store.engine.connect() as c:
+        charged_attempts = c.scalar(
+            select(func.count())
+            .select_from(activity)
+            .where(stamp >= cutoff(1), info["purpose"].as_string().not_in(checks))
+        )
         for item in conf["items"]:
             key = item.pop("key")
             item.pop("fingerprint", None)
@@ -181,6 +188,7 @@ def public(days=1, manager=False):
         "activity": recent,
         "totals": [dict(row) for row in totals],
         "days": days,
+        "attemptsLast24Hours": charged_attempts,
         "providers": BASES,
         "ollama": bool(os.getenv("OLLAMA_MODEL")),
     }
@@ -197,12 +205,34 @@ def start_call(item, purpose, trace, probe):
         "result": running,
     }
     with store.engine.begin() as c:
+        limit = item.get("daily_attempts", 0)
         if not probe:
+            if c.dialect.name == "postgresql" and limit:
+                c.execute(
+                    text_sql(
+                        "select pg_advisory_xact_lock(hashtext('merchpilot-ai-budget'))"
+                    )
+                )
             if c.dialect.name == "postgresql":
                 c.execute(
                     text_sql("select pg_advisory_xact_lock(hashtext(:key))"),
                     {"key": item["id"]},
                 )
+            if (
+                limit
+                and c.scalar(
+                    select(func.count())
+                    .select_from(activity)
+                    .where(
+                        stamp >= cutoff(1), info["purpose"].as_string().not_in(checks)
+                    )
+                )
+                >= limit
+            ):
+                trace.append(
+                    dict(attempt, result="Attempt budget reached", skipped=True)
+                )
+                return None, None
             last, active = latest(c, item)
             reason = (
                 "Cooling down"
@@ -551,7 +581,7 @@ def set_policy(p):
         require(
             cfg["items"] or not (p.documents or p.mail), "Add a verified route first"
         )
-        cfg.update(documents=p.documents, mail=p.mail)
+        cfg.update(p.model_dump(exclude_none=True))
         persist(cfg)
 
 
@@ -565,18 +595,29 @@ def route(text, purpose="documents", skip=False, trace=None):
     ):
         return {}, ""
     items = cfg["items"][int(skip) :]
+    trace = [] if trace is None else trace
+    limit = cfg.get("max_provider_attempts", 4)
+    daily_limit = cfg.get("daily_attempts", 0)
+    used = 0
     if not items:
         return {}, "No eligible provider"
     if not capacity.acquire(blocking=False):
         return {}, "Gateway busy"
     try:
         for i, item in enumerate(items):
+            if used >= limit:
+                return {}, "Provider attempt limit reached"
+            length = len(trace)
             out = generate(
-                item,
+                item | {"daily_attempts": daily_limit},
                 text,
                 "Fallback test" if skip and purpose != "benchmark" else purpose,
                 trace=trace,
             )
+            if len(trace) > length and trace[-1]["result"] == "Attempt budget reached":
+                return {}, "Rolling 24-hour attempt budget reached"
+            if len(trace) == length or not trace[-1].get("skipped"):
+                used += 1
             if out:
                 return out, item["provider"] + " / " + item["model"] + (
                     " · backup" if i or skip else ""

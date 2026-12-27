@@ -399,7 +399,10 @@ export function Work(props: Props) {
   }, [screen, title, busy]);
   const save = (path: string, b: Values, msg: string, toOrder = false) =>
     run(async () => {
-      const v = await api(path, b);
+      const v = await api(path, b).catch(async (error) => {
+        if (path.startsWith("outbox/")) await reload();
+        throw error;
+      });
       dialog();
       const fresh = await reload();
       notify(msg);
@@ -1487,13 +1490,15 @@ function Assistant(p: Panel) {
         ? "PO-7801 · We confirm 1,000 pieces. Delivery on 2027-03-25 is subject to fabric availability. Please confirm the size breakdown."
         : "",
     ),
-    [result, set] = useState<Values>();
+    [result, set] = useState<Values>(),
+    [mode, selectMode] = useState("local");
   const analyze = (mail_id?: number) =>
     p.run(async () =>
       set(
         await api("assistant", {
           text: mail_id ? "Imported message" : text,
           mail_id,
+          mode,
         }),
       ),
     );
@@ -1541,11 +1546,21 @@ function Assistant(p: Panel) {
           <div className="between">
             <small>
               {mid
-                ? "Using the imported email and its existing suggestions."
-                : p.w.cloud
-                  ? "Analysis can send text to your configured providers."
-                  : "Cloud processing off · local analysis"}
+                ? "Using saved suggestions and current order evidence."
+                : mode === "cloud"
+                  ? "Message text will be sent to a configured provider."
+                  : "Local analysis"}
             </small>
+            {!mid && p.w.cloud && (
+              <select
+                aria-label="Analysis mode"
+                value={mode}
+                onChange={(e) => selectMode(e.target.value)}
+              >
+                <option value="local">Local analysis</option>
+                <option value="cloud">Cloud analysis</option>
+              </select>
+            )}
             <button
               disabled={p.busy || !text.trim()}
               className="primary"
@@ -1562,7 +1577,14 @@ function Assistant(p: Panel) {
           <section className="card">
             <div className="heading">
               <h2>Source review</h2>
-              <small>{result.mode}</small>
+              <small>
+                {result.mode}
+                {result.source &&
+                  " · Mail #" +
+                    result.source.mail +
+                    " · " +
+                    result.source.status}
+              </small>
             </div>
             <div className="pad stack">
               <div className="row">
@@ -1633,7 +1655,30 @@ function Assistant(p: Panel) {
                 <Check /> {x}
               </div>
             ))}
-            <div>
+            <div className="row">
+              {result.source?.status === "Pending" &&
+                p.can &&
+                result.oid &&
+                result.line != null && (
+                  <button
+                    onClick={() => {
+                      const order = p.d.orders.find((o) => o.id === result.oid);
+                      if (order)
+                        p.showModal("Add evidence", {
+                          order,
+                          i: result.line,
+                          mail: {
+                            id: result.source.mail,
+                            text,
+                            kind: result.source.kind,
+                            fields: result.fields,
+                          },
+                        });
+                    }}
+                  >
+                    Review as evidence
+                  </button>
+                )}
               <button onClick={() => p.go("Follow-ups")}>
                 Go to follow-ups <ArrowRight />
               </button>
@@ -1647,7 +1692,8 @@ function Assistant(p: Panel) {
 
 function Outbox({ p, rows }: { p: Panel; rows: Values[] }) {
   const { manager, id, dialog, title, Modal, save, w, busy } = p;
-  const [v, pick] = useState<Values>({});
+  const [selected, pick] = useState<number>();
+  const v = rows.find((x) => x.id === selected);
   const [filter, choose] = useState(
     location.hash.endsWith("/drafts") ? "Pending" : "All",
   );
@@ -1710,7 +1756,7 @@ function Outbox({ p, rows }: { p: Panel; rows: Values[] }) {
                   )}
                   <button
                     onClick={() => {
-                      pick(x);
+                      pick(x.id);
                       dialog("Delivery review");
                     }}
                   >
@@ -1730,7 +1776,7 @@ function Outbox({ p, rows }: { p: Panel; rows: Values[] }) {
               ? "External delivery requires manager approval."
               : "Delivery offline · enable sending when connecting Gmail or configure server SMTP."}
       </footer>
-      {title === "Delivery review" && (
+      {title === "Delivery review" && v && (
         <Modal title={title} close={dialog}>
           <h2>{v.subject}</h2>
           <pre>{v.text}</pre>
@@ -1792,6 +1838,39 @@ function Outbox({ p, rows }: { p: Panel; rows: Values[] }) {
               </button>
             </form>
           )}
+          {v.resolution && <p>Delivery evidence · {v.resolution}</p>}
+          {manager &&
+            !id.demo &&
+            ["Check delivery", "Sending"].includes(v.status) && (
+              <form
+                className="stack"
+                onSubmit={(e) => {
+                  const a = form(e);
+                  save(
+                    "outbox/" + v.id,
+                    { action: a.action, reason: a.reason },
+                    "Delivery reconciled",
+                  );
+                }}
+              >
+                <label>
+                  Resolution
+                  <select name="action">
+                    <option value="confirm delivered">
+                      Confirmed delivered
+                    </option>
+                    <option value="confirm undelivered">
+                      Confirmed not sent
+                    </option>
+                  </select>
+                </label>
+                <label>
+                  Sent folder or mail log evidence
+                  <input name="reason" required maxLength={300} />
+                </label>
+                <button disabled={busy}>Record delivery result</button>
+              </form>
+            )}
           {manager && ["Pending", "Approved"].includes(v.status) && (
             <button
               disabled={busy}
@@ -2030,6 +2109,21 @@ function Follow(p: Panel) {
 function Reports(p: Panel) {
   const { manager, w, save, busy, id } = p;
   const s = w.schedule;
+  const [scheduleState, setScheduleState] = useState<Values>();
+  useEffect(() => {
+    if (!manager) return;
+    let active = true;
+    api("schedule")
+      .then((data) => {
+        if (active) setScheduleState(data);
+      })
+      .catch(() => {
+        if (active) setScheduleState(undefined);
+      });
+    return () => {
+      active = false;
+    };
+  }, [manager, w]);
   return (
     <>
       {id.full ? (
@@ -2056,12 +2150,29 @@ function Reports(p: Panel) {
                 "Period comparison",
                 "Actions by owner",
                 "Production gaps",
+                "Data exceptions",
               ].map((x) => (
                 <span key={x} className="chip">
                   <Check /> {x}
                 </span>
               ))}
             </div>
+            {manager && scheduleState && (
+              <div className="facts">
+                <span>
+                  Latest scheduled snapshot · {scheduleState.latest || "None"}
+                </span>
+                <span>
+                  Last due check ·{" "}
+                  {scheduleState.checked.at
+                    ? timestamp(scheduleState.checked.at)
+                    : "Waiting"}
+                </span>
+                {scheduleState.checked.error && (
+                  <span role="status">{scheduleState.checked.error}</span>
+                )}
+              </div>
+            )}
             {manager ? (
               <form
                 key={JSON.stringify(s)}
@@ -2173,7 +2284,23 @@ function Security(p: Panel) {
     [v, pick] = useState<Values>({}),
     [secret, show] = useState(""),
     [q, set] = useState(""),
-    [skip, move] = useState(0);
+    [skip, move] = useState(0),
+    [sessionRows, setSessions] = useState<Values[]>([]);
+  const sessions = () => api("sessions").then(setSessions);
+  useEffect(() => {
+    if (tab !== "Account") return;
+    let active = true;
+    api("sessions")
+      .then((rows) => {
+        if (active) setSessions(rows);
+      })
+      .catch((e) => {
+        if (active) p.notify(e.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [tab, id.login]);
   useEffect(() => {
     if (!manager) return;
     let active = true;
@@ -2241,6 +2368,34 @@ function Security(p: Panel) {
                 ? "All buyers in this workspace"
                 : "Only assigned buyers are visible."}
           </p>
+          <div className="entry stack">
+            <h2>Active sessions</h2>
+            {sessionRows.map((row) => (
+              <div className="between" key={row.key}>
+                <span>
+                  {row.current ? "This session" : "Other session"} · Started{" "}
+                  {timestamp(row.created)}
+                </span>
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    run(async () => {
+                      const result = await api("sessions/revoke", {
+                        key: row.key,
+                      });
+                      if (result.current) {
+                        location.replace("/?login");
+                        return;
+                      }
+                      await sessions();
+                    })
+                  }
+                >
+                  {row.current ? "Sign out" : "Revoke session"}
+                </button>
+              </div>
+            ))}
+          </div>
           <div className="entry stack">
             <h2>
               Authenticator app{" "}

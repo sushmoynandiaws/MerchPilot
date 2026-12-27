@@ -41,7 +41,9 @@ export function Inbox({
     [selected, choose] = useState<number>(),
     [item, read] = useState<Values>(),
     [error, fail] = useState(""),
-    [tick, bump] = useState(0);
+    [tick, bump] = useState(0),
+    [query, search] = useState(""),
+    [term, applySearch] = useState("");
   const info = box.account,
     items: Values[] = box.items,
     mid = items.some((m) => m.id === selected) ? selected : items[0]?.id;
@@ -55,12 +57,24 @@ export function Inbox({
     bump((t) => t + 1);
   };
   useEffect(() => {
-    const t = setInterval(() => bump((n) => n + 1), 30000);
+    const t = setInterval(() => {
+      if (!document.hidden) bump((n) => n + 1);
+    }, 30000);
     return () => clearInterval(t);
   }, []);
   useEffect(() => {
+    const timer = setTimeout(() => {
+      applySearch(query);
+      page(0);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [query]);
+  useEffect(() => {
     let active = true;
-    api("mail?status=" + status + "&offset=" + offset)
+    api(
+      "mail?" +
+        new URLSearchParams({ status, offset: String(offset), q: term }),
+    )
       .then((data) => {
         if (active) {
           if (offset && !data.items.length) {
@@ -78,10 +92,9 @@ export function Inbox({
     return () => {
       active = false;
     };
-  }, [status, offset, settings, tick]);
+  }, [status, offset, settings, tick, term]);
   useEffect(() => {
     let active = true;
-    read(undefined);
     if (mid)
       api("mail/" + mid)
         .then((v) => {
@@ -93,7 +106,7 @@ export function Inbox({
     return () => {
       active = false;
     };
-  }, [mid, settings]);
+  }, [mid, settings, tick]);
   const run = (path: string) =>
     work(async () => {
       try {
@@ -138,10 +151,16 @@ export function Inbox({
                     (info.paused
                       ? "Sync paused"
                       : `${info.allow_send ? "Manager-approved sending" : "Read only"} · every ${box.syncMinutes || 5} minutes`)
-                  : id.demo ? "Connect a dedicated folder or try three sample emails." : "Connect a dedicated mailbox folder."}
+                  : id.demo
+                    ? "Connect a dedicated folder or try three sample emails."
+                    : "Connect a dedicated mailbox folder."}
               </small>
               {admin && box.lastScheduledCheck && (
-                <div><small>Last scheduler check · {timestamp(box.lastScheduledCheck)}</small></div>
+                <div>
+                  <small>
+                    Last scheduler check · {timestamp(box.lastScheduledCheck)}
+                  </small>
+                </div>
               )}
             </div>
           </div>
@@ -236,6 +255,17 @@ export function Inbox({
         {info.error && <p role="alert">{info.error}</p>}
       </section>
       <section className="card">
+        <div className="heading">
+          <input
+            type="search"
+            aria-label="Search mailbox"
+            placeholder="Subject or sender"
+            value={query}
+            maxLength={120}
+            onChange={(e) => search(e.target.value)}
+          />
+          {term && <small>{box.matches ?? 0} matches</small>}
+        </div>
         <div className="tabs">
           {["Pending", "Linked", "Dismissed"].map((s) => (
             <button
@@ -254,7 +284,9 @@ export function Inbox({
             </span>
             <h2>
               {status === "Pending"
-                ? "No mail waiting for review"
+                ? term
+                  ? "No matching pending mail"
+                  : "No mail waiting for review"
                 : "No " + status.toLowerCase() + " messages"}
             </h2>
             <p>
@@ -289,14 +321,17 @@ export function Inbox({
                   </div>
                 </button>
               ))}
-              {box.counts[status] > 25 && (
+              {(box.matches ?? box.counts[status]) > 25 && (
                 <footer>
                   <button disabled={!offset} onClick={() => page(offset - 25)}>
                     <ChevronLeft />
                   </button>
                   {offset + 1}–{offset + items.length}
                   <button
-                    disabled={offset + items.length >= box.counts[status]}
+                    disabled={
+                      offset + items.length >=
+                      (box.matches ?? box.counts[status])
+                    }
                     onClick={() => page(offset + 25)}
                   >
                     <ChevronRight />
@@ -437,6 +472,14 @@ export function Inbox({
                 {item.status !== "Pending" && (
                   <p>
                     {item.status} by {item.by} · {timestamp(item.acted)}{" "}
+                    {item.inquiry && (
+                      <button
+                        className="link"
+                        onClick={() => go("Inquiries/record/" + item.inquiry)}
+                      >
+                        Open Inquiry
+                      </button>
+                    )}
                     {linked && (
                       <button className="link" onClick={() => detail(linked)}>
                         {linked.code}

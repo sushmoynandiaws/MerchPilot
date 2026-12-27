@@ -19,6 +19,14 @@ test("mailbox to human review and AI sandbox", async ({ page }) => {
   await page.screenshot({ path: "test-results/mailbox.png" });
   await button("Load sample mail").click();
   await expect(page.locator(".letter")).toHaveCount(3);
+  const search = page.getByRole("searchbox", { name: "Search mailbox" });
+  await search.fill("Fabric specification");
+  await expect(page.locator(".letter")).toHaveCount(1);
+  await expect(page.locator(".letter").first()).toContainText(
+    "Fabric specification",
+  );
+  await search.fill("");
+  await expect(page.locator(".letter")).toHaveCount(3);
   await page.getByRole("button", { name: /Fabric specification/ }).click();
   await button("Review & link").click();
   const modal = page.getByRole("dialog");
@@ -98,6 +106,9 @@ test("manager protects the test workspace, signs back in and opens both connecti
   await expect(page.getByRole("dialog")).toContainText("Gemini");
   await button("Close").click();
   await button("Security").click();
+  await expect(
+    page.getByRole("heading", { name: "Active sessions" }),
+  ).toBeVisible();
   await button("Employees").click();
   await button("New employee").click();
   await page.locator('dialog input[name="login"]').fill("floor-test");

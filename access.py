@@ -21,6 +21,14 @@ employees = Table(
     Column("info", JSON),
     Column("credential", JSON),
 )
+sessions = Table(
+    "workspace_sessions",
+    db.meta,
+    Column("key", String, primary_key=True),
+    Column("login", String, index=True, nullable=False),
+    Column("created", String, nullable=False),
+    Column("expires", Integer, index=True, nullable=False),
+)
 journal = Table(
     "activity",
     db.meta,
@@ -36,6 +44,64 @@ roles = {
     "Production": "assistant",
 }
 attempts = {}
+
+
+def start_session(user, previous=None):
+    token = secrets.token_urlsafe(32)
+    stamp = int(time.time())
+    with db.engine.begin() as c:
+        c.execute(sessions.delete().where(sessions.c.expires <= stamp))
+        if previous:
+            c.execute(
+                sessions.delete().where(sessions.c.key == vault.fingerprint(previous))
+            )
+        c.execute(
+            sessions.insert().values(
+                key=vault.fingerprint(token),
+                login=user.login,
+                created=now(),
+                expires=stamp + 28800,
+            )
+        )
+    return token
+
+
+def session_valid(login, token):
+    if not token:
+        return False
+    with db.engine.connect() as c:
+        return bool(
+            c.scalar(
+                select(sessions.c.key).where(
+                    sessions.c.key == vault.fingerprint(token),
+                    sessions.c.login == login,
+                    sessions.c.expires > int(time.time()),
+                )
+            )
+        )
+
+
+def active_sessions(user, token):
+    with db.engine.connect() as c:
+        rows = c.execute(
+            select(sessions)
+            .where(
+                sessions.c.login == user.login, sessions.c.expires > int(time.time())
+            )
+            .order_by(sessions.c.created.desc())
+        )
+        return [
+            dict(r._mapping, current=r.key == vault.fingerprint(token)) for r in rows
+        ]
+
+
+def revoke_session(user, key):
+    with db.engine.begin() as c:
+        return c.execute(
+            sessions.delete().where(
+                sessions.c.key == key, sessions.c.login == user.login
+            )
+        ).rowcount
 
 
 def audit(actor, event, status=200):

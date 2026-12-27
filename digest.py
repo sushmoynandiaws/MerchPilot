@@ -6,13 +6,14 @@ import re
 import smtplib
 import ssl
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from typing import Literal
 
 from pydantic import Field
 from sqlalchemy import JSON, Column, Integer, String, Table, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 import access
 import advanced
@@ -21,7 +22,7 @@ import reports
 import store as db
 import vault
 from domain import DHAKA, Model, now, require, today
-from operations import compose, pipeline, worklist
+from operations import compose, pipeline, quality, worklist
 
 outbox = Table(
     "outbox",
@@ -66,7 +67,10 @@ class Letter(Model):
 
 
 class Decision(Model):
-    action: Literal["send", "dismiss", "approve"]
+    action: Literal[
+        "send", "dismiss", "approve", "confirm delivered", "confirm undelivered"
+    ]
+    reason: str = Field(default="", max_length=300)
     recipient: str = Field(default="", max_length=254)
 
 
@@ -142,6 +146,13 @@ def draft(c, u, body):
     return dict(compose(order, item, body.ai), version=order["version"])
 
 
+def enqueue(c, **values):
+    insert = pg_insert if c.dialect.name == "postgresql" else sqlite_insert
+    return c.execute(
+        insert(outbox).values(**values).on_conflict_do_nothing(index_elements=["slot"])
+    ).rowcount
+
+
 def queue(c, u, body):
     u.edit()
     order, item = issue(c, u, body.item)
@@ -158,14 +169,18 @@ def queue(c, u, body):
         "version": order["version"],
         "owner": item["owner"],
     }
-    c.execute(
-        outbox.insert().values(
+    slot = "follow-up " + body.item + " v" + str(body.version)
+    require(
+        enqueue(
+            c,
+            slot=slot,
             kind="Follow-up",
             buyer=order["buyer"],
             info=info,
             status="Pending",
             sheets={},
-        )
+        ),
+        "A reminder already exists for this action and order revision.",
     )
 
 
@@ -201,13 +216,32 @@ def book(c, u, rid):
 
 def decide(u, rid, v):
     u.allow(u == "manager")
-    state = {"approve": "Approved", "dismiss": "Dismissed", "send": "Sending"}[v.action]
+    state = {
+        "approve": "Approved",
+        "dismiss": "Dismissed",
+        "send": "Sending",
+        "confirm delivered": "Sent",
+        "confirm undelivered": "Dismissed",
+    }[v.action]
     with db.engine.begin() as c:
         row = c.execute(select(outbox).where(outbox.c.id == rid)).first()
         require(row, "Unknown draft")
         if v.action == "send":
             require(row.status == "Approved", "Approve before sending")
             require(configured(), "Configure SMTP before sending")
+        elif v.action.startswith("confirm "):
+            require(
+                row.status == "Check delivery"
+                or (
+                    row.status == "Sending"
+                    and row.info.get("acted", "")
+                    <= (datetime.now(DHAKA) - timedelta(minutes=15))
+                    .astimezone(UTC)
+                    .isoformat()
+                ),
+                "Wait for delivery to finish, or reconcile an uncertain delivery.",
+            )
+            require(v.reason, "Enter the evidence from the sent folder or mail log.")
         elif v.action == "approve":
             require(row.status == "Pending", "Already reviewed")
         else:
@@ -215,7 +249,7 @@ def decide(u, rid, v):
                 row.status in ("Pending", "Approved"), "Cannot dismiss this message"
             )
         info = row.info
-        if row.kind == "Follow-up" and v.action != "dismiss":
+        if row.kind == "Follow-up" and v.action in ("approve", "send"):
             o, _ = issue(c, u, info["item"])
             require(
                 o["version"] == info["version"],
@@ -229,12 +263,20 @@ def decide(u, rid, v):
             require(
                 info["recipient"] == v.recipient, "Recipient changed. Refresh first."
             )
+        if v.action.startswith("confirm "):
+            info["resolution"] = v.reason
         info.update(acted=now(), actor=u.actor)
         if (
             c.execute(
                 outbox.update()
                 .where(outbox.c.id == rid, outbox.c.status == row.status)
-                .values(status=state, info=info)
+                .values(
+                    status=state,
+                    info=info,
+                    slot=None
+                    if state == "Dismissed" and row.kind == "Follow-up"
+                    else row.slot,
+                )
             ).rowcount
             != 1
         ):
@@ -247,7 +289,11 @@ def decide(u, rid, v):
         else:
             state = "Sent"
         with db.engine.begin() as c:
-            c.execute(outbox.update().where(outbox.c.id == rid).values(status=state))
+            c.execute(
+                outbox.update()
+                .where(outbox.c.id == rid, outbox.c.status == "Sending")
+                .values(status=state)
+            )
         require(
             state == "Sent",
             "Unable to confirm delivery. Check your sent folder before creating another draft.",
@@ -315,6 +361,10 @@ def build(c, orders, end, days, inquiries):
                         "Owner": o["owner"],
                     }
                 )
+    masters = db.partner_rows(c)
+    checks, _ = reports.dataset(
+        "Data exceptions", orders, (), start, end_date, quality(orders, masters)
+    )
     details = reports.rows(orders, events, start, end_date)
     summary = f"{start} to {end_date} • Dhaka\n\n{len(orders)} orders in view. {len(todo)} open actions, including {sum(late.values())} overdue.\n{current['Packing']:,} pieces packed and {current['Shipped']:,} shipped during this period. Previous period shipped {previous['Shipped']:,}.\n{len(short)} lines still need packing or quantity approval."
     return summary, {
@@ -322,6 +372,7 @@ def build(c, orders, end, days, inquiries):
         "Open actions by owner": owner_rows,
         "Production gaps": short,
         "Monitoring": details,
+        "Data exceptions": checks,
     }
 
 
@@ -341,14 +392,32 @@ def generate(days, u, slot=None):
             "subject": f"MerchPilot {kind} • {end}",
             "text": summary,
             "recipient": config["recipient"],
+            "periodEnd": end.isoformat(),
+            "periodDays": days,
+            "scheduledSlot": slot,
         }
-        c.execute(
-            outbox.insert().values(
-                slot=slot, kind=kind, status="Pending", info=info, sheets=sheets
-            )
+        created = enqueue(
+            c, slot=slot, kind=kind, status="Pending", info=info, sheets=sheets
         )
-    if slot:
+    if slot and created:
         access.audit("Scheduler", slot)
+
+
+def schedule_state():
+    cfg = vault.read("schedule", default_schedule)
+    checked = vault.read("reportCheck", {})
+    with db.engine.connect() as c:
+        latest = c.execute(
+            select(outbox.c.slot, outbox.c.info)
+            .where(outbox.c.slot.is_not(None), outbox.c.kind.in_(("Daily", "Weekly")))
+            .order_by(outbox.c.id.desc())
+            .limit(1)
+        ).first()
+    return {
+        "config": cfg,
+        "checked": checked,
+        "latest": latest.slot if latest else None,
+    }
 
 
 def tick():
@@ -359,15 +428,29 @@ def tick():
     for key, days in [("daily", 1), ("weekly", 7)]:
         if cfg[key] and (days == 1 or dt.weekday() == cfg["weekday"]):
             generate(days, access.User("manager"), f"{key} {dt.date()}")
+    previous = vault.read("reportCheck", {})
+    if (cfg["daily"] or cfg["weekly"]) and (
+        previous.get("error") or previous.get("at", "")[:13] != now()[:13]
+    ):
+        vault.save("reportCheck", {"at": now(), "error": ""})
+
+
+def run_tick():
+    try:
+        tick()
+        return True
+    except Exception:  # noqa: BLE001 - keep other jobs running and avoid logging report contents
+        error = "Scheduled report failed. Check workspace storage."
+        logging.getLogger("uvicorn.error").warning(error)
+        try:
+            vault.save("reportCheck", {"at": now(), "error": error})
+        except Exception:  # noqa: BLE001 - storage may be unavailable
+            logging.getLogger("uvicorn.error").warning(
+                "Could not save the report scheduler status."
+            )
+        return False
 
 
 def poll(stop):
     while not stop.wait(30):
-        try:
-            tick()
-        except IntegrityError:
-            continue
-        except Exception:  # noqa: BLE001 - a storage failure must not terminate scheduled reporting
-            logging.getLogger("uvicorn.error").warning(
-                "Scheduled report failed. Check workspace storage."
-            )
+        run_tick()

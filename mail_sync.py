@@ -13,13 +13,12 @@ from email.message import EmailMessage
 from email.parser import BytesParser
 from email.utils import format_datetime, parseaddr, parsedate_to_datetime
 from html.parser import HTMLParser
-from threading import Lock
 from typing import Literal
 from urllib.parse import quote, urlencode
 
 import httpx
 from pydantic import Field, SecretStr
-from sqlalchemy import JSON, Column, Integer, String, Table, func, select
+from sqlalchemy import JSON, Column, Integer, String, Table, select
 from sqlalchemy.exc import IntegrityError
 
 import store
@@ -39,7 +38,6 @@ messages = Table(
     Column("actor", String),
     Column("acted", String),
 )
-sync_lock = Lock()
 HOSTS = {"Gmail": "imap.gmail.com"}
 if os.getenv("ERP_IMAP_HOST"):
     HOSTS["IMAP"] = os.environ["ERP_IMAP_HOST"]
@@ -225,46 +223,61 @@ def screen_changes(text, fields, warnings):
         )
 
 
+def source_match(text, sender, orders, masters):
+    oid, line, reason = match(text, orders)
+    verified = [
+        p for p in masters if p["contact"] and p["contact"].casefold() == sender
+    ]
+    if oid:
+        order = next(o for o in orders if o["id"] == oid)
+        # The order's original contact and the retained partner's contact are both relevant evidence.
+        canonical = store.canonical_partners(masters)
+        names = {}
+        for kind in ("Buyer", "Factory"):
+            original = order[kind.lower()]
+            names[kind] = {
+                original,
+                canonical.get((kind, original), {}).get("name", original),
+            }
+        verified = [p for p in verified if p["name"] in names[p["kind"]]]
+    kinds = {p["kind"] for p in verified}
+    kind = (
+        {"Buyer": "Buyer", "Factory": "Supplier"}.get(next(iter(kinds)))
+        if len(kinds) == 1
+        else None
+    )
+    return {"match": reason, "matched": oid, "line": line, "kind": kind}
+
+
+def match_orders(c):
+    return [
+        dict(r.body, id=r.id, code=f"GC-{r.id:03d}")
+        for r in c.execute(select(store.orders))
+    ]
+
+
+contact_mismatch = "Contact does not match this order. Confirm the source type."
+unverified_sender = "Unverified sender. Confirm the source type."
+
+
 def ingest(raw, account, source_id, demo=False):
     info, text, mid = parse(raw)
     uid = vault.fingerprint(account.casefold() + "|" + (mid or source_id))
     with store.engine.connect() as c:
         if c.scalar(select(messages.c.id).where(messages.c.uid == uid)):
             return False
-        orders = [
-            dict(r.body, id=r.id, code=f"GC-{r.id:03d}")
-            for r in c.execute(select(store.orders))
-        ]
-        partners = {
-            p.contact.casefold(): p.kind
-            for p in c.execute(select(store.partners))
-            if p.contact
-        }
-    oid, line, reason = match(text, orders)
-    kind = {"Buyer": "Buyer", "Factory": "Supplier"}.get(partners.get(info["sender"]))
-    if not kind:
-        info["warnings"].append("Unverified sender. Confirm the source type.")
+        match_info = source_match(
+            text, info["sender"], match_orders(c), store.partner_rows(c)
+        )
+    if not match_info["kind"]:
+        info["warnings"].append(
+            contact_mismatch if match_info["matched"] else unverified_sender
+        )
     analysis = extract(text, "rules" if demo else "mail")
     fields = analysis["fields"]
     screen_changes(text, fields, info["warnings"])
-    if oid:
-        row = next(o for o in orders if o["id"] == oid)
-        expected = row["buyer"] if kind == "Buyer" else row["factory"]
-        if kind:
-            with store.engine.connect() as c:
-                if not c.scalar(
-                    select(store.partners.c.id).where(
-                        store.partners.c.name == expected,
-                        func.lower(store.partners.c.contact) == info["sender"],
-                    )
-                ):
-                    info["warnings"].append("Contact does not match this order.")
-                    kind = None
     info.update(
-        match=reason,
-        matched=oid,
-        line=line,
-        kind=kind,
+        **match_info,
         mode=analysis["mode"],
         count=len(fields),
         demo=demo,
@@ -297,14 +310,35 @@ def summary(row):
     )
 
 
-def get_item(c, mid):
+def get_item(c, mid, refresh=False):
     row = c.execute(select(messages).where(messages.c.id == mid)).first()
     if not row:
         raise LookupError("No such message")
-    return {
-        **summary(row),
-        **(row.payload if row.info["demo"] else vault.unlock(row.payload)),
-    }
+    item = summary(row) | (
+        row.payload if row.info["demo"] else vault.unlock(row.payload)
+    )
+    if refresh and row.status == "Pending":
+        item.update(
+            source_match(
+                item["text"], item["sender"], match_orders(c), store.partner_rows(c)
+            )
+        )
+        item["warnings"] = [
+            w
+            for w in item["warnings"]
+            if w
+            not in (
+                unverified_sender,
+                contact_mismatch,
+                "Contact does not match this order.",
+                "Sender could not be verified for this order. Confirm the source type.",
+            )
+        ]
+        if not item["kind"]:
+            item["warnings"].append(
+                contact_mismatch if item["matched"] else unverified_sender
+            )
+    return item
 
 
 def claim(c, mid, actor, oid=None, status="Linked"):
@@ -377,12 +411,13 @@ def imap_batch(a):
         if not validity:
             raise ValueError("No UID validity")
         uid = str(int(validity))
-        cursor = a.get("cursor", 0) if a.get("validity") == uid else 0
+        if a.get("validity") != uid:
+            a.update(cursor=0, validity=uid)
+        cursor = a.get("cursor", 0)
         status, found = im.uid("search", None, "UID", f"{cursor + 1}:*")
         if status != "OK":
             raise ValueError("Cannot list messages")
         ids = sorted(int(v) for v in found[0].split() if int(v) > cursor)
-        a["validity"] = uid
         for n in ids[:BATCH] if cursor else ids[-BATCH:]:
             status, parts = im.uid("fetch", str(n), f"(BODY.PEEK[]<0.{LIMIT + 1}>)")
             if status != "OK":
@@ -477,7 +512,7 @@ def gmail_batch(a):
 
 
 def google_connect(code, callback, folder):
-    with sync_lock:
+    with vault.exclusive_job("mailbox"):
         require(not vault.read("account"), "Disconnect the existing account first")
         try:
             t = token(grant_type="authorization_code", code=code, redirect_uri=callback)
@@ -511,7 +546,7 @@ def google_connect(code, callback, folder):
 
 
 def connect(conn):
-    with sync_lock:
+    with vault.exclusive_job("mailbox"):
         require(not vault.read("account"), "Disconnect the existing account first")
         require(conn.provider in HOSTS, "IMAP provider not configured")
         pw = conn.password.get_secret_value()
@@ -549,6 +584,7 @@ def public_account():
             "error",
             "added",
             "skipped",
+            "duplicates",
             "next",
         )
         if k in a
@@ -556,23 +592,29 @@ def public_account():
 
 
 def sync(manual=False):
-    if not sync_lock.acquire(blocking=False):
-        if manual:
-            raise RuntimeError("Sync already running")
-        return
-    try:
+    if not manual:
+        account = vault.read("account")
+        if not account or account.get("paused") or account.get("next", 0) > time.time():
+            return None
+    with vault.exclusive_job("mailbox", required=manual) as claimed:
+        if not claimed:
+            return None
         a = vault.read("account")
         if not a or a.get("paused") or (not manual and a.get("next", 0) > time.time()):
             return
-        a.update(added=0, skipped=0, error="")
+        a.update(added=0, skipped=0, duplicates=0, error="")
         try:
             batch = gmail_batch if a["provider"] == "Google" else imap_batch
+            deadline = time.monotonic() + 100
             for key, raw in batch(a):
+                if time.monotonic() >= deadline:
+                    break
                 if not raw or len(raw) > LIMIT:
                     a["skipped"] += 1
                     continue
                 try:
-                    a["added"] += int(ingest(raw, a["email"], key))
+                    added = ingest(raw, a["email"], key)
+                    a["added" if added else "duplicates"] += 1
                 except (
                     ValueError,
                     TypeError,
@@ -588,8 +630,6 @@ def sync(manual=False):
         a.update(last=now(), next=int(time.time()) + (900 if a["error"] else 300))
         vault.save("account", a)
         return public_account()
-    finally:
-        sync_lock.release()
 
 
 def poll(stop):

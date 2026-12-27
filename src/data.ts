@@ -158,11 +158,14 @@ export async function api(path: string, body?: unknown, blob = false) {
   }
   if (
     body !== undefined &&
-    /^(orders|inquiries|plan|partners|letters|outbox|login|logout|import|excel|merch|mail|advanced|portal|carrier|ledger|finance-ops)(\/|$)/.test(
+    /^(orders|inquiries|plan|partners|letters|outbox|login|logout|import|excel|merch|mail|advanced|portal|carrier|ledger|finance-ops|gateway|schedule|brief|sessions)(\/|$)/.test(
       path,
     ) &&
     ![
       "merch/read",
+      "gateway/test",
+      "gateway/benchmark",
+      "gateway/models",
       "carrier/read",
       "merch/print",
       "excel/preview",

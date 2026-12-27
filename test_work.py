@@ -248,7 +248,10 @@ def test_scheduled_reports(c):
     url = "/api/brief/" + str(r["id"]) + "/download"
     wb = load_workbook(io.BytesIO(c.get(url).content))
     assert (
-        len(wb.worksheets) == 4 and r["status"] == "Pending" and "Previous" in r["text"]
+        len(wb.worksheets) == 5
+        and "Data exceptions" in wb.sheetnames
+        and r["status"] == "Pending"
+        and "Previous" in r["text"]
     )
     assert c.get("/api/activity?q=download").json()[0]["event"].endswith("download")
 

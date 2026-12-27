@@ -172,7 +172,7 @@ async def guard(request, call_next):
     path = request.url.path
     if path.startswith("/api/") and (
         request.method == "POST"
-        or path in ("/api/data", "/api/work", "/api/staff", "/api/gateway")
+        or path in ("/api/staff", "/api/sessions")
         or path.endswith(("/events", "/template", "/download", "/callback"))
         or path.startswith("/api/mail/")
         and path.split("/")[-1].isdigit()
@@ -254,7 +254,9 @@ def session(request: Request):
     epoch = access_data.get("epoch", "env" if passwords else "demo")
     result = {"role": None, "users": role_names(), "demo": epoch == "demo"}
     request.state.user = None
-    if request.session.get("epoch") == epoch:
+    if request.session.get("epoch") == epoch and access.session_valid(
+        request.session.get("login", ""), request.session.get("sid")
+    ):
         profile = access.profile(request.session.get("login", ""))
         if profile:
             u, version, _ = profile
@@ -283,8 +285,10 @@ def login(request: Request, body: Login):
     u, version, otp = access.authenticate(
         request, body.role, body.password, body.code, a, passwords
     )
+    sid = access.start_session(u, request.session.get("sid"))
     request.session.clear()
     request.session.update(
+        sid=sid,
         epoch=a.get("epoch", "env" if passwords else "demo"),
         login=u.login,
         version=version,
@@ -296,8 +300,29 @@ def login(request: Request, body: Login):
 @app.post("/api/logout")
 def logout(request: Request):
     session(request)
+    if request.state.user and request.session.get("sid"):
+        access.revoke_session(
+            request.state.user, vault.fingerprint(request.session["sid"])
+        )
     request.session.clear()
     return session(request)
+
+
+@app.get("/api/sessions")
+def active_sessions(request: Request, user=current_user):
+    return access.active_sessions(user, request.session["sid"])
+
+
+@app.post("/api/sessions/revoke")
+def revoke_session(body: dict[str, str], request: Request, user=current_user):
+    identity = body.get("key", "")
+    require(0 < len(identity) <= 100, "Choose a session")
+    current = identity == vault.fingerprint(request.session["sid"])
+    access.revoke_session(user, identity)
+    if current:
+        request.session.clear()
+    request.state.event = "Revoked workspace session"
+    return {"current": current}
 
 
 @app.get("/api/staff")
@@ -392,6 +417,9 @@ def workspace(c, user, orders, masters=None):
             )
     versions = [
         today(),
+        c.scalar(select(vault.config.c.value).where(vault.config.c.name == "schedule"))
+        if user == "manager"
+        else None,
         [
             (p["id"], p["version"])
             for p in masters
@@ -691,6 +719,7 @@ def secure(body: dict[str, str], request: Request, user=current_user):
     if not session(request)["demo"] or user != "manager":
         raise PermissionError("Only the demo manager can set up access")
     vault.protect(body)
+    access.revoke_session(user, vault.fingerprint(request.session["sid"]))
     request.session.clear()
     return {"ok": True}
 
@@ -775,26 +804,36 @@ def inbox(
     user=current_user,
     offset: int = 0,
     status: Literal["Pending", "Linked", "Dismissed"] = "Pending",
+    q: str = "",
 ):
     user.allow(user.full)
     table = mail.messages
     columns = [col for col in table.c if col.name != "payload"]
+    query = select(*columns).where(table.c.status == status)
+    term = q.strip()[:120]
+    if term:
+        query = query.where(
+            table.c.info["subject"].as_string().icontains(term, autoescape=True)
+            | table.c.info["sender"].as_string().icontains(term, autoescape=True)
+        )
     with db.engine.connect() as c:
+        matches = (
+            c.scalar(select(func.count()).select_from(query.subquery()))
+            if term
+            else None
+        )
         counts = dict(
             c.execute(
                 select(table.c.status, func.count()).group_by(table.c.status)
             ).all()
         )
         items = c.execute(
-            select(*columns)
-            .where(table.c.status == status)
-            .order_by(table.c.id.desc())
-            .limit(25)
-            .offset(max(offset, 0))
+            query.order_by(table.c.id.desc()).limit(25).offset(max(offset, 0))
         ).all()
     return {
         "items": [mail.summary(row) for row in items],
         "counts": counts,
+        "matches": matches if matches is not None else counts.get(status, 0),
         "account": mail.public_account(),
         "syncMinutes": 30 if os.getenv("NEON_BRANCH_ID") else 5,
         "lastScheduledCheck": vault.read("lastScheduledCheck"),
@@ -830,7 +869,7 @@ def sync_mail(authorized=manager):
 
 @app.post("/api/mail/control/{action}")
 def control(action: Literal["pause", "resume", "disconnect"], authorized=manager):
-    with mail.sync_lock:
+    with vault.exclusive_job("mailbox"):
         a = vault.read("account")
         require(a, "No connected mailbox")
         a["paused"] = action == "pause"
@@ -886,7 +925,13 @@ def google_return(
 def message(mid: int, user=current_user):
     user.allow(user.full)
     with db.engine.connect() as c:
-        return mail.get_item(c, mid)
+        item = mail.get_item(c, mid, refresh=True)
+        item["inquiry"] = c.scalar(
+            select(ops.inquiries.c.id)
+            .where(ops.inquiries.c.body["source_id"].as_integer() == mid)
+            .limit(1)
+        )
+        return item
 
 
 @app.post("/api/mail/{mid}/{decision}")
@@ -1270,8 +1315,16 @@ def letter(body: digest.Letter, user=current_user):
 def decide(rid: int, body: digest.Decision, request: Request, user=current_user):
     if body.action == "send":
         admin(request)
+    if body.action.startswith("confirm "):
+        admin(request)
     request.state.event = f"Outbox {rid} • {body.action}"
     return digest.decide(user, rid, body)
+
+
+@app.get("/api/schedule")
+def schedule_state(user=current_user):
+    user.allow(user == "manager")
+    return digest.schedule_state()
 
 
 @app.post("/api/schedule")
