@@ -23,6 +23,10 @@ test("pre-order conversion, calendar, quality, follow-up, brief and assistant", 
   await expect(page.getByRole("dialog")).toContainText("milestones due");
   await click("Close");
   await tab("Inquiries");
+  const monitor = await page.context().newPage();
+  await monitor.goto("/#Follow-ups");
+  await expect(monitor.getByText("Open actions")).toBeVisible();
+  await page.bringToFront();
   await click("New inquiry");
   await field("buyer").selectOption({ label: "Northline" });
   await field("style").fill("Test jacket");
@@ -35,6 +39,19 @@ test("pre-order conversion, calendar, quality, follow-up, brief and assistant", 
   await field("stage").selectOption("Negotiation");
   await click("Save inquiry");
   await expect(modal).toHaveCount(0);
+  await monitor.bringToFront();
+  const action = monitor
+    .getByRole("row")
+    .filter({ hasText: "Negotiation · Test jacket" });
+  await expect(action).toBeVisible({ timeout: 10000 });
+  await action.getByRole("button", { name: "Inquiry", exact: true }).click();
+  await expect(monitor.locator('dialog [name="style"]')).toHaveValue(
+    "Test jacket",
+  );
+  await monitor.getByRole("button", { name: "Close", exact: true }).click();
+  await monitor.goto("/#Follow-ups");
+  await expect(action).toBeVisible();
+  await page.bringToFront();
   await click("Convert");
   await field("ref").fill("BROWSER-2028");
   await field("proof").fill(
@@ -44,7 +61,14 @@ test("pre-order conversion, calendar, quality, follow-up, brief and assistant", 
   await expect(
     page.getByText(/BROWSER-2028 · Northline/).first(),
   ).toBeVisible();
-  await tab("T&A calendar");
+  await monitor.bringToFront();
+  await expect(action).toHaveCount(0, { timeout: 10000 });
+  await monitor.close();
+  await page.bringToFront();
+  await expect(page.getByRole("button", { name: /^IN-\d+$/ })).toBeVisible();
+  await click("Line plan");
+  await expect(page.getByText(/Plan for BROWSER-2028/)).toBeVisible();
+  await click("Show all orders");
   await click("Edit plan");
   await field("owner").fill("Hannan");
   await click("Save plan");

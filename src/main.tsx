@@ -46,6 +46,7 @@ import { Forms } from "./forms";
 import { Badge, Empty, Meter, tones } from "./shared";
 import {
   api,
+  updates,
   fmt,
   day,
   roles,
@@ -359,6 +360,7 @@ function App() {
   const [id, identity] = useState<Identity>(),
     [d, setD] = useState<Data>(),
     [pendingMail, setPendingMail] = useState(0),
+    [syncError, setSyncError] = useState(false),
     [alerts, setAlerts] = useState<Values>({}),
     [route, nav] = useState(location.hash.slice(1) || "Overview"),
     [mobile, setMobile] = useState(false),
@@ -373,6 +375,7 @@ function App() {
     [selected, pick] = useState<Values>({});
   const [events, setEvents] = useState<Values[]>([]),
     [status, choose] = useState("All"),
+    [query, search] = useState(""),
     [docId, focusDoc] = useState(0);
   const [target, num = "0", line = "0", section = "Verification"] =
     decodeURIComponent(route).split("/");
@@ -404,6 +407,7 @@ function App() {
     setUser(false);
     open("");
     fail("");
+    search("");
     choose(state);
     paginate(0);
   };
@@ -411,11 +415,27 @@ function App() {
     focusDoc(doc);
     go("Orders/" + o.id + "/" + i + "/" + t);
   };
-  const reload = async () => {
+  const generation = useRef(0);
+  const reload = async (background = false) => {
+    const request = ++generation.current;
     const fresh: Data = await api("data");
+    if (
+      request !== generation.current ||
+      (background && document.querySelector("dialog[open],form:focus-within"))
+    )
+      return fresh;
+    if (background && fresh.login !== id?.login) {
+      location.reload();
+      return fresh;
+    }
     if (signInPage) history.replaceState(null, "", "/" + location.hash);
+    setSyncError(false);
     setD(fresh);
-    setAlerts({ deadlines: fresh.deadlines });
+    setAlerts({
+      deadlines: fresh.deadlines,
+      inquiries: fresh.inquiries,
+      approval: fresh.approval,
+    });
     return fresh;
   };
   const login = async (r: string, p = "", code = "") => {
@@ -456,6 +476,7 @@ function App() {
   useEffect(() => {
     attempt(start);
     const change = () => {
+      search("");
       nav(location.hash.slice(1) || "Overview");
       setMobile(false);
       open("");
@@ -484,40 +505,65 @@ function App() {
   }, []);
   useEffect(() => {
     if (!role || !d) return;
-    let active = true;
+    let active = true,
+      checking = false;
     async function checkInbox() {
-      if (document.hidden) return;
+      if (document.hidden || checking || !active) return;
+      checking = true;
       try {
         const next = await api("alerts");
-        if (active) {
-          if (screen !== "Mailbox") setPendingMail(next.pending);
-          setAlerts(next);
-          if (next.deadlines > d!.deadlines || next.today !== d!.today)
-            notify("Deadline list changed. Refresh to review today's work.");
+        if (!active) return;
+        if (next.login && next.login !== id?.login) {
+          location.reload();
+          return;
+        }
+        if (screen !== "Mailbox") setPendingMail(next.pending);
+        setSyncError(false);
+        setAlerts(next);
+        if (next.revision && next.revision !== d!.revision && !busy) {
+          if (document.querySelector("dialog[open],form:focus-within")) {
+            notify("Workspace changed. Finish or close the form to refresh.");
+          } else await reload(true);
         }
       } catch {
-        // Keep the last confirmed count until the connection recovers.
+        if (active) setSyncError(true);
+      } finally {
+        checking = false;
       }
     }
     checkInbox();
-    const timer = setInterval(checkInbox, 60000);
+    const timer = setInterval(checkInbox, 30000);
     document.addEventListener("visibilitychange", checkInbox);
+    window.addEventListener("focus", checkInbox);
+    updates?.addEventListener("message", checkInbox);
+    document.addEventListener("close", checkInbox, true);
     return () => {
       active = false;
       clearInterval(timer);
       document.removeEventListener("visibilitychange", checkInbox);
+      window.removeEventListener("focus", checkInbox);
+      updates?.removeEventListener("message", checkInbox);
+      document.removeEventListener("close", checkInbox, true);
     };
-  }, [role, screen, d]);
+  }, [role, screen, d, busy]);
   useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => notify(""), 3000);
     return () => clearTimeout(t);
   }, [toast]);
   useEffect(() => {
-    if (current && tab === "History")
-      api("orders/" + current.id + "/events")
-        .then(setEvents)
-        .catch((e) => fail(e.message));
+    if (!current || tab !== "History") return;
+    let live = true;
+    api("orders/" + current.id + "/events")
+      .then((rows) => {
+        if (live) setEvents(rows);
+      })
+      .catch((e) => {
+        if (live) fail(e.message);
+      });
+    return () => {
+      live = false;
+    };
   }, [current, tab]);
   useEffect(() => {
     if (d && screen === "Reports") {
@@ -646,16 +692,17 @@ function App() {
       .join(" ")
       .toLowerCase()
       .includes(term.toLowerCase().trim());
-  const orders = d.orders.filter((o) =>
-    Object.entries(filters).every(
-      ([k, v]) =>
-        !v ||
-        (k === "date"
-          ? summary(o).delivery === v
-          : k === "owner"
-            ? o.owner === v || summary(o).issues.some((a) => a.owner === v)
-            : o[k as "buyer" | "factory"] === v),
-    ),
+  const lineMatches = (o: Order, l: Line) =>
+    (!filters.date || l.target === filters.date) &&
+    (!filters.owner ||
+      o.owner === filters.owner ||
+      l.plan?.owner === filters.owner ||
+      l.issues.some((a) => a.owner === filters.owner));
+  const orders = d.orders.filter(
+    (o) =>
+      (!filters.buyer || filters.buyer === o.buyer) &&
+      (!filters.factory || filters.factory === o.factory) &&
+      o.lines.some((l) => lineMatches(o, l)),
   );
   const getIssues = (a: Order[]) =>
     a
@@ -668,8 +715,14 @@ function App() {
             Number(a.issue.category === "Conflict") ||
           a.issue.due.localeCompare(b.issue.due),
       );
-  const queue = getIssues(orders),
-    allIssues = getIssues(d.orders);
+  const allIssues = getIssues(d.orders);
+  const matchingOrders = new Set(orders);
+  const queue = allIssues.filter(
+    ({ o, i, issue }) =>
+      matchingOrders.has(o) &&
+      lineMatches(o, o.lines[i]) &&
+      (!filters.owner || issue.owner === filters.owner),
+  );
   const pending = queue.filter((a) => a.issue.category === "Approval");
   const overview = screen === "Overview";
   const automation = screen === "Mailbox" || screen === "AI gateway";
@@ -677,13 +730,56 @@ function App() {
     d.orders.length !== orders.length || Object.values(filters).some(Boolean);
   const docs = orders
     .flatMap((o) =>
-      o.lines.flatMap((l, i) => l.docs.map((doc) => ({ doc, o, i }))),
+      o.lines.flatMap((l, i) =>
+        lineMatches(o, l) ? l.docs.map((doc) => ({ doc, o, i })) : [],
+      ),
     )
     .sort(
       (a, b) =>
         b.doc.date.localeCompare(a.doc.date) ||
         b.doc.at.localeCompare(a.doc.at),
     );
+  const term = query.trim().toLowerCase();
+  const inbox = docs.filter(
+    ({ doc, o, i }) =>
+      (status === "All" ||
+        (status === "Unarchived" && !doc.archived) ||
+        (status === "Archived" && doc.archived) ||
+        (status === "Rejected" && doc.rejected) ||
+        (status === "Used in approval" && doc.used)) &&
+      (matches(o, term) ||
+        [doc.kind, doc.by, doc.text, o.lines[i].style]
+          .join(" ")
+          .toLowerCase()
+          .includes(term)),
+  );
+  const reviews = queue.filter(
+    ({ issue: i, o }) =>
+      (status === "All" ||
+        i.category === status ||
+        (status === "Issues" && i.category !== "Approval") ||
+        (status === "Overdue" && i.overdue)) &&
+      (matches(o, term) ||
+        [i.owner, i.title, i.next, i.detail]
+          .join(" ")
+          .toLowerCase()
+          .includes(term)),
+  );
+  const output = orders
+    .flatMap((o) => o.lines.map((line, i) => ({ o, line, i })))
+    .filter(({ line: l, o }) => {
+      if (!lineMatches(o, l)) return false;
+      const done = !!l.confirmed.qty && l.counts.Shipped === l.confirmed.qty;
+      if (status === "Running") return l.counts.Cutting > l.counts.Shipped;
+      if (status === "On hold")
+        return !!(l.productionHold || l.shipmentHold) && !done;
+      if (status === "Ready to cut")
+        return !l.productionHold && !l.counts.Cutting && !done;
+      if (status === "Ready to ship")
+        return !l.shipmentHold && l.counts.Packing > l.counts.Shipped;
+      if (status === "Shipped") return done;
+      return true;
+    });
   const change = async (a: Values, o = current!, i = +line) => {
     await api("orders/" + o.id, { ...a, version: o.version, line: i });
     await reload();
@@ -710,6 +806,16 @@ function App() {
     });
   const source = (o?: Order, i = 0) =>
     showModal("Add evidence", { order: o, i });
+  const openIssue = (
+    o: Order,
+    i: number,
+    issue: Pick<Issue, "key" | "category">,
+  ) => {
+    if (issue.key.startsWith("archive"))
+      return detail(o, i, "Documents", Number(issue.key.slice(7)));
+    if (issue.key === "qc") return go("Quality Control/" + o.id + "-" + i);
+    detail(o, i, issue.category === "Task" ? "Tasks" : "Verification");
+  };
   const issueItem = (
     { o, i, issue }: { o: Order; i: number; issue: Issue },
     mini = false,
@@ -724,7 +830,7 @@ function App() {
       <button
         key={o.id + "-" + i + issue.key}
         className="issue"
-        onClick={() => detail(o, i)}
+        onClick={() => openIssue(o, i, issue)}
       >
         <span className={"tile " + tones[issue.category]}>
           <Icon />
@@ -766,13 +872,13 @@ function App() {
       () => go("Orders"),
     ],
     [
-      "In production",
+      "Lines in production",
       fmt(
-        orders.filter((o) =>
-          o.lines.some((l) => l.counts.Cutting > l.counts.Shipped),
-        ).length,
+        output.filter(({ line: l }) => l.counts.Cutting > l.counts.Shipped)
+          .length,
       ),
-      fmt(orders.reduce((s, o) => s + summary(o).packed, 0)) + " pcs packed",
+      fmt(output.reduce((s, { line: l }) => s + l.counts.Packing, 0)) +
+        " pcs packed · all lines",
       Factory,
       "blue",
       () => go("Production", "Running"),
@@ -849,7 +955,11 @@ function App() {
             new Set(
               d.orders.flatMap((o) =>
                 k === "owner"
-                  ? [o.owner, ...summary(o).issues.map((i) => i.owner)]
+                  ? [
+                      o.owner,
+                      ...o.lines.map((l) => l.plan?.owner || o.owner),
+                      ...summary(o).issues.map((i) => i.owner),
+                    ]
                   : [o[k as "buyer"]],
               ),
             ),
@@ -949,11 +1059,22 @@ function App() {
                     </div>
                   </td>
                   <td>{o.buyer}</td>
-                  <td>{fmt(v.qty)}</td>
+                  <td>
+                    {fmt(v.qty)}
+                    <small>{fmt(v.approved)} approved</small>
+                  </td>
                   <td>
                     <Meter n={v.packed} total={v.approved} />
+                    <small>{fmt(v.shipped)} shipped</small>
                   </td>
-                  <td>{day(v.delivery, true)}</td>
+                  <td>
+                    {day(filters.date || v.delivery, true)}
+                    {o.lines.length > 1 && (
+                      <small>
+                        {filters.date ? "Matching line" : "Earliest target"}
+                      </small>
+                    )}
+                  </td>
                   <td>
                     <Badge text={v.state} />
                   </td>
@@ -1026,7 +1147,8 @@ function App() {
             <Layers3 />
           </span>
           <div>
-            {id.demo ? "Gulshan Studio" : "MerchPilot"}<small>Buying house</small>
+            {id.demo ? "Gulshan Studio" : "MerchPilot"}
+            <small>Buying house</small>
           </div>
         </div>
         <nav>
@@ -1169,6 +1291,12 @@ function App() {
           </button>
         </header>
         <div className="content">
+          {syncError && (
+            <p role="alert">
+              Sync interrupted. Showing the last saved view.{" "}
+              <button onClick={() => attempt(reload)}>Retry sync</button>
+            </p>
+          )}
           {error && !modal && (
             <p role="alert">
               {error} <button onClick={() => fail("")}>Dismiss</button>
@@ -1191,6 +1319,38 @@ function App() {
                   </p>
                 </div>
                 <div className="row">
+                  {!id.masked && tab === "Production" && (
+                    <>
+                      <button
+                        onClick={() =>
+                          go("Quality Control/" + current.id + "-" + line)
+                        }
+                      >
+                        Inspect
+                      </button>
+                      <button
+                        onClick={() =>
+                          go("Shipment Management/" + current.id + "-" + line)
+                        }
+                      >
+                        Shipments
+                      </button>
+                    </>
+                  )}
+                  {current.inquiry && (
+                    <button
+                      onClick={() => go("Inquiries/record/" + current.inquiry)}
+                    >
+                      IN-{current.inquiry}
+                    </button>
+                  )}
+                  <button
+                    onClick={() =>
+                      go("T&A calendar/" + current.id + "/" + line)
+                    }
+                  >
+                    Line plan
+                  </button>
                   {can && (
                     <button
                       className="primary"
@@ -1302,6 +1462,7 @@ function App() {
                     d,
                     id,
                     screen: workpage,
+                    openIssue,
                     go,
                     reload,
                     detail,
@@ -1345,6 +1506,45 @@ function App() {
                       </button>
                     ))}
                   </div>
+                  <div className="filters priorities">
+                    <strong>Action list</strong>
+                    {!active && (
+                      <button onClick={() => go("Inquiries/due")}>
+                        Inquiries due <b>{d.inquiries}</b>
+                      </button>
+                    )}
+                    <button onClick={() => go("Document inbox", "Unarchived")}>
+                      To archive{" "}
+                      <b>{docs.filter((x) => !x.doc.archived).length}</b>
+                    </button>
+                    <button onClick={() => go("Review queue", "Overdue")}>
+                      Overdue reviews{" "}
+                      <b>{queue.filter((x) => x.issue.overdue).length}</b>
+                    </button>
+                    {!active && (
+                      <button onClick={() => go("T&A calendar/due")}>
+                        At-risk milestones <b>{d.deadlines}</b>
+                      </button>
+                    )}
+                    {!active && (
+                      <button onClick={() => go("Follow-ups/overdue")}>
+                        Overdue actions <b>{d.overdueActions}</b>
+                      </button>
+                    )}
+                    <button onClick={() => go("Production", "On hold")}>
+                      Lines on hold{" "}
+                      <b>
+                        {
+                          output.filter(
+                            ({ line: l }) =>
+                              (l.productionHold || l.shipmentHold) &&
+                              (!l.confirmed.qty ||
+                                l.counts.Shipped < l.confirmed.qty),
+                          ).length
+                        }
+                      </b>
+                    </button>
+                  </div>
                   <div className="dual">
                     <Trend orders={orders} data={d} />
                     <section className="card attention">
@@ -1387,22 +1587,56 @@ function App() {
                       </button>
                     ))}
                   </div>
+                  <div className="heading">
+                    <h2>
+                      Review items <em>{reviews.length}</em>
+                    </h2>
+                    <input
+                      type="search"
+                      aria-label="Search reviews"
+                      placeholder="Order, owner or issue"
+                      value={query}
+                      onChange={(e) => search(e.target.value)}
+                    />
+                  </div>
                   <div className="issues">
-                    {queue
-                      .filter(
-                        ({ issue: i }) =>
-                          status === "All" ||
-                          i.category === status ||
-                          (status === "Issues" && i.category !== "Approval") ||
-                          (status === "Overdue" && i.overdue),
-                      )
-                      .map((t) => issueItem(t))}
+                    {reviews.map((t) => issueItem(t))}
+                    {!reviews.length && <Empty>No matching reviews</Empty>}
                   </div>
                 </section>
               )}
               {screen === "Document inbox" && (
                 <section className="card">
-                  {docs.map(({ o, i, doc }) => (
+                  <div className="heading">
+                    <h2>
+                      Evidence <em>{inbox.length}</em>
+                    </h2>
+                    <div className="row">
+                      <input
+                        type="search"
+                        aria-label="Search evidence"
+                        placeholder="Order, sender or source text"
+                        value={query}
+                        onChange={(e) => search(e.target.value)}
+                      />
+                      <select
+                        aria-label="Document status"
+                        value={status}
+                        onChange={(e) => choose(e.target.value)}
+                      >
+                        {[
+                          "All",
+                          "Unarchived",
+                          "Archived",
+                          "Used in approval",
+                          "Rejected",
+                        ].map((s) => (
+                          <option key={s}>{s}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  {inbox.map(({ o, i, doc }) => (
                     <button
                       className="issue"
                       key={[o.id, i, doc.id].join()}
@@ -1416,7 +1650,8 @@ function App() {
                           {o.code} · {doc.kind} #{doc.id}
                         </strong>
                         <small>
-                          {o.buyer} / {o.lines[i].style} · {doc.by}
+                          {o.ref} · {o.buyer} / {o.lines[i].style} · {doc.by}{" "}
+                          {doc.used && "· Used in approval"}
                         </small>
                       </span>
                       <Badge
@@ -1435,13 +1670,15 @@ function App() {
                       <ChevronRight />
                     </button>
                   ))}
-                  {!docs.length && <Empty>No matching documents</Empty>}
+                  {!inbox.length && <Empty>No matching documents</Empty>}
                 </section>
               )}
               {screen === "Production" && (
                 <section className="card">
                   <div className="heading">
-                    <h2>Line output</h2>
+                    <h2>
+                      Line output <em>{output.length}</em>
+                    </h2>
                     <select
                       value={status}
                       onChange={(e) => choose(e.target.value)}
@@ -1449,6 +1686,10 @@ function App() {
                     >
                       <option>All</option>
                       <option>Running</option>
+                      <option>On hold</option>
+                      <option>Ready to cut</option>
+                      <option>Ready to ship</option>
+                      <option>Shipped</option>
                     </select>
                   </div>
                   <div className="scroll">
@@ -1461,36 +1702,60 @@ function App() {
                             "Sample",
                             "Approved qty",
                             ...d.stages,
+                            "To ship",
+                            "Delivery",
                           ].map((s) => (
                             <th key={s}>{s}</th>
                           ))}
                         </tr>
                       </thead>
                       <tbody>
-                        {orders.flatMap((o) =>
-                          o.lines.map((line, i) =>
-                            status !== "Running" ||
-                            line.counts.Cutting > line.counts.Shipped ? (
-                              <tr
-                                className="selectable"
-                                key={o.id + "-" + i}
-                                onClick={() => detail(o, i, "Production")}
-                              >
-                                <td>
-                                  <button className="code">{o.code}</button>
-                                </td>
-                                <td>
-                                  {line.style}
-                                  <small>{line.color}</small>
-                                </td>
-                                <td>{line.sample}</td>
-                                <td>{fmt(line.confirmed.qty || 0)}</td>
-                                {d.stages.map((s) => (
-                                  <td key={s}>{fmt(line.counts[s])}</td>
-                                ))}
-                              </tr>
-                            ) : null,
-                          ),
+                        {output.map(({ o, line, i }) => (
+                          <tr
+                            className="selectable"
+                            key={o.id + "-" + i}
+                            onClick={() => detail(o, i, "Production")}
+                          >
+                            <td>
+                              <button className="code">{o.code}</button>
+                            </td>
+                            <td>
+                              {line.style}
+                              <small>{line.color}</small>
+                            </td>
+                            <td>
+                              {line.sample}
+                              <small className="danger">
+                                {line.qc_hold
+                                  ? line.shipmentHold
+                                  : line.productionHold || line.shipmentHold}
+                              </small>
+                            </td>
+                            <td>{fmt(line.confirmed.qty || 0)}</td>
+                            {d.stages.map((s) => (
+                              <td key={s}>{fmt(line.counts[s])}</td>
+                            ))}
+                            <td>
+                              {line.confirmed.qty
+                                ? fmt(line.confirmed.qty - line.counts.Shipped)
+                                : "—"}
+                            </td>
+                            <td>
+                              {day(
+                                line.target ||
+                                  line.confirmed.delivery ||
+                                  line.buyer.delivery,
+                                true,
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                        {!output.length && (
+                          <tr>
+                            <td colSpan={d.stages.length + 6}>
+                              <Empty>No matching production lines</Empty>
+                            </td>
+                          </tr>
                         )}
                       </tbody>
                     </table>
@@ -1643,15 +1908,19 @@ function App() {
                 {(
                   [
                     [
-                      "T&A calendar",
+                      "T&A calendar/due",
                       alerts.deadlines,
                       "milestones due or at risk",
                     ],
-                    ["Inquiries", alerts.inquiries, "inquiry follow-ups due"],
+                    [
+                      "Inquiries/due",
+                      alerts.inquiries,
+                      "inquiry follow-ups due",
+                    ],
                     ["Review queue", allIssues.length, "open order issues"],
                     ["Mailbox", pendingMail, "emails awaiting review"],
                     [
-                      "Follow-ups",
+                      "Follow-ups/drafts",
                       alerts.approval,
                       "drafts awaiting manager approval",
                     ],
@@ -1663,6 +1932,7 @@ function App() {
                       className="between"
                       key={route}
                       onClick={() => {
+                        reset();
                         go(route);
                         attempt(reload);
                       }}
@@ -1764,12 +2034,22 @@ if (pending && !query.has("login") && !query.has("portal")) {
 } else {
   createRoot(document.getElementById("root")!).render(
     pending ? (
-      <div className="login"><section className="card">
-        <Brand />
-        <h1>Workspace offline</h1>
-        <p>Sign-in will be available when the workspace server is connected.</p>
-        <a className="about-link" href="/about/">Back to MerchPilot</a>
-      </section></div>
-    ) : query.has("portal") ? <Portal /> : <App />,
+      <div className="login">
+        <section className="card">
+          <Brand />
+          <h1>Workspace offline</h1>
+          <p>
+            Sign-in will be available when the workspace server is connected.
+          </p>
+          <a className="about-link" href="/about/">
+            Back to MerchPilot
+          </a>
+        </section>
+      </div>
+    ) : query.has("portal") ? (
+      <Portal />
+    ) : (
+      <App />
+    ),
   );
 }

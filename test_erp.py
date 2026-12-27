@@ -364,3 +364,36 @@ def test_reject_and_clarify(client):
         and line["docs"][2]["rejected"]
         and not line["eligible"]
     )
+
+
+def test_revision_holds_and_issue_age(monkeypatch):
+    import domain
+
+    o = make()
+    agree(o)
+    l = o["lines"][0]
+    l["sample"] = "Approved"
+    act(o, "production", stage="Cutting", count=30)
+    add(o, "Buyer", qty=1900, sizes={"M": 1900})
+    with pytest.raises(ValueError, match="production changes"):
+        act(o, "production", stage="Cutting", count=40)
+    first = today()
+    monkeypatch.setattr(domain, "today", lambda: today(2))
+    act(o, "document", kind="Note", text="Waiting on factory")
+    issue = next(x for x in domain.view(o)["lines"][0]["issues"] if x["key"] == "qty")
+    assert issue["due"] == first and issue["overdue"]
+    add(o, qty=1900)
+    assert snap(o)["productionHold"]
+    act(o, "approve", fields=["qty"])
+    act(o, "production", stage="Cutting", count=40)
+    assert not snap(o)["productionHold"]
+    add(o, "Buyer", delivery="2027-03-26")
+    assert snap(o)["shipmentHold"] and not snap(o)["productionHold"]
+
+
+def test_before_target_follows_confirmation():
+    o = make(before=True)
+    assert snap(o)["target"] == "2027-03-24"
+    add(o, delivery="2027-03-21", qty=1850)
+    act(o, "approve", fields=["delivery"])
+    assert snap(o)["target"] == "2027-03-21"

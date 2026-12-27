@@ -32,6 +32,11 @@ test("assistant to reviewer, archived evidence, decision and report", async ({
   await click("Save evidence");
   await expect(page.getByText("Archive missing")).toBeVisible();
   await click("See source");
+  await click("Overview");
+  await page.getByRole("button", { name: /To archive/ }).click();
+  await expect(page.getByLabel("Document status")).toHaveValue("Unarchived");
+  await page.getByLabel("Search evidence").fill("1,200 pieces");
+  await page.locator("button.issue").filter({ hasText: "GC-001" }).click();
   await click("Archive source");
   await expect(
     page.getByRole("button", { name: "Archive source" }),
@@ -58,6 +63,10 @@ test("assistant to reviewer, archived evidence, decision and report", async ({
   await click("GC-002");
   await page.locator(".tabs").getByText("Production").click();
   await expect(page.getByText("40%", { exact: true })).toBeVisible();
+  await click("Inspect");
+  await expect(page.getByLabel("Reference", { exact: true })).toHaveValue(
+    "2-0",
+  );
   expect(errors).toEqual([]);
 });
 test("phone layout and new PO", async ({ page }) => {

@@ -118,7 +118,8 @@ class User(str):
                         links={},
                         total=None,
                     )
-                    line.pop("question", None)
+                    for field in ("question", "issueSince", "qc_action"):
+                        line.pop(field, None)
                     if "plan" in line:
                         line["plan"]["note"] = ""
             items.append(o)

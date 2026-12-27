@@ -250,11 +250,18 @@ export function Detail({
             <h2>Production progress</h2>
             <span>Approved · {fmt(l.confirmed.qty || 0)} pcs</span>
           </div>
-          {(l.sample !== "Approved" || !l.confirmed.qty) && (
+          {l.productionHold && (
             <p className="pad">
-              <LockKeyhole /> Approve the sample and quantity before starting
-              bulk production.
+              <LockKeyhole /> {l.productionHold}
             </p>
+          )}
+          {l.shipmentHold && l.shipmentHold !== l.productionHold && (
+            <p className="pad danger">
+              <LockKeyhole /> {l.shipmentHold}
+            </p>
+          )}
+          {l.consignments && (
+            <p className="pad">Record dispatch in Shipment Management.</p>
           )}
           {d.stages.map((k, j) => {
             let v = l.counts[k],
@@ -269,7 +276,11 @@ export function Detail({
                 <Meter n={v} total={l.confirmed.qty} />
                 {can && (
                   <button
-                    disabled={l.sample !== "Approved" || v >= m}
+                    disabled={
+                      !!l.productionHold ||
+                      v >= m ||
+                      (k === "Shipped" && !!(l.shipmentHold || l.consignments))
+                    }
                     onClick={() =>
                       showModal("Update production", {
                         action: "production",

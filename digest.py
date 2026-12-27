@@ -20,7 +20,7 @@ import reports
 import store as db
 import vault
 from domain import DHAKA, Model, now, require, today
-from operations import compose, worklist
+from operations import compose, pipeline, worklist
 
 outbox = Table(
     "outbox",
@@ -57,6 +57,7 @@ class Draft(Model):
 
 
 class Letter(Model):
+    version: int
     item: str
     recipient: str = Field(max_length=254)
     subject: str = Field(min_length=1, max_length=180)
@@ -134,12 +135,16 @@ def draft(c, u, body):
     order, item = issue(c, u, body.item)
     if body.ai:
         u.allow(u.full)
-    return compose(order, item, body.ai)
+    return dict(compose(order, item, body.ai), version=order["version"])
 
 
 def queue(c, u, body):
     u.edit()
     order, item = issue(c, u, body.item)
+    require(
+        body.version == order["version"],
+        "Order changed. Regenerate this reminder before submitting.",
+    )
     address(body.recipient)
     require(not re.search(r"[\r\n]", body.subject), "Enter a single-line subject")
     info = {
@@ -246,7 +251,7 @@ def decide(u, rid, v):
     return {"status": state}
 
 
-def build(c, orders, end, days):
+def build(c, orders, end, days, inquiries):
     start = (end - timedelta(days=days - 1)).isoformat()
     prior = (end - timedelta(days=days * 2 - 1)).isoformat()
     end_date = end.isoformat()
@@ -281,7 +286,7 @@ def build(c, orders, end, days):
         }
         for k in ("Order updates", "Approvals", "Packing", "Shipped")
     ]
-    todo = worklist(orders)
+    todo = worklist(orders, inquiries)
     owners = Counter(i["owner"] for i in todo)
     late = Counter(i["owner"] for i in todo if i["due"] < today())
     owner_rows = [
@@ -321,7 +326,7 @@ def generate(days, u, slot=None):
     with db.engine.begin() as c:
         if slot and c.scalar(select(outbox.c.id).where(outbox.c.slot == slot)):
             return
-        summary, sheets = build(c, u.orders(c), end, days)
+        summary, sheets = build(c, u.orders(c), end, days, pipeline(c, u))
         info = {
             "by": "Scheduler" if slot else u.actor,
             "at": now(),

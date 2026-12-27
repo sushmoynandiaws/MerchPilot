@@ -121,6 +121,26 @@ def test_hold_and_partial(c):
         )
 
     assert "QC hold" in legacy().text
+    w = c.get("/api/work").json()
+    hold = next(t for t in w["tasks"] if t.get("key") == "qc")
+    assert hold["owner"] == "Lia" and hold["next"] == "Replace"
+    plan = [x for x in w["calendar"] if x["oid"] == 2]
+    assert not next(x["done"] for x in plan if x["stage"] == "Inspection")
+    assert (
+        "QC hold"
+        in c.post(
+            "/api/plan",
+            json={
+                "oid": 2,
+                "line": 0,
+                "version": 1,
+                "owner": "Lia",
+                "inspected": True,
+                "note": "Manual override",
+                "dates": {x["stage"]: x["due"] for x in plan},
+            },
+        ).text
+    )
     for name in ["A", "B"]:
         post(
             c,
@@ -155,6 +175,11 @@ def test_hold_and_partial(c):
     post(c, qc, 403, order=2)
     login(c, "reviewer")
     post(c, qc, order=2)
+    w = c.get("/api/work").json()
+    assert not any(t.get("key") == "qc" for t in w["tasks"])
+    assert next(
+        x["done"] for x in w["calendar"] if x["stage"] == "Inspection" and x["oid"] == 2
+    )
     assert "Shipment Management" in legacy().text
     post(c, ship, order=2)
     post(c, ship, 422, order=2)

@@ -37,6 +37,9 @@ def test_inquiry_mail_and_conversion(c):
     assert r.is_success, r.text
     assert c.post("/api/inquiries", json=body).status_code == 409
     i = r.json()["id"]
+    w = work(c)
+    assert w["revision"] == c.get("/api/alerts").json()["revision"]
+    assert any(t.get("inquiry") == i and t["owner"] == "Lia" for t in w["tasks"])
     url = f"/api/inquiries/{i}/convert"
     po = {"ref": "TEST-0001", "version": 1, "date": today(), "proof": "Signed by buyer"}
     assert c.post(url, json=po).status_code == 422
@@ -57,7 +60,16 @@ def test_inquiry_mail_and_conversion(c):
     assert result.is_success, result.text
     assert c.get("/api/mail/2").json()["linked"] == result.json()["id"]
     assert not c.post(url, json=po).is_success
-    assert len(work(c)["inquiries"][0]["history"]) == 3
+    after = work(c)
+    assert len(after["inquiries"][0]["history"]) == 3
+    assert after["revision"] != w["revision"]
+    assert not any(t.get("inquiry") == i for t in after["tasks"])
+    data = c.get("/api/data").json()
+    assert data["revision"] == after["revision"]
+    assert (
+        next(o for o in data["orders"] if o["id"] == result.json()["id"])["inquiry"]
+        == i
+    )
 
 
 def test_calendar_and_quality(c):
@@ -187,6 +199,18 @@ def test_approval_and_one_delivery(c, monkeypatch):
     draft = c.post("/api/draft", json={"item": item}).json()
     draft.pop("mode")
     recipient = "someone@example.test"
+    assert (
+        c.post(
+            "/api/letters",
+            json={
+                **draft,
+                "recipient": recipient,
+                "item": item,
+                "version": draft["version"] - 1,
+            },
+        ).status_code
+        == 422
+    )
     assert c.post(
         "/api/letters", json={**draft, "recipient": recipient, "item": item}
     ).is_success
@@ -280,7 +304,8 @@ def test_staff_buyer_isolation_and_otp(c):
     r = c.get("/api/data").json()
     assert r["masked"] and r["partners"] == []
     assert '"price"' not in c.get("/api/data").text
-    assert set(work(c)) == {"calendar"}
+    assert set(work(c)) == {"calendar", "revision"}
+    assert "qc_action" not in str(r) and "issueSince" not in str(r)
     assert (
         c.post(
             "/api/report",

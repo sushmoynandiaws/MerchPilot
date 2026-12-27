@@ -113,7 +113,7 @@ function Workspace(p: Panel) {
                 ]
               : [screen];
   const [kind, choose] = useState(options[0]),
-    [selected, pick] = useState("");
+    [selected, pick] = useState(location.hash.split("/")[1] || "");
   const scopes: Values[] = [
     ...(sourcing || finance
       ? w.inquiries.map((i: Values) => ({
@@ -138,7 +138,9 @@ function Workspace(p: Panel) {
   const ref =
     kind === "Capacity"
       ? { key: "Factories", scope: {}, name: "Factory availability", info: {} }
-      : scopes.find((s) => s.key === selected) || scopes[0];
+      : selected
+        ? scopes.find((s) => s.key === selected)
+        : scopes[0];
   return (
     <div
       className={"stack merch " + (screen === "Mobile QC" ? "mobile-qc" : "")}
@@ -160,6 +162,11 @@ function Workspace(p: Panel) {
           value={ref?.key || ""}
           onChange={(e) => pick(e.target.value)}
         >
+          {!ref && (
+            <option value="" disabled>
+              Select an available reference
+            </option>
+          )}
           {scopes.map((s) => (
             <option key={s.key} value={s.key}>
               {s.name}
@@ -177,7 +184,11 @@ function Workspace(p: Panel) {
         />
       ) : (
         <section className="card">
-          Create {sourcing ? "an inquiry" : "a purchase order"} first.
+          {scopes.length
+            ? "Reference unavailable. Select another record."
+            : sourcing
+              ? "Create an inquiry first."
+              : "Create a purchase order first."}
         </section>
       )}
     </div>

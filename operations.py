@@ -2,7 +2,7 @@
 
 import json
 import re
-from datetime import date, timedelta
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import Field
@@ -11,7 +11,7 @@ from sqlalchemy import JSON, Column, Integer, Table, select
 import gateway
 import mail_sync
 import store as db
-from domain import Line, Model, Money, NewOrder, Qty, Short, now, require, today
+from domain import DHAKA, Line, Model, Money, NewOrder, Qty, Short, now, require, today
 from extract import extract
 
 inquiries = Table(
@@ -203,6 +203,7 @@ def plan(c, u, v):
         dates == sorted(dates) and dates[0].year >= 1900,
         "Milestone dates must be in sequence",
     )
+    require(not (v.inspected and line.get("qc_hold")), "QC hold: final pass required")
     require(
         not v.inspected or (line["counts"]["Cutting"] and v.note),
         "Record production and inspection evidence first",
@@ -240,10 +241,7 @@ def calendar(orders):
     result = []
     for o in orders:
         for i, l in enumerate(o["lines"]):
-            base = l["confirmed"] if l["confirmed"].get("delivery") else l["buyer"]
-            deadline = date.fromisoformat(base["delivery"])
-            if base.get("before") and deadline > date.min:
-                deadline -= timedelta(days=1)
+            deadline = date.fromisoformat(l["target"])
             plan = l.get("plan", {})
             owner = plan.get("owner", o["owner"])
             sent = l["sample"] in ["Sent", "Received", "Approved"]
@@ -252,7 +250,7 @@ def calendar(orders):
                 sent,
                 l["sample"] == "Approved",
                 l["counts"]["Cutting"] > 0,
-                plan.get("inspected", False),
+                not l["qc_hold"] if "qc_hold" in l else plan.get("inspected", False),
                 l["counts"]["Shipped"] > 0
                 and l["counts"]["Shipped"] >= l["confirmed"].get("qty", 10**10),
             ]
@@ -271,7 +269,7 @@ def calendar(orders):
                         "owner": owner,
                         "manual": bool(plan.get("dates")),
                         "note": plan.get("note", ""),
-                        "latePlan": stage == "Shipment" and due > deadline.isoformat(),
+                        "latePlan": due > deadline.isoformat(),
                         "target": deadline.isoformat(),
                         "confirmed": bool(l["confirmed"].get("delivery")),
                     }
@@ -279,7 +277,7 @@ def calendar(orders):
     return result
 
 
-def worklist(orders):
+def worklist(orders, inquiries=()):
     entries = []
     for o in orders:
         for i, l in enumerate(o["lines"]):
@@ -310,6 +308,24 @@ def worklist(orders):
         e["id"] = f"{e['oid']}/{e['line']}/{e['key']}"
         e["wait"] = max(
             0, (date.fromisoformat(today()) - date.fromisoformat(e["since"])).days
+        )
+    for x in inquiries:
+        if x["stage"] in ("Closed", "Converted"):
+            continue
+        since = datetime.fromisoformat(x["history"][-1]["at"]).astimezone(DHAKA).date()
+        entries.append(
+            {
+                "id": f"IN-{x['id']}",
+                "inquiry": x["id"],
+                "category": "Inquiry",
+                "title": f"{x['stage']} · {x['style']} · {x['color']}",
+                "next": x["notes"] or f"Follow up with {x['buyer']} on {x['style']}",
+                "buyer": x["buyer"],
+                "owner": x["owner"],
+                "due": x["due"],
+                "since": since.isoformat(),
+                "wait": max(0, (date.fromisoformat(today()) - since).days),
+            }
         )
     return sorted(entries, key=lambda x: x["due"])
 

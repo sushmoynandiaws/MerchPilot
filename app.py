@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 import os
@@ -325,6 +326,50 @@ def otp(body: access.TwoFactor, request: Request, user=current_user):
     return access.two_factor(user, body)
 
 
+def workspace(c, user, orders):
+    pipeline = [] if user.masked else ops.pipeline(c, user)
+    outbox = (
+        []
+        if user.masked
+        else [
+            (r.id, r.status)
+            for r in c.execute(
+                select(
+                    digest.outbox.c.id, digest.outbox.c.status, digest.outbox.c.buyer
+                ).order_by(digest.outbox.c.id)
+            )
+            if digest.visible(user, r)
+        ]
+    )
+    versions = [
+        today(),
+        user.login,
+        str(user),
+        user.masked,
+        user.buyers,
+        [(o["id"], o["version"]) for o in orders],
+        [(x["id"], x["version"]) for x in pipeline],
+        outbox,
+    ]
+    alerts = {
+        "login": user.login,
+        "today": today(),
+        "revision": hashlib.sha256(json.dumps(versions).encode()).hexdigest(),
+        "deadlines": sum(
+            not x["done"] and (x["due"] <= today() or x["latePlan"])
+            for x in ops.calendar(orders)
+        ),
+        "approval": sum(status == "Pending" for _, status in outbox)
+        if user == "manager"
+        else 0,
+        "inquiries": sum(
+            x["stage"] not in ("Converted", "Closed") and x["due"] <= today()
+            for x in pipeline
+        ),
+    }
+    return alerts, pipeline
+
+
 @app.get("/api/data")
 def data(user=current_user):
     with db.engine.connect() as c:
@@ -356,15 +401,21 @@ def data(user=current_user):
             }
             for e in logs
         ]
+        alerts, pipeline = workspace(c, user, orders)
+        sources = {x["oid"]: x["id"] for x in pipeline if x.get("oid")}
+        for o in orders:
+            if o["id"] in sources:
+                o["inquiry"] = sources[o["id"]]
         return {
-            "deadlines": sum(
-                not i["done"] and (i["due"] <= today() or i["latePlan"])
-                for i in ops.calendar(orders)
-            ),
+            **alerts,
+            "overdueActions": sum(
+                x["due"] < today() for x in ops.worklist(orders, pipeline)
+            )
+            if not user.masked
+            else 0,
             "orders": orders,
             "masked": user.masked,
             "partners": partners,
-            "today": today(),
             "labels": {
                 k: v
                 for k, v in LABEL.items()
@@ -567,34 +618,8 @@ def pending(user=current_user):
 def alerts(user=current_user):
     with db.engine.connect() as c:
         orders = user.orders(c)
-        deadline_count = sum(
-            not x["done"] and (x["due"] <= today() or x["latePlan"])
-            for x in ops.calendar(orders)
-        )
-        approval_count = (
-            c.scalar(
-                select(func.count())
-                .select_from(digest.outbox)
-                .where(digest.outbox.c.status == "Pending")
-            )
-            if user == "manager"
-            else 0
-        )
-        due_count = (
-            sum(
-                x["stage"] not in ("Converted", "Closed") and x["due"] <= today()
-                for x in ops.pipeline(c, user)
-            )
-            if not user.masked
-            else 0
-        )
-    return {
-        "deadlines": deadline_count,
-        "approval": approval_count,
-        "inquiries": due_count,
-        "today": today(),
-        "pending": pending(user),
-    }
+        result, _ = workspace(c, user, orders)
+    return {**result, "pending": pending(user)}
 
 
 @app.get("/api/mail")
@@ -906,12 +931,13 @@ def carrier_sync(body: carrier.Request, request: Request, user=current_user):
 def work(user=current_user):
     with db.engine.connect() as c:
         orders = user.orders(c)
-        result = {"calendar": ops.calendar(orders)}
+        alerts, pipeline = workspace(c, user, orders)
+        result = {"calendar": ops.calendar(orders), "revision": alerts["revision"]}
         if not user.masked:
             result.update(
-                inquiries=ops.pipeline(c, user),
+                inquiries=pipeline,
                 quality=ops.quality(orders),
-                tasks=ops.worklist(orders),
+                tasks=ops.worklist(orders, pipeline),
                 letters=digest.listing(c, user, "mail"),
                 reports=digest.listing(c, user, "reports"),
                 smtp=digest.configured(),

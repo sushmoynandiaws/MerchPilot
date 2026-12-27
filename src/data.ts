@@ -22,6 +22,12 @@ export type Doc = {
   used?: boolean;
 };
 export type Line = {
+  productionHold: string;
+  shipmentHold: string;
+  target: string;
+  plan?: { owner: string };
+  qc_hold?: boolean;
+  consignments?: boolean;
   style: string;
   color: string;
   docs: Doc[];
@@ -39,6 +45,7 @@ export type Line = {
   tasks: Values[];
 };
 export type Order = {
+  inquiry?: number;
   id: number;
   code: string;
   ref: string;
@@ -50,6 +57,11 @@ export type Order = {
   lines: Line[];
 };
 export type Data = {
+  revision: string;
+  login: string;
+  inquiries: number;
+  approval: number;
+  overdueActions: number;
   deadlines: number;
   masked: boolean;
   orders: Order[];
@@ -103,6 +115,11 @@ export function display(v: any, k: string, obj: Values = {}) {
   if (k === "delivery") return (obj.before ? "Before " : "") + day(v, true);
   return typeof v === "number" ? fmt(v) : String(v);
 }
+export const updates =
+  typeof BroadcastChannel !== "undefined"
+    ? new BroadcastChannel("merchpilot-workspace")
+    : null;
+
 export async function api(path: string, body?: unknown, blob = false) {
   let res = await fetch(
     "/api/" + path,
@@ -124,6 +141,14 @@ export async function api(path: string, body?: unknown, blob = false) {
         "Service unavailable. Please retry.",
     );
   }
+  if (
+    body !== undefined &&
+    /^(orders|inquiries|plan|partners|letters|outbox|login|logout|import|merch|mail)(\/|$)/.test(
+      path,
+    ) &&
+    path !== "merch/read"
+  )
+    updates?.postMessage("refresh");
   return blob ? res.blob() : res.json();
 }
 export function summary(o: Order) {
@@ -134,13 +159,18 @@ export function summary(o: Order) {
     shipped = sum("Shipped");
   const issues = o.lines.flatMap((l) => l.issues);
   const delivery = o.lines
-    .map((l) => l.confirmed.delivery || l.buyer.delivery)
+    .map((l) => l.target || l.confirmed.delivery || l.buyer.delivery)
     .sort()[0];
   const state = issues.some((i) => i.category === "Conflict")
     ? "Flagged"
     : issues.length
       ? "In review"
-      : shipped === qty
+      : o.lines.every(
+            (l) =>
+              l.confirmed.qty &&
+              l.counts.Shipped === l.confirmed.qty &&
+              l.confirmed.qty === l.buyer.qty,
+          )
         ? "Shipped"
         : sum("Cutting")
           ? "In production"

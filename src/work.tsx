@@ -151,6 +151,11 @@ type Props = {
   go: (s: string) => void;
   reload: () => Promise<Data>;
   detail: (o: Order, i?: number, tab?: string) => void;
+  openIssue: (
+    o: Order,
+    i: number,
+    issue: { key: string; category: string },
+  ) => void;
   notify: (s: string) => void;
   Modal: ComponentType<{
     title: string;
@@ -369,7 +374,10 @@ export function Work(props: Props) {
     let live = true;
     api("work")
       .then((x) => {
-        if (live) load(x);
+        if (!live) return;
+        if (x.revision && d.revision && x.revision !== d.revision)
+          return reload().then(() => {});
+        load(x);
       })
       .catch((e) => {
         if (live) fail(e.message);
@@ -379,17 +387,7 @@ export function Work(props: Props) {
     };
   }, [d]);
   useEffect(() => {
-    if (
-      title ||
-      busy ||
-      ![
-        "Report automation",
-        "T&A calendar",
-        "Follow-ups",
-        "Data quality",
-      ].includes(screen)
-    )
-      return;
+    if (title || busy || screen !== "Report automation") return;
     const timer = setInterval(() => {
       if (
         !document.hidden &&
@@ -441,11 +439,17 @@ function Pipeline(p: Panel) {
   const items: Values[] = w.inquiries;
   const [v, pick] = useState<Values>({}),
     [q, set] = useState(""),
-    [stage, select] = useState("All");
+    [stage, select] = useState(
+      location.hash.endsWith("/due") ? "Due now" : "All",
+    );
   const stages = ["Inquiry", "Quotation", "Negotiation", "Sample", "Closed"];
   const rows = items.filter(
     (x) =>
-      (stage === "All" || stage === x.stage) &&
+      (stage === "All" ||
+        stage === x.stage ||
+        (stage === "Due now" &&
+          x.due <= d.today &&
+          !["Closed", "Converted"].includes(x.stage))) &&
       matches(q, "IN-" + x.id, x.buyer, x.style, x.factory, x.owner),
   );
   const open = items.filter((x) => !["Converted", "Closed"].includes(x.stage));
@@ -455,7 +459,14 @@ function Pipeline(p: Panel) {
   };
   const mail = location.hash.split("/")[1];
   useEffect(() => {
-    if (mail && can)
+    if (mail === "record") {
+      const item = items.find(
+        (x) => x.id === Number(location.hash.split("/")[2]),
+      );
+      if (item) edit(item);
+      return;
+    }
+    if (mail && can && /^\d+$/.test(mail))
       run(async () => {
         const x = await api("mail/" + Number(mail));
         if (x.status !== "Pending") throw Error("Already reviewed");
@@ -492,7 +503,7 @@ function Pipeline(p: Panel) {
               value={stage}
               onChange={(e) => select(e.target.value)}
             >
-              {["All", ...stages, "Converted"].map((t) => (
+              {["All", "Due now", ...stages, "Converted"].map((t) => (
                 <option key={t}>{t}</option>
               ))}
             </select>
@@ -802,9 +813,17 @@ function Calendar(p: Panel) {
       d.orders.find((o) => o.id === Number(location.hash.split("/")[1]))?.ref ||
         "",
     ),
-    [filter, select] = useState("Open"),
+    [filter, select] = useState(
+      location.hash.endsWith("/due") ? "At risk" : "Open",
+    ),
     [v, pick] = useState<Values>({});
-  const items: Values[] = w.calendar;
+  const [, orderId, lineIndex] = location.hash.split("/");
+  const items: Values[] = w.calendar.filter(
+    (x: Values) =>
+      !Number(orderId) ||
+      (x.oid === Number(orderId) &&
+        (!lineIndex || x.line === Number(lineIndex))),
+  );
   const rows = items
     .filter((r) => {
       const o = orderOf(d, r);
@@ -814,6 +833,7 @@ function Calendar(p: Panel) {
           (filter === "Done" && r.done) ||
           (!r.done &&
             (filter === "Open" ||
+              (filter === "At risk" && (r.due <= d.today || r.latePlan)) ||
               (filter === "Overdue" && r.due < d.today) ||
               (filter === "Due today" && r.due === d.today))))
       );
@@ -825,7 +845,7 @@ function Calendar(p: Panel) {
   );
   const plan = items.filter((r) => r.oid === v.oid && r.line === v.line);
   const edit = (r: Values) => {
-    pick(r);
+    pick({ ...r, version: orderOf(d, r)?.version });
     dialog("Milestone plan");
   };
   const todo = items.filter((x) => !x.done);
@@ -844,6 +864,17 @@ function Calendar(p: Panel) {
         ]}
       />
       <section className="card">
+        {!!Number(orderId) && (
+          <div className="heading">
+            <strong>
+              Plan for {orderOf(d, { oid: Number(orderId) })?.ref}{" "}
+              {lineIndex && "· Line " + (Number(lineIndex) + 1)}
+            </strong>
+            <button onClick={() => p.go("T&A calendar")}>
+              Show all orders
+            </button>
+          </div>
+        )}
         <Tabs options={["Agenda", "Week"]} value={mode} change={view} />
         <div className="heading">
           <div className="row">
@@ -853,9 +884,11 @@ function Calendar(p: Panel) {
               value={filter}
               onChange={(e) => select(e.target.value)}
             >
-              {["Open", "Due today", "Overdue", "Done", "All"].map((x) => (
-                <option key={x}>{x}</option>
-              ))}
+              {["Open", "At risk", "Due today", "Overdue", "Done", "All"].map(
+                (x) => (
+                  <option key={x}>{x}</option>
+                ),
+              )}
             </select>
           </div>
           {mode === "Week" ? (
@@ -978,7 +1011,7 @@ function Calendar(p: Panel) {
                 {
                   oid: v.oid,
                   line: v.line,
-                  version: orderOf(d, v)?.version,
+                  version: v.version,
                   dates,
                   owner: a.owner,
                   inspected: !!a.inspected,
@@ -1018,11 +1051,14 @@ function Calendar(p: Panel) {
               <input
                 type="checkbox"
                 name="inspected"
+                disabled={orderOf(d, v)?.lines[v.line].qc_hold !== undefined}
                 defaultChecked={plan.some(
                   (x) => x.stage === "Inspection" && x.done,
                 )}
               />
-              Inspection completed
+              Inspection completed{" "}
+              {orderOf(d, v)?.lines[v.line].qc_hold !== undefined &&
+                "· Managed by Quality Control"}
             </label>
             <label>
               Inspection record or note
@@ -1288,7 +1324,9 @@ function Excel(p: Panel) {
 function Assistant(p: Panel) {
   const mid = Number(location.hash.split("/")[1] || 0);
   const [text, write] = useState(
-      p.id.demo ? "PO-7801 · We confirm 1,000 pieces. Delivery on 2027-03-25 is subject to fabric availability. Please confirm the size breakdown." : "",
+      p.id.demo
+        ? "PO-7801 · We confirm 1,000 pieces. Delivery on 2027-03-25 is subject to fabric availability. Please confirm the size breakdown."
+        : "",
     ),
     [result, set] = useState<Values>();
   const analyze = (mail_id?: number) =>
@@ -1451,7 +1489,9 @@ function Assistant(p: Panel) {
 function Outbox({ p, rows }: { p: Panel; rows: Values[] }) {
   const { manager, id, dialog, title, Modal, save, w, busy } = p;
   const [v, pick] = useState<Values>({});
-  const [filter, choose] = useState("All");
+  const [filter, choose] = useState(
+    location.hash.endsWith("/drafts") ? "Pending" : "All",
+  );
   const sendable = manager && !id.demo && w.smtp;
   return (
     <section className="card">
@@ -1610,10 +1650,12 @@ function Outbox({ p, rows }: { p: Panel; rows: Values[] }) {
 }
 function Follow(p: Panel) {
   const { w, d, dialog, title, Modal, run, busy, save, can } = p;
-  const [tab, change] = useState("Actions"),
+  const [tab, change] = useState(
+      location.hash.endsWith("/drafts") ? "Email drafts" : "Actions",
+    ),
     [q, set] = useState(""),
     [owner, filter] = useState(""),
-    [only, limit] = useState(false),
+    [only, limit] = useState(location.hash.endsWith("/overdue")),
     [v, pick] = useState<Values>({});
   const tasks: Values[] = w.tasks,
     owners = [...new Set(tasks.map((x) => x.owner))].sort();
@@ -1621,7 +1663,15 @@ function Follow(p: Panel) {
     (x) =>
       (!only || x.due < d.today) &&
       (!owner || owner === x.owner) &&
-      matches(q, x.next, x.title, orderOf(d, x)?.ref, orderOf(d, x)?.buyer),
+      matches(
+        q,
+        x.id,
+        x.buyer,
+        x.next,
+        x.title,
+        orderOf(d, x)?.ref,
+        orderOf(d, x)?.buyer,
+      ),
   );
   const compose = (x: Values, ai = false) =>
     run(async () => {
@@ -1669,12 +1719,24 @@ function Follow(p: Panel) {
             </div>
           </div>
           <Table
-            heads={["Order", "Next action", "Owner", "Waiting", "Due", ""]}
+            heads={["Reference", "Next action", "Owner", "Waiting", "Due", ""]}
           >
             {items.map((x) => (
               <tr key={x.id}>
                 <td>
-                  <Ref p={p} r={x} />
+                  {x.inquiry ? (
+                    <>
+                      <button
+                        className="link"
+                        onClick={() => p.go("Inquiries/record/" + x.inquiry)}
+                      >
+                        {x.id}
+                      </button>
+                      <small>{x.buyer}</small>
+                    </>
+                  ) : (
+                    <Ref p={p} r={x} />
+                  )}
                 </td>
                 <td className="wrap">
                   <strong>{x.title}</strong>
@@ -1689,17 +1751,32 @@ function Follow(p: Panel) {
                 <td>
                   <div className="row">
                     <button
-                      onClick={() =>
-                        p.go(
-                          x.category === "Milestone"
-                            ? "T&A calendar/" + x.oid
-                            : "Orders/" + x.oid + "/" + x.line + "/Tasks",
-                        )
-                      }
+                      onClick={() => {
+                        if (x.inquiry)
+                          return p.go("Inquiries/record/" + x.inquiry);
+                        if (x.category === "Milestone")
+                          return p.go("T&A calendar/" + x.oid + "/" + x.line);
+                        const order = orderOf(d, x);
+                        if (order)
+                          p.openIssue(order, x.line, {
+                            key: x.key,
+                            category: x.category,
+                          });
+                      }}
                     >
-                      {x.category === "Milestone" ? "Plan" : "Tasks"}
+                      {x.inquiry
+                        ? "Inquiry"
+                        : x.category === "Milestone"
+                          ? "Plan"
+                          : x.category === "Task"
+                            ? "Tasks"
+                            : x.key.startsWith("archive")
+                              ? "Source"
+                              : x.key === "qc"
+                                ? "Inspect"
+                                : "Review"}
                     </button>
-                    {can && (
+                    {can && !x.inquiry && (
                       <button disabled={busy} onClick={() => compose(x)}>
                         Draft
                       </button>
@@ -1710,8 +1787,8 @@ function Follow(p: Panel) {
             ))}
           </Table>
           <footer>
-            Includes milestones due within three days. Waiting time starts at
-            assignment, source date or milestone deadline.
+            Includes open inquiries, order actions and milestones due within
+            three days or planned past delivery.
           </footer>
         </section>
       ) : (
@@ -1733,7 +1810,7 @@ function Follow(p: Panel) {
               const f = form(e);
               save(
                 "letters",
-                { ...f, item: v.id },
+                { ...f, item: v.id, version: v.version },
                 "Draft queued for approval",
               );
             }}
@@ -1890,8 +1967,9 @@ function Reports(p: Panel) {
                   />
                 </label>
                 <p>
-                  Cloud schedules run on the hour and half hour in Dhaka.
-                  Choose a time on or before 23:30. The manager reviews each report before sending.
+                  Cloud schedules run on the hour and half hour in Dhaka. Choose
+                  a time on or before 23:30. The manager reviews each report
+                  before sending.
                 </p>
                 <div>
                   <button className="primary" disabled={busy}>

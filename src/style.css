@@ -428,6 +428,20 @@ footer {
   border: 1px solid var(--line);
   border-radius: 10px;
 }
+.priorities button {
+  flex: 1 1 auto;
+  font-size: 12px;
+}
+.priorities b {
+  padding: 2px 6px;
+  color: #066e59;
+  background: #e6f5f0;
+  border-radius: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.heading input[type="search"] {
+  width: min(265px, 100%);
+}
 .tiles,
 .dual,
 .grid {

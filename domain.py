@@ -324,6 +324,13 @@ def snapshot(l):
             ", ".join(LABEL[k] for k in eligible),
             "Approval",
         )
+    if l.get("qc_hold"):
+        flag(
+            "qc",
+            "QC hold",
+            "Resolve defects and record a passing final inspection before dispatch.",
+        )
+        issues["qc"].update(l.get("qc_action", {}))
     for i in issues.values():
         i.update(l["follow"].get(i["key"], {}))
     for ix, t in enumerate(l["tasks"], 1):
@@ -340,7 +347,28 @@ def snapshot(l):
         cost = str(
             (Decimal(approved["price"]) + Decimal(approved["pack"])) * approved["qty"]
         )
+    base = approved if approved.get("delivery") else buyer
+    deadline = Date.fromisoformat(base["delivery"])
+    if base.get("before") and deadline > Date.min:
+        deadline -= timedelta(days=1)
+    hold = ""
+    if l["sample"] != "Approved":
+        hold = "Sample approval required"
+    elif not approved.get("qty"):
+        hold = "Quantity approval required"
+    elif blocked.intersection(
+        {"qty", "sizes", "ref", "color", "gsm", "clarify"}
+    ) or set(eligible).intersection({"qty", "sizes", "gsm"}):
+        hold = "Resolve and approve production changes first"
+    ship_hold = "QC hold: final pass required" if l.get("qc_hold") else hold
+    if not ship_hold and (
+        "delivery" in blocked or "delivery" in eligible or not approved.get("delivery")
+    ):
+        ship_hold = "Confirm the delivery date before dispatch"
     return {
+        "target": deadline.isoformat(),
+        "productionHold": hold,
+        "shipmentHold": ship_hold,
         "buyer": buyer,
         "supplier": supplier,
         "links": links,
@@ -351,19 +379,31 @@ def snapshot(l):
     }
 
 
+def issue_start(line, key):
+    if key in line.get("issueSince", {}):
+        return line["issueSince"][key]
+    if key.startswith("archive"):
+        source = line["docs"][int(key[7:]) - 1]
+    else:
+        source = next(
+            (
+                d
+                for d in reversed(line["docs"])
+                if d["kind"] != "Note" and (key in d["values"] or key == "review")
+            ),
+            line["docs"][0],
+        )
+    return datetime.fromisoformat(source["at"]).astimezone(DHAKA).date().isoformat()
+
+
 def view(order):
     for l in order["lines"]:
         l.update(snapshot(l))
         l["nextStages"] = FLOW[l["sample"]]
         for i in l["issues"]:
             i.setdefault("owner", order["owner"])
-            i.setdefault(
-                "due",
-                datetime.fromisoformat(l["docs"][-1]["at"])
-                .astimezone(DHAKA)
-                .date()
-                .isoformat(),
-            )
+            i.setdefault("since", issue_start(l, i["key"]))
+            i.setdefault("due", i["since"])
             i.setdefault("next", i["detail"])
             i["overdue"] = i["due"] < today()
     return order
@@ -373,6 +413,7 @@ def apply(order, a, actor):
     require(a.line < len(order["lines"]), "Unknown order line")
     l = order["lines"][a.line]
     x = snapshot(l)
+    starts = {i["key"]: issue_start(l, i["key"]) for i in x["issues"]}
     doc = l["docs"]
     kind = a.action
     reason = a.reason
@@ -460,10 +501,10 @@ def apply(order, a, actor):
         )
         l.update(sample=a.stage, sampleDate=dateval)
     elif kind == "production":
-        require(l["sample"] == "Approved", "Sample approval required")
+        hold = x["shipmentHold"] if a.stage == "Shipped" else x["productionHold"]
+        require(not hold, hold)
         require(a.stage in STAGES, "Unknown production stage")
         if a.stage == "Shipped":
-            require(not l.get("qc_hold"), "QC hold: final pass required")
             require(not l.get("consignments"), "Dispatch from Shipment Management")
         n = STAGES.index(a.stage)
         limit = l["counts"][STAGES[n - 1]] if n else l["confirmed"].get("qty", 0)
@@ -499,4 +540,5 @@ def apply(order, a, actor):
         )
         t["done"] = reason
     active = {i["key"] for i in snapshot(l)["issues"]}
+    l["issueSince"] = {k: starts.get(k, today()) for k in active}
     l["follow"] = {k: v for k, v in l["follow"].items() if k in active}

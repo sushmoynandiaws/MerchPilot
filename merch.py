@@ -543,7 +543,7 @@ def shipping(v, rows, l, qty):
             v.consignment not in sent and str(v.departed) <= today(),
             "Already dispatched or future departure",
         )
-        require(not l.get("qc_hold"), "QC hold: final pass required")
+        require(not l["shipmentHold"], l["shipmentHold"])
         require(
             l["sample"] == "Approved"
             and l["counts"]["Shipped"] + b["quantity"]
@@ -1182,9 +1182,21 @@ def save(c, u, s):
                 extra = inspect(v, qty)
                 if extra["result"] == "Fail":
                     target["qc_hold"] = True
+                    target["qc_action"] = {
+                        "owner": v.responsible,
+                        "due": str(v.due),
+                        "next": v.corrective_action,
+                        "since": today(),
+                    }
+                    target["follow"].pop("qc", None)
+                    if "plan" in target:
+                        target["plan"]["inspected"] = False
                 elif v.stage == "Final":
                     u.allow(u == "reviewer")
                     target["qc_hold"] = False
+                    target.pop("qc_action", None)
+                    target["follow"].pop("qc", None)
+                    target.get("issueSince", {}).pop("qc", None)
             else:
                 extra = shipping(v, rows, line, qty)
                 target["consignments"] = True
