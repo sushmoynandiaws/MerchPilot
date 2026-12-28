@@ -1,17 +1,28 @@
 """Shift plans and production metrics shared by Factory floor and Reports."""
 
-from collections import Counter
-from datetime import datetime
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal
 
 from pydantic import Field
 from sqlalchemy import select
 
+import line_balance
 from domain import DHAKA, Model, Qty, Short, require
 
 ID = Annotated[int, Field(gt=0)]
 Stage = Literal["Cutting", "Sewing", "Finishing", "Packing"]
+
+
+SMV = Annotated[Decimal, Field(gt=0, le=1440, decimal_places=3)]
+Operators = Annotated[int, Field(gt=0, le=2000)]
+
+
+class Station(Model):
+    name: Short
+    operators: Operators
+    smv: SMV
 
 
 class Plan(Model):
@@ -24,8 +35,10 @@ class Plan(Model):
     start: datetime
     end: datetime
     break_minutes: Annotated[int, Field(ge=0, le=1439)]
-    operators: Annotated[int, Field(gt=0, le=2000)]
-    smv: Annotated[Decimal, Field(gt=0, le=1440, decimal_places=3)]
+    operators: Operators
+    smv: SMV
+    stations: list[Station] = Field(default_factory=list, max_length=40)
+    break_start: datetime | None = None
     target_efficiency: Annotated[Decimal, Field(gt=0, le=150, decimal_places=2)] = (
         Decimal(100)
     )
@@ -39,6 +52,7 @@ class Downtime(Model):
     end: datetime
     reason: Literal["Machine", "Material", "Power", "Changeover", "Quality", "Other"]
     note: Short
+    station: Short | None = None
 
 
 class OpenRework(Model):
@@ -119,6 +133,28 @@ def save(c, user, data):
             data.break_minutes < duration,
             "Break minutes must be shorter than the shift",
         )
+        if data.break_start is not None:
+            pause_end = data.break_start + timedelta(minutes=data.break_minutes)
+            _, pause, _ = interval(data.break_start, pause_end)
+            require(
+                data.start <= data.break_start < pause_end <= data.end,
+                "The planned break must fall inside the shift",
+            )
+            body["break_start"] = pause
+        if data.stations:
+            require(
+                len({station.name.casefold() for station in data.stations})
+                == len(data.stations),
+                "Station names must be unique within the shift",
+            )
+            require(
+                sum(station.operators for station in data.stations) == data.operators,
+                "Station operators must add up to planned operators",
+            )
+            require(
+                sum(station.smv for station in data.stations) == data.smv,
+                "Station SMVs must add up to the shift SMV",
+            )
         plans = active_plans(c)
         if data.replace:
             old = next((row for row in plans if row["id"] == data.replace), None)
@@ -166,6 +202,20 @@ def save(c, user, data):
         plan["start"] <= start < end <= plan["end"] and data.end <= local_now(),
         "Downtime must have ended and fall inside the chosen shift",
     )
+    if data.station:
+        require(
+            any(
+                station["name"] == data.station for station in plan.get("stations", [])
+            ),
+            "Choose a station in this shift",
+        )
+    if plan.get("break_start"):
+        pause = datetime.fromisoformat(plan["break_start"])
+        require(
+            data.end <= pause
+            or data.start >= pause + timedelta(minutes=plan["break_minutes"]),
+            "Downtime cannot overlap the scheduled break",
+        )
     previous = floor.history(c, "Shift downtime", data.shift)
     require(
         not any(row["start"] < end and start < row["end"] for row in previous),
@@ -181,7 +231,7 @@ def save(c, user, data):
     )
 
 
-def for_scan(c, job, stage, shift):
+def for_scan(c, job, stage, shift, completed_at):
     when = local_now()
     stamp = when.isoformat(timespec="minutes")
     options = [
@@ -193,11 +243,18 @@ def for_scan(c, job, stage, shift):
         and row["start"] <= stamp
     ]
     if shift is not None:
-        require(
-            any(row["id"] == shift for row in options),
-            "Choose a started shift for this PO, line and operation",
-        )
+        plan = next((row for row in options if row["id"] == shift), None)
+        require(plan, "Choose a started shift for this PO, line and operation")
+        if completed_at is not None:
+            _, completed, _ = interval(
+                completed_at, completed_at + timedelta(minutes=1)
+            )
+            require(
+                plan["start"] <= completed < plan["end"] and completed_at <= when,
+                "Completion must be in the selected shift and no later than now",
+            )
     else:
+        require(completed_at is None, "Select a shift to record the completion time")
         require(
             not any(row["end"][:10] >= stamp[:10] for row in options),
             "Select a shift for the planned production operation",
@@ -298,7 +355,9 @@ def summaries(c, plans):
     stops = floor.groups(c, ("Shift downtime",), ids)
     actual = Counter()
     minutes = Counter()
+    scans = defaultdict(list)
     for event in scan_events(c, ids):
+        scans[event["shift"]].append(event)
         actual[event["shift"]] += event["quantity"]
         minutes[event["shift"]] += event["minutes"]
     rework_pieces = Counter()
@@ -313,13 +372,26 @@ def summaries(c, plans):
         elif event["rework_action"] == "Pass":
             cleared[ident] += event["pieces"]
     rows = []
-    stamp = local_now().isoformat(timespec="minutes")
+    when = local_now()
+    stamp = when.isoformat(timespec="minutes")
     for plan in plans:
         ident = plan["id"]
         smv = Decimal(plan["smv"])
         run = plan["minutes"] - plan["break_minutes"]
         stopped = sum(row["minutes"] for row in stops[ident])
-        capacity = Decimal(plan["target_efficiency"]) * plan["operators"] / (100 * smv)
+        capacity, balance = line_balance.balance(plan, stops[ident])
+        hours, unallocated = line_balance.slots(
+            plan, stops[ident], scans[ident], capacity, when
+        )
+        shortfall = min(
+            (
+                row
+                for row in hours
+                if row["variance"] is not None and row["variance"] < 0
+            ),
+            key=lambda row: row["variance"],
+            default=None,
+        )
         earned = actual[ident] * smv
         rows.append(
             dict(
@@ -336,6 +408,10 @@ def summaries(c, plans):
                 else None,
                 downtime_minutes=stopped,
                 downtime=stops[ident],
+                balance=balance,
+                hours=hours,
+                unallocated=unallocated,
+                shortfall=shortfall,
                 rework_pieces=rework_pieces[ident],
                 cleared_pieces=cleared[ident],
                 rework_minutes=repair_minutes[ident],
@@ -344,7 +420,7 @@ def summaries(c, plans):
     return rows
 
 
-def report(c, orders, start, end):
+def report(c, orders, start, end, *, hourly=False):
     by_id = {order["id"]: order for order in orders}
     plans = [
         plan for plan in active_plans(c, by_id) if start <= plan["start"][:10] <= end
@@ -352,13 +428,56 @@ def report(c, orders, start, end):
     rows = []
     links = []
     for shift in summaries(c, plans):
+        identity = {
+            "PO": by_id[shift["order"]]["ref"],
+            "Factory": shift["factory"],
+            "Line": shift["work_line"],
+            "Operation": shift["stage"],
+            "Shift": shift["name"],
+        }
+        link = (shift["order"], shift["line"])
+        if hourly:
+            for hour in shift["hours"]:
+                rows.append(
+                    identity
+                    | {
+                        "Start (Dhaka)": hour["start"].replace("T", " "),
+                        "End (Dhaka)": hour["end"].replace("T", " "),
+                        "Target": hour["target"],
+                        "Adjusted target": hour["adjusted_target"],
+                        "Actual": hour["actual"],
+                        "Variance": hour["variance"]
+                        if hour["variance"] is not None
+                        else "",
+                        "Downtime min": hour["downtime_minutes"],
+                        "Downtime reasons": hour["downtime_reasons"],
+                        "Status": hour["status"],
+                    }
+                )
+                links.append(link)
+            if shift["unallocated"]:
+                rows.append(
+                    identity
+                    | {
+                        "Start (Dhaka)": "",
+                        "End (Dhaka)": "",
+                        "Target": "",
+                        "Adjusted target": "",
+                        "Actual": shift["unallocated"],
+                        "Variance": "",
+                        "Downtime min": "",
+                        "Downtime reasons": "",
+                        "Status": "Completion hour unavailable",
+                    }
+                )
+                links.append(link)
+            continue
+        balance = shift["balance"]
+        suggestion = balance["suggestion"]
+        gap = shift["shortfall"]
         rows.append(
-            {
-                "PO": by_id[shift["order"]]["ref"],
-                "Factory": shift["factory"],
-                "Line": shift["work_line"],
-                "Operation": shift["stage"],
-                "Shift": shift["name"],
+            identity
+            | {
                 "Start (Dhaka)": shift["start"].replace("T", " "),
                 "End (Dhaka)": shift["end"].replace("T", " "),
                 "SMV": shift["smv"],
@@ -378,7 +497,19 @@ def report(c, orders, start, end):
                 "Downtime reasons": ", ".join(
                     dict.fromkeys(stop["reason"] for stop in shift["downtime"])
                 ),
+                "Capacity bottleneck": ", ".join(balance["bottlenecks"]),
+                "Line balance %": balance["efficiency"]
+                if balance["efficiency"] is not None
+                else "",
+                "Suggested move": (suggestion["from"] + " → " + suggestion["to"])
+                if suggestion
+                else "",
+                "Largest hourly shortfall": (
+                    f"{gap['start'].replace('T', ' ')} ({-gap['variance']} pcs)"
+                    if gap
+                    else ""
+                ),
             }
         )
-        links.append((shift["order"], shift["line"]))
+        links.append(link)
     return rows, links

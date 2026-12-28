@@ -3,6 +3,7 @@ from io import BytesIO
 
 from openpyxl import load_workbook
 
+import line_balance
 import shift_ops
 from domain import today
 from test_erp import sign
@@ -53,6 +54,14 @@ def test_po_7801_shift_output_and_rework_feed_the_report(client, monkeypatch):
         "target_efficiency": "80",
     }
     attempt = post(c, "Plan shift", **plan)["id"]
+    plan |= {
+        "break_start": day + "T12:00",
+        "stations": [
+            {"name": "Collar", "operators": 2, "smv": "0.5"},
+            {"name": "Sleeve join", "operators": 2, "smv": "1.5"},
+        ],
+    }
+    post(c, "Plan shift", 422, **(plan | {"operators": 3, "replace": attempt}))
     post(c, "Plan shift", 422, **(plan | {"name": "Overlapping shift"}))
     shift = post(c, "Plan shift", **(plan | {"replace": attempt}))["id"]
     bundle = post(c, "Create bundle", allocation=job["id"], quantity=100)["id"]
@@ -77,15 +86,15 @@ def test_po_7801_shift_output_and_rework_feed_the_report(client, monkeypatch):
         minutes=200,
         shift=attempt,
     )
-    post(
-        c,
-        "Scan output",
-        barcode=barcode,
-        stage="Sewing",
-        worker=worker,
-        minutes=200,
-        shift=shift,
-    )
+    sewing = {
+        "barcode": barcode,
+        "stage": "Sewing",
+        "worker": worker,
+        "minutes": 200,
+        "shift": shift,
+    }
+    post(c, "Scan output", 422, **sewing, completed_at=day + "T16:00")
+    post(c, "Scan output", **sewing, completed_at=day + "T10:45")
     post(
         c,
         "Scan output",
@@ -102,8 +111,16 @@ def test_po_7801_shift_output_and_rework_feed_the_report(client, monkeypatch):
         "start": day + "T10:00",
         "end": day + "T10:30",
         "reason": "Machine",
+        "station": "Sleeve join",
         "note": "Sewing machine service",
     }
+    post(c, "Log downtime", 422, **(downtime | {"station": "Missing station"}))
+    post(
+        c,
+        "Log downtime",
+        422,
+        **(downtime | {"start": day + "T12:10", "end": day + "T12:20"}),
+    )
     post(c, "Log downtime", **downtime)
     post(
         c,
@@ -181,10 +198,10 @@ def test_po_7801_shift_output_and_rework_feed_the_report(client, monkeypatch):
     assert report["links"] == [[1, 0]]
     row = report["rows"][0]
     assert (row["Target"], row["Adjusted target"], row["Actual"], row["Variance"]) == (
-        720,
-        672,
+        480,
+        448,
         100,
-        -620,
+        -380,
     )
     assert (
         row["Efficiency %"],
@@ -201,6 +218,38 @@ def test_po_7801_shift_output_and_rework_feed_the_report(client, monkeypatch):
     )
     assert row["Actual"] == floor["shifts"][0]["actual"]
     assert row["Downtime reasons"] == "Machine"
+    assert row["Capacity bottleneck"] == "Sleeve join"
+    summary = floor["shifts"][0]
+    assert summary["balance"]["efficiency"] == 66.67
+    assert summary["balance"]["suggestion"] == {
+        "from": "Collar",
+        "to": "Sleeve join",
+        "pieces_per_hour": 96,
+    }
+    hours = c.post(
+        "/api/report", json=params | {"view": "Hourly production", "format": "json"}
+    ).json()
+    assert hours["links"] == [[1, 0]] * 8
+    hourly = hours["rows"]
+    assert sum(hour["Target"] for hour in hourly) == row["Target"]
+    assert sum(hour["Adjusted target"] for hour in hourly) == row["Adjusted target"]
+    assert sum(hour["Actual"] for hour in hourly) == row["Actual"]
+    assert hourly[2]["Actual"] == summary["hours"][2]["actual"] == 100
+    assert hourly[2]["Adjusted target"] == 32
+    assert hourly[2]["Variance"] == 68
+    assert hourly[2]["Downtime reasons"] == "Machine (Sleeve join)"
+    assert hourly[4]["Target"] == 32
+    assert summary["shortfall"]["variance"] == -64
+    downloaded = c.post(
+        "/api/report",
+        json=params
+        | {
+            "view": "Hourly production",
+            "format": "csv",
+            "preview": hours["preview"],
+        },
+    )
+    assert downloaded.is_success and b"Machine (Sleeve join)" in downloaded.content
     sheet = c.post(
         "/api/report", json=params | {"format": "xlsx", "preview": report["preview"]}
     )
@@ -211,3 +260,40 @@ def test_po_7801_shift_output_and_rework_feed_the_report(client, monkeypatch):
         "/api/report", json=params | {"format": "pdf", "preview": report["preview"]}
     )
     assert pdf.is_success and pdf.content.startswith(b"%PDF")
+
+
+def test_hourly_slots_reconcile_legacy_late_scans_and_overnight_rounding():
+    plan = {
+        "start": "2026-12-08T23:45",
+        "end": "2026-12-09T01:15",
+        "minutes": 90,
+        "break_minutes": 10,
+        "target_efficiency": "50",
+        "operators": 1,
+        "smv": "3",
+    }
+    rate, _ = line_balance.balance(plan, [])
+    stops = [
+        {
+            "start": "2026-12-08T23:55",
+            "end": "2026-12-09T00:05",
+            "minutes": 10,
+            "reason": "Power",
+        }
+    ]
+    scans = [
+        {"at": "2026-12-08T18:00:00+00:00", "quantity": 5},
+        {"at": "2026-12-08T19:15:00+00:00", "quantity": 7},
+    ]
+    hours, unallocated = line_balance.slots(
+        plan, stops, scans, rate, datetime(2026, 12, 9, 1, 10)
+    )
+    assert [hour["downtime_minutes"] for hour in hours] == [5, 5, 0]
+    assert [hour["actual"] for hour in hours] == [0, 5, 0]
+    assert [hour["status"] for hour in hours] == ["Closed", "Closed", "In progress"]
+    assert hours[-1]["variance"] is None
+    assert (
+        sum(hour["target"] for hour in hours),
+        sum(hour["adjusted_target"] for hour in hours),
+    ) == (13, 11)
+    assert unallocated == 7

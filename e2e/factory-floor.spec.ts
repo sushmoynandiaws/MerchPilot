@@ -64,16 +64,26 @@ floorTest("PO-7801 shifts, bundle rework, production and payroll stay in sync", 
   await page.getByLabel("Shift name").fill("Shift A");
   await page.getByLabel("Shift start (Dhaka)").fill(yesterday + "T16:00");
   await page.getByLabel("Shift end (Dhaka)").fill(today + "T00:00");
-  await page.getByLabel("Planned operators").fill("2");
+  await page.getByLabel("Planned operators").fill("4");
+  await page.getByLabel("Scheduled break start").fill(yesterday + "T20:00");
+  for (const [index, name, smv] of [[1, "Collar", "0.5"], [2, "Sleeve join", "1.5"]]) {
+    await button("Add station").click();
+    await page.getByLabel("Station " + index + " name").fill(String(name));
+    await page.getByLabel("Station " + index + " operators").fill("2");
+    await page.getByLabel("Station " + index + " SMV").fill(String(smv));
+  }
   await page.getByLabel("SMV per piece").fill("2");
   await page.getByLabel("Target efficiency %").fill("80");
   await button("Save shift plan").click();
-  await expect(page.getByText(/Target 336 pcs/)).toBeVisible();
+  await expect(page.getByText(/Target 448 pcs/)).toBeVisible();
+  await expect(page.getByText("Capacity bottleneck · Sleeve join")).toBeVisible();
+  await expect(page.getByText(/projected 96 pcs\/hour/)).toBeVisible();
   await page.getByLabel("Downtime start (Dhaka)").fill(yesterday + "T17:00");
   await page.getByLabel("Downtime end (Dhaka)").fill(yesterday + "T17:30");
+  await page.getByLabel("Station causing line stop").selectOption("Sleeve join");
   await page.getByLabel("Stop note").fill("Machine reset");
   await button("Log downtime").click();
-  await expect(page.getByText(/After downtime 312 pcs/)).toBeVisible();
+  await expect(page.getByText(/After downtime 416 pcs/)).toBeVisible();
   await button("Bundles").click();
   await page.getByLabel("Bundle pieces").fill("100");
   await button("Create bundle").click();
@@ -128,6 +138,7 @@ floorTest("PO-7801 shifts, bundle rework, production and payroll stay in sync", 
     await page.getByRole("combobox", { name: "Operator", exact: true }).selectOption({ label: "MP-01 · Test operator" });
     if (stage === "Sewing") {
       await page.getByLabel("Production shift").selectOption({ index: 1 });
+      await page.getByLabel("Completion time").fill(yesterday + "T17:40");
     }
     await page.getByLabel("Work minutes").fill(stage === "Sewing" ? "200" : "25");
     await button("Record " + stage).click();
@@ -135,7 +146,12 @@ floorTest("PO-7801 shifts, bundle rework, production and payroll stay in sync", 
   }
   expect((await order()).lines[0].counts.Packing).toBe(100);
   await button("Shifts").click();
-  await expect(page.getByText(/Actual 100 pcs · Variance -236 pcs/)).toBeVisible();
+  await expect(page.getByText(/Actual 100 pcs · Variance -348 pcs/)).toBeVisible();
+  await page.getByText("Hourly target vs actual", { exact: true }).click();
+  const hour = page.getByRole("row").filter({ hasText: yesterday + " 17:00" });
+  for (const value of ["64", "32", "100", "68", "30 min · Machine (Sleeve join)"]) {
+    await expect(hour).toContainText(value);
+  }
   await expect(page.getByText(/Downtime 30 min · Rework 12 pcs · QA cleared 12 pcs · Repair 15 min/)).toBeVisible();
   await button("Productivity").click();
   await expect(page.getByRole("row").filter({ hasText: "Packing" })).toContainText("240");
@@ -154,7 +170,11 @@ floorTest("PO-7801 shifts, bundle rework, production and payroll stay in sync", 
   await page.getByLabel("Period").selectOption("7");
   await page.getByLabel("Report type").selectOption("Shift performance");
   const shift = page.getByRole("row").filter({ hasText: "Shift A" });
-  for (const value of ["PO-7801", "336", "312", "100", "Machine", "12", "15"]) {
+  for (const value of ["PO-7801", "448", "416", "100", "Machine", "12", "15", "Sleeve join"]) {
     await expect(shift.getByRole("cell", { name: value, exact: true }).first()).toBeVisible();
+  }
+  await page.getByLabel("Report type").selectOption("Hourly production");
+  for (const value of ["32", "100", "68", "Machine (Sleeve join)"]) {
+    await expect(hour.getByRole("cell", { name: value, exact: true })).toBeVisible();
   }
 });

@@ -2079,6 +2079,7 @@ function App() {
                             "Monitoring",
                             "Production movements",
                             "Shift performance",
+                            "Hourly production",
                             "PO revisions",
                             "Follow-ups",
                             "Data exceptions",
@@ -2159,7 +2160,7 @@ function App() {
                                         detail(
                                           selected,
                                           idx,
-                                          ["Production movements", "Shift performance"].includes(reportView)
+                                          ["Production movements", "Shift performance", "Hourly production"].includes(reportView)
                                             ? "Production"
                                             : reportView === "PO revisions"
                                               ? "PO revisions"

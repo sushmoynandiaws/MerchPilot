@@ -1,7 +1,7 @@
 """Factory jobs, bundle scans, attendance and reviewed payroll."""
 
 from collections import Counter, defaultdict
-from datetime import date
+from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from io import BytesIO
 from typing import Annotated, Literal
@@ -62,6 +62,7 @@ class Scan(Model):
     worker: ID
     minutes: Annotated[int, Field(gt=0, le=1440)]
     shift: ID | None = None
+    completed_at: datetime | None = None
 
 
 class Check(Model):
@@ -346,7 +347,12 @@ def save(c, user, data):
         if isinstance(data, Scan):
             require(bundle["next"] == stage, "Bundle is at a different stage or already recorded")
             require(not bundle["qc_hold"], "Bundle is on QC hold")
-            shift_ops.for_scan(c, job, stage, data.shift)
+            shift_ops.for_scan(c, job, stage, data.shift, data.completed_at)
+            if data.completed_at is not None:
+                require(not any(
+                    event.get("completed_at") and datetime.fromisoformat(event["completed_at"]) > data.completed_at
+                    for event in bundle["events"]
+                ), "Completion time cannot precede an already recorded operation")
         else:
             require(bundle["next"] not in ("Cutting", "Sewing") and (
                 bundle["next"] == stage or bundle["qc_hold"] or data.result == "Hold"
