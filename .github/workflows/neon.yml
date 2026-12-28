@@ -1,4 +1,4 @@
-name: Deploy MerchPilot backend
+name: Test and deploy MerchPilot
 
 on:
   push:
@@ -8,13 +8,57 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: merchpilot-neon-production
-  cancel-in-progress: false
-
 jobs:
+  backend-tests:
+    name: MerchPilot backend tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Test the locked Python backend on SQLite
+        run: |
+          python -m pip install uv==0.13.9
+          uv run --locked --project deploy/neon --with 'pytest>=8,<10' python -m pytest -q
+
+  browser-tests:
+    name: MerchPilot browser tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BROWSER_CHANNEL: chromium
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Build the frontend and install Chromium
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          npx playwright install --with-deps chromium
+      - name: Run the full browser suite against disposable workspaces
+        run: |
+          python -m pip install uv==0.13.9
+          uv run --locked --project deploy/neon --with 'uvicorn>=0.34,<1' npm test
+
   deploy:
+    name: Deploy Neon backend
+    needs: [backend-tests, browser-tests]
     if: github.ref == 'refs/heads/main' && github.repository == 'sushmoynandiaws/MerchPilot'
+    concurrency:
+      group: merchpilot-neon-production
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -28,10 +72,6 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Test the locked Python backend on SQLite
-        run: |
-          python -m pip install uv==0.13.9
-          uv run --locked --project deploy/neon --with 'pytest>=8,<10' python -m pytest -q
       - name: Install Neon CLI
         run: npm install --global neon@9.22.2 --no-audit --no-fund
       - name: Skip superseded commits
