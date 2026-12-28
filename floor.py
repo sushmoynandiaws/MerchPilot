@@ -8,6 +8,8 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 from reportlab.graphics.barcode.code128 import Code128
+from reportlab.lib.units import inch, mm
+from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen.canvas import Canvas
 from sqlalchemy import JSON, Column, Index, Integer, String, Table, select
 
@@ -29,6 +31,9 @@ LineIndex = Annotated[int, Field(ge=0)]
 Minutes = Annotated[int, Field(ge=0, le=1440)]
 STEPS = ("Cutting", "Sewing", "Bundle QC", "Finishing", "Packing")
 PRODUCTION = Literal["Cutting", "Sewing", "Finishing", "Packing"]
+BARCODE = r"^MPB-[1-9][0-9]{0,11}$"
+LabelStock = Literal["standard", "50x30", "4x2"]
+LABEL_SIZES = {"standard": (4 * inch, 2.5 * inch), "50x30": (50 * mm, 30 * mm), "4x2": (4 * inch, 2 * inch)}
 
 
 class Allocation(Model):
@@ -49,7 +54,7 @@ class Bundle(Model):
 
 class Scan(Model):
     kind: Literal["Scan output"]
-    barcode: str = Field(pattern=r"^MPB-[1-9][0-9]{0,11}$")
+    barcode: str = Field(pattern=BARCODE)
     stage: PRODUCTION
     worker: ID
     minutes: Annotated[int, Field(gt=0, le=1440)]
@@ -57,7 +62,7 @@ class Scan(Model):
 
 class Check(Model):
     kind: Literal["Bundle QC"]
-    barcode: str = Field(pattern=r"^MPB-[1-9][0-9]{0,11}$")
+    barcode: str = Field(pattern=BARCODE)
     result: Literal["Pass", "Hold"]
     note: Short
 
@@ -646,25 +651,39 @@ def view(c, user, order, line, month):
     return result
 
 
-def label(c, user, ident):
+def bundle_context(c, user, ident):
     bundle = get(c, "Bundle", ident)
     job = get(c, "Allocation", bundle["allocation"])
     po, _, factory = subject(c, user, job["order"], job["line"])
+    return bundle, job, po, factory
+
+
+def label(c, user, ident, stock):
+    bundle, job, po, factory = bundle_context(c, user, ident)
     barcode = f"MPB-{ident}"
     buffer = BytesIO()
-    pdf = Canvas(buffer, pagesize=(288, 180))
+    width, height = LABEL_SIZES[stock]
+    pdf = Canvas(buffer, pagesize=(width, height))
     pdf.setTitle(barcode)
-    pdf.setFont("Helvetica-Bold", 14)
-    pdf.drawString(14, 153, barcode)
-    pdf.setFont("Helvetica", 10)
-    pdf.drawString(14, 133, f"{po['ref']} / {factory}"[:72])
-    pdf.drawString(
-        14,
-        116,
-        f"{job['work_line']} / Size {job['size']} / {bundle['quantity']} pcs"[:75],
-    )
-    code = Code128(barcode, barWidth=0.7, barHeight=39, humanReadable=True)
-    code.drawOn(pdf, 14, 51)
+    pdf.setViewerPreference("PrintScaling", "None")
+    margin = 3 * mm
+    for offset, value in enumerate((
+        po["ref"], factory, f"{job['work_line']} / {job['size']} / {bundle['quantity']} pcs",
+    )):
+        font = "Helvetica-Bold" if offset == 0 else "Helvetica"
+        size = 9 if offset == 0 else 8
+        pdf.setFont(font, size)
+        if stringWidth(value, font, size) > width - 2 * margin:
+            while stringWidth(value + "...", font, size) > width - 2 * margin:
+                value = value[:-1]
+            value += "..."
+        pdf.drawString(margin, height - (13 + 10 * offset), value)
+    module = (2 if stock == "50x30" else 3) * inch / 203
+    code = Code128(barcode, barWidth=module, barHeight=height - 57,
+                   lquiet=10 * module, rquiet=10 * module)
+    code.drawOn(pdf, (width - code.width) / 2, 17)
+    pdf.setFont("Helvetica", 8)
+    pdf.drawCentredString(width / 2, 7, barcode)
     pdf.showPage()
     pdf.save()
     return barcode, buffer.getvalue()

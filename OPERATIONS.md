@@ -100,7 +100,11 @@ Implementation references include [PyOTP](https://pyauth.github.io/pyotp/), [ope
 
 ## Factory floor
 
-Open **Factory floor** from the Production tab of an approved order line. A manager, merchandiser or production operator can assign pieces to a production line by approved size and print a Code 128 label for each bundle. Choose the order line and enter or scan the label with a keyboard scanner. Record Cutting and Sewing, have QA pass the bundle, then record Finishing and Packing. A hold blocks the next scan. Final order QC and the commercial shipment release still apply. The Productivity view reports scanned pieces and pieces per recorded work hour by operator, line and operation.
+Open **Factory floor** from the Production tab of an approved order line. A manager, merchandiser or production operator can assign pieces to a production line by approved size and print a Code 128 label for each bundle. Record Cutting and Sewing, have QA pass the bundle, then record Finishing and Packing. A hold blocks the next operation. Final order QC and the commercial shipment release still apply. The Productivity view reports scanned pieces and pieces per recorded work hour by operator, line and operation.
+
+1. Configure the scanner in USB HID or Bluetooth keyboard mode, enable Code 128 and set the suffix to Enter. Choose **Focus scanner**, then scan the label. MerchPilot opens the matching order line and bundle. Review the current step and confirm the operation separately.
+2. Install the thermal printer with its manufacturer's driver. Set its label stock to **50 × 30 mm** or **4 × 2 in** and match that size in **Thermal label size**. Choose **Print label**, then send the PDF to that printer at **Actual size / 100%**.
+3. Print one label and scan it back. Check the displayed PO, bundle ID and current step. If the printer shifts or skips labels, check the stock dimensions and media calibration in the printer driver.
 
 Start bundle tracking before entering cutting counts on a new allocation. Once allocated, the order's production counters are driven by bundle scans. Keep order and size commitments at or above the pieces allocated to the floor.
 

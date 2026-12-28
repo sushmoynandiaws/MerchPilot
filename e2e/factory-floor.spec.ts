@@ -60,17 +60,40 @@ floorTest("factory bundles update PO-7801 production and approved attendance pos
   await button("Create bundle").click();
   const bundle = page.getByRole("button", { name: /^MPB-/ });
   await expect(bundle).toHaveCount(1);
+  const barcode = await bundle.innerText();
   const [download] = await Promise.all([
     page.waitForEvent("download"), page.getByRole("link", { name: "Label PDF" }).click(),
   ]);
   expect(download.suggestedFilename()).toMatch(/^MPB-\d+\.pdf$/);
-  await bundle.click();
+  await page.getByRole("combobox", { name: "Thermal label size" }).selectOption("4x2");
+  const print = page.getByRole("link", { name: "Print label" });
+  await expect(print).toHaveAttribute("target", "_blank");
+  const preview = await page.request.get((await print.getAttribute("href"))!);
+  expect(preview.status()).toBe(200);
+  expect(preview.headers()["content-disposition"]).toBe('inline; filename="' + barcode + '.pdf"');
+  expect((await preview.body()).subarray(0, 4).toString()).toBe("%PDF");
+
+  const orderLine = page.getByRole("combobox", { name: "Factory order line" });
+  await orderLine.selectOption("2-0");
+  await button("Focus scanner").click();
+  const scan = page.getByRole("textbox", { name: "Bundle barcode" });
+  await expect(scan).toBeFocused();
+  await scan.pressSequentially("]C0" + barcode);
+  await scan.press("Enter");
+  await expect(orderLine).toHaveValue("1-0");
+  await expect(page.getByRole("status").filter({ hasText: barcode + " opened" })).toBeVisible();
+  expect((await order()).lines[0].counts.Cutting).toBe(0);
   for (const stage of ["Cutting", "Sewing", "Finishing", "Packing"]) {
     if (stage === "Finishing") {
       await page.getByLabel("QC result").selectOption("Hold");
       await page.getByLabel("Inspection note").fill("Fix labels");
       await button("Save bundle QC").click();
       await expect(page.getByRole("cell", { name: "QC hold" })).toBeVisible();
+      await button("Focus scanner").click();
+      await scan.pressSequentially(barcode);
+      await scan.press("Enter");
+      await expect(page.getByRole("status").filter({ hasText: barcode + " opened" })).toBeVisible();
+      await expect(button("Record Finishing")).toHaveCount(0);
       await page.getByLabel("QC result").selectOption("Pass");
       await page.getByLabel("Inspection note").fill("Labels fixed");
       await button("Save bundle QC").click();

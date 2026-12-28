@@ -2,6 +2,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -1332,12 +1333,23 @@ def factory_floor_write(body: floor.Write, request: Request, user=current_user):
         return saved
 
 
-@app.get("/api/factory-floor/labels/{ident}")
-def factory_floor_label(ident: int, user=current_user):
+@app.get("/api/factory-floor/bundles/{barcode}")
+def factory_floor_find_bundle(barcode: str, user=current_user):
+    require(re.fullmatch(floor.BARCODE, barcode), "Enter a MerchPilot bundle barcode")
     with db.workspace_engine().connect() as c:
-        code, pdf = floor.label(c, user, ident)
+        _, job, _, _ = floor.bundle_context(c, user, int(barcode[4:]))
+    return {"order": job["order"], "line": job["line"]}
+
+
+@app.get("/api/factory-floor/labels/{ident}")
+def factory_floor_label(
+    ident: int, stock: floor.LabelStock = "standard", preview: bool = False, user=current_user
+):
+    with db.workspace_engine().connect() as c:
+        code, pdf = floor.label(c, user, ident, stock)
+    disposition = "inline" if preview else "attachment"
     return Response(pdf, media_type="application/pdf", headers={
-        "Content-Disposition": f'attachment; filename="{code}.pdf"',
+        "Content-Disposition": f'{disposition}; filename="{code}.pdf"',
         "Cache-Control": "private, no-store",
     })
 

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, apiURL, factoryName, fmt, type Data, type Values } from "./data";
 
 const stages = ["Cutting", "Sewing", "Finishing", "Packing"];
@@ -22,6 +22,11 @@ export function FactoryFloor({ d, initial, reload }: {
   const [busy, setBusy] = useState(false);
   const [revision, refresh] = useState(0);
   const [barcode, setBarcode] = useState("");
+  const [scanText, setScanText] = useState("");
+  const [stock, setStock] = useState(() =>
+    localStorage.getItem("merchpilot-bundle-label-stock") === "4x2" ? "4x2" : "50x30",
+  );
+  const scanner = useRef<HTMLInputElement>(null);
   const ref = refs.find(item => item.key === key);
   const route = "factory-floor?order=" + (ref?.po.id ?? 0) +
     "&line=" + (ref?.i ?? 0) + "&month=" + month + "-01";
@@ -57,6 +62,37 @@ export function FactoryFloor({ d, initial, reload }: {
     };
   }
 
+  async function findBundle(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const code = scanText.trim().toUpperCase().replace(/^\]C0/, "");
+    fail("");
+    inform("");
+    setBarcode("");
+    setScanText("");
+    if (!/^MPB-[1-9][0-9]{0,11}$/.test(code)) {
+      fail("Scan or enter a MerchPilot bundle barcode.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const match = await api("factory-floor/bundles/" + code);
+      const next = match.order + "-" + match.line;
+      if (next !== key) {
+        setData(undefined);
+        select(next);
+      } else {
+        setData(await api(route));
+      }
+      setBarcode(code);
+      inform(code + " opened");
+    } catch (err) {
+      fail((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (!data) return error ? <p role="alert">{error}</p> : <p>Loading factory floor…</p>;
   const workers = data.workers as Values[];
   const access = data.access;
@@ -80,12 +116,15 @@ export function FactoryFloor({ d, initial, reload }: {
         <button key={name} className={panel === name ? "primary" : ""} onClick={() => setPanel(name)}>{name}</button>
       )}
       <button onClick={() => refresh(revision + 1)}>Refresh floor</button>
+      {panel === "Bundles" && ref && <button onClick={() => scanner.current?.focus()}>Focus scanner</button>}
     </div>
     <div role="status">{notice}</div>
     {error && <p role="alert">{error}</p>}
     {(panel === "Bundles" || panel === "Productivity") &&
       <label>Factory order line
-        <select value={key} onChange={event => { setData(undefined); setBarcode(""); select(event.target.value); }}>
+        <select value={key} disabled={busy} onChange={event => {
+          setData(undefined); setBarcode(""); setScanText(""); fail(""); select(event.target.value);
+        }}>
           {!refs.length && <option value="">No orders</option>}
           {refs.map(({ key, po, line, factory }) =>
             <option key={key} value={key}>{po.ref} / {line.style} / {line.color} / {factory}</option>
@@ -119,6 +158,17 @@ export function FactoryFloor({ d, initial, reload }: {
       </form>}
       <section className="card sheet stack">
         <h3>Line work and bundle labels</h3>
+        <label>Thermal label size
+          <select value={stock} onChange={event => {
+            const size = event.target.value;
+            setStock(size);
+            localStorage.setItem("merchpilot-bundle-label-stock", size);
+          }}>
+            <option value="50x30">50 × 30 mm</option>
+            <option value="4x2">4 × 2 in</option>
+          </select>
+        </label>
+        {bundles.length > 0 && <p>Open Print label, select matching printer stock and use Actual size (100%).</p>}
         {jobs.map(job => {
           const remaining = job.quantity - job.bundles.reduce((sum: number, bundle: Values) => sum + bundle.quantity, 0);
           return <section key={job.id} className="stack">
@@ -137,7 +187,11 @@ export function FactoryFloor({ d, initial, reload }: {
                 <td><button onClick={() => setBarcode(bundle.barcode)}>{bundle.barcode}</button></td>
                 <td>{bundle.quantity}</td>
                 <td>{bundle.events.at(-1)?.result === "Hold" ? "QC hold" : bundle.next || "Packed"}</td>
-                <td><a className="btn" href={apiURL("factory-floor/labels/" + bundle.id)}>Label PDF</a></td>
+                <td><div className="row wrap-row">
+                  <a className="btn" href={apiURL("factory-floor/labels/" + bundle.id +
+                    "?stock=" + stock + "&preview=true")} target="_blank" rel="noopener">Print label</a>
+                  <a className="btn" href={apiURL("factory-floor/labels/" + bundle.id + "?stock=" + stock)}>Label PDF</a>
+                </div></td>
               </tr>
             )}</tbody></table></div>
           </section>;
@@ -146,8 +200,14 @@ export function FactoryFloor({ d, initial, reload }: {
       </section>
       <section className="card sheet stack">
         <h3>Scan a bundle</h3>
-        <label>Bundle barcode<input value={barcode} onChange={event => setBarcode(event.target.value)} autoComplete="off" /></label>
-        {barcode.trim() && !current && <p>Find this barcode under its factory order line.</p>}
+        <form className="row wrap-row" onSubmit={findBundle}>
+          <label>Bundle barcode
+            <input ref={scanner} value={scanText} onChange={event => setScanText(event.target.value)}
+              readOnly={busy} autoComplete="off" autoCapitalize="off" spellCheck={false} maxLength={32} required />
+          </label>
+          <button disabled={busy}>Find bundle</button>
+        </form>
+        <p>Use a keyboard-mode scanner with an Enter suffix, or type a barcode and press Enter.</p>
         {current && <>
           <p>{current.barcode} · {current.workLine} · {current.quantity} pcs · {current.next || "Packed"}</p>
           {access.plan && stages.includes(current.next) && <form key={current.barcode + current.next} className="row wrap-row" onSubmit={submit(form => ({
