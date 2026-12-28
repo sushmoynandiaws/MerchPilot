@@ -1,4 +1,7 @@
 from decimal import Decimal
+from io import BytesIO
+
+from pypdf import PdfReader
 
 from domain import today
 from test_erp import sign
@@ -120,6 +123,23 @@ def test_floor_bundle_scans_sync_po_7801(client):
     label = c.get(f"/api/factory-floor/labels/{bundle['id']}")
     assert label.is_success and label.content.startswith(b"%PDF")
     assert barcode in label.headers["Content-Disposition"]
+    assert c.get(f"/api/factory-floor/bundles/{barcode}").json() == {"order": 1, "line": 0}
+    assert c.get("/api/factory-floor/bundles/INVALID").status_code == 422
+    assert c.get("/api/factory-floor/bundles/MPB-999999").status_code == 404
+    for stock, dimensions in (("50x30", (141.7323, 85.03937)), ("4x2", (288, 144))):
+        preview = c.get(
+            f"/api/factory-floor/labels/{bundle['id']}", params={"stock": stock, "preview": "true"}
+        )
+        assert preview.is_success
+        assert preview.headers["Content-Disposition"] == f'inline; filename="{barcode}.pdf"'
+        pdf = PdfReader(BytesIO(preview.content))
+        page = pdf.pages[0]
+        assert len(pdf.pages) == 1
+        assert tuple(round(float(value), 3) for value in (page.mediabox.width, page.mediabox.height)) == tuple(
+            round(value, 3) for value in dimensions
+        )
+        assert pdf.viewer_preferences["/PrintScaling"] == "/None"
+        assert "PO-7801" in page.extract_text() and barcode in page.extract_text()
     setup = {"barcode": barcode, "worker": worker["id"], "minutes": 25}
     post(c, "Scan output", 422, stage="Sewing", **setup)
     post(c, "Scan output", 422, stage="Cutting", **(setup | {"worker": foreign["id"]}))
