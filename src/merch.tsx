@@ -994,6 +994,8 @@ function Sheet({
               </span>
               <span>
                 Available to reserve {amount(+m.available)} {m.unit}
+                {m.shade_lot ? " / shade " + m.shade_lot : m.single_shade ? " / within one shade" : ""}
+                {Number(m.qc_unavailable) > 0 && " / QC pending or held " + amount(+m.qc_unavailable) + " " + m.unit}
               </span>
             </div>
           ))}
@@ -1009,7 +1011,8 @@ function Sheet({
               </strong>
               <span>{lot.bin}</span>
               <span>
-                {lot.available} {lot.unit} available{" "}
+                {lot.allocatable ?? lot.available} {lot.unit} available{" "}
+                {lot.roll_id && " / Roll " + lot.roll_id + " / Shade " + lot.shade_lot + " / QC " + lot.qc_status}
                 {lot.expired ? "· Expired" : ""}
               </span>
             </div>

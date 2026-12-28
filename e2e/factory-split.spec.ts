@@ -16,7 +16,7 @@ test("PO-7801 splits into two independently tracked factory allocations", async 
     [500, 100, 300, 100],
   ].entries()) {
     const row = index + 1;
-    await page.getByLabel("Pieces for allocation " + row).fill(String(qty));
+    await page.getByLabel("Pieces for allocation " + row, { exact: true }).fill(String(qty));
     await page.getByLabel("S for allocation " + row, { exact: true }).fill(String(small));
     await page.getByLabel("M for allocation " + row, { exact: true }).fill(String(medium));
     await page.getByLabel("L for allocation " + row, { exact: true }).fill(String(large));
@@ -119,4 +119,48 @@ test("PO-7801 splits into two independently tracked factory allocations", async 
   const applied = (await readOrder()).order;
   expect(applied.lines.map((line: { plan: { template: { name: string } } }) =>
     line.plan.template.name)).toEqual(["Standard Polo", "Standard Polo"]);
+
+  const fabric = "PO-7801 Cotton rib";
+  const supplier = "PO-7801 Fabric mill";
+  const advanced = async (data: unknown) => {
+    const previous = await (await page.request.get("/api/advanced")).json();
+    return put("advanced", {version: previous.version, data});
+  };
+  const latestMerch = await put("merch/read", scope);
+  await put("merch/save", { ...scope, version: latestMerch.version, revision: latestMerch.rows.length,
+    data: { kind: "BOM", materials: [{category: "Fabric", item: fabric, supplier,
+      unit: "m", consumption: "0.6", rate: "1.25"}] } });
+  await advanced({kind: "Supplier", name: supplier, contact: "Mill desk", category: "Fabric"});
+  const purchase = await advanced({kind: "Purchase order", ...scope, reference: "FABPO-7801",
+    supplier, item: fabric, unit: "m", quantity: "200", unit_price: "1.25", due: today, track_rolls: true});
+  const receive = (code: string) => advanced({kind: "Goods receipt", purchase: purchase.revision,
+    reference: "DL-7801", quantity: "100", received: today, roll_id: "R-" + code, barcode: code,
+    shade_lot: "NAVY-01", length_m: "100", width_cm: "150"});
+  const pass = await receive("MP7801-PASS");
+  const held = await receive("MP7801-HOLD");
+  const inspect = (receipt: number, yards: number) => advanced({kind: "Fabric roll QC",
+    receipt, event_date: today, inspected_m: "100", yards_4_points: yards,
+    max_points_per_100_sq_yd: "40", notes: "Full roll inspection for PO-7801"});
+  await inspect(pass.revision, 10);
+  await inspect(held.revision, 40);
+
+  await page.goto("/#Procurement");
+  await page.reload();
+  const search = page.getByRole("searchbox", { name: "Scan or search fabric barcode" });
+  await search.fill("MP7801-HOLD");
+  const heldRow = page.getByRole("row").filter({has: page.getByRole("cell", {name: "MP7801-HOLD", exact: true})});
+  await expect(heldRow).toContainText("Hold");
+  await expect(heldRow).toContainText("NAVY-01");
+  await expect(page.getByRole("link", { name: "Download label / R-MP7801-PASS" })).toHaveCount(0);
+  const [barcode] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("link", { name: "Download label / R-MP7801-HOLD" }).click(),
+  ]);
+  expect(barcode.suggestedFilename()).toBe("R-MP7801-HOLD.pdf");
+  expect(await barcode.failure()).toBeNull();
+
+  await page.goto("/#BOM/1-0");
+  await page.reload();
+  await expect(page.getByText(/Available to reserve 100 m.*QC pending or held 100 m/)).toBeVisible();
+
 });

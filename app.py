@@ -62,7 +62,7 @@ from domain import (
     today,
 )
 from extract import extract, extract_upload, pdf_text
-from warehouse import Warehouse
+from warehouse import Warehouse, roll_label
 
 
 @asynccontextmanager
@@ -1076,7 +1076,6 @@ def merch_read(body: merch.Scope, user=current_user):
         cost = merch.find_kind(rows, "Costing")
         procurement = advanced.all_rows(c) if body.order and user.full else []
         warehouse = Warehouse(procurement) if procurement else None
-        stock = advanced.stock(procurement, warehouse).values() if warehouse else ()
         purchases = {
             r["revision"]
             for r in procurement
@@ -1094,26 +1093,10 @@ def merch_read(body: merch.Scope, user=current_user):
             for bill in advanced.supplier_balances(procurement)
             if bill["receipt"] in receipts
         ]
-        availability = [
-            {
-                "item": material["item"],
-                "unit": material["unit"],
-                "required": material["required"],
-                "available": str(
-                    sum(
-                        (
-                            item["available"]
-                            for item in stock
-                            if (item["item"], item["unit"])
-                            == (material["item"], material["unit"])
-                        ),
-                        merch.D(0),
-                    )
-                ),
-            }
-            for material in (bom["requirements"] if bom else [])
-            if body.order and user.full
-        ]
+        availability, lots = (
+            advanced.bom_stock(bom, procurement, warehouse, body.order, body.line)
+            if bom and body.order and user.full else ([], [])
+        )
         carrier_status = {}
         for booking in (r for r in rows if r["kind"] == "Booking"):
             events = carrier.timeline(c, key + ":" + booking["consignment"])
@@ -1133,16 +1116,7 @@ def merch_read(body: merch.Scope, user=current_user):
             if cost and bom and cost["bom"] == bom["revision"]
             else None,
             "availability": availability,
-            "lots": [
-                lot
-                for lot in warehouse.balances()
-                if any(
-                    (lot["item"], lot["unit"]) == (item["item"], item["unit"])
-                    for item in availability
-                )
-            ]
-            if warehouse
-            else [],
+            "lots": lots,
             "supplier_bills": vendor_bills,
             "carrier": carrier_status,
             "finance_by_currency": merch.finance_summaries(rows, info.get("currency")),
@@ -1226,6 +1200,18 @@ def merch_print(body: merch.PrintRecord, user=current_user):
         headers={
             "Content-Disposition": f"attachment; filename=MerchPilot-invoice-{body.revision}.pdf"
         },
+    )
+
+
+@app.get("/api/warehouse/roll-label/{receipt}")
+def warehouse_roll_label(receipt: int, user=current_user):
+    user.allow(user.full and not user.masked)
+    with db.engine.connect() as c:
+        lot = Warehouse(advanced.all_rows(c)).lots.get(receipt)
+    require(lot and lot.get("roll_id"), "Choose a registered fabric roll")
+    return Response(
+        roll_label(lot), media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename={lot['roll_id']}.pdf"},
     )
 
 

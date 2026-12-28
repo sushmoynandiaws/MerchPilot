@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, type Values } from "./data";
+import { api, factoryName, type Values } from "./data";
 import type { Panel } from "./work";
 import "./merch.css";
 import "./advanced.css";
@@ -100,7 +100,7 @@ function orderRefs(p: Panel) {
       key: o.id + "-" + i,
       order: o.id,
       line: i,
-      title: o.ref + " / " + l.style + " / " + l.color,
+      title: o.ref + " / " + l.style + " / " + l.color + " / " + factoryName(o, l),
     })),
   );
 }
@@ -911,6 +911,7 @@ function Register(p: Panel) {
         "Purchase order",
         "Warehouse bin",
         "Goods receipt",
+        "Fabric roll QC",
         "Stock reservation",
         "Bin transfer",
         "Stock adjustment",
@@ -930,7 +931,8 @@ function Register(p: Panel) {
     ),
     [selected, pick] = useState(scopeKey || ""),
     [draft, setDraft] = useState<Values>(milestone ? { milestone } : {}),
-    [materials, setMaterials] = useState<Values[]>([]);
+    [materials, setMaterials] = useState<Values[]>([]),
+    [rollQuery, searchRoll] = useState("");
   const ref = refs.find((x) => x.key === selected) || refs[0];
   const useScope = [
     "Purchase order",
@@ -942,16 +944,14 @@ function Register(p: Panel) {
   useEffect(() => {
     if (!ref || !proc || kind !== "Purchase order") return;
     api("merch/read", { order: ref.order, line: ref.line })
-      .then((x) =>
-        setMaterials(
-          x.rows
-            .slice()
-            .reverse()
-            .find(
-              (r: Values) => r.kind === "BOM" && r.revision === x.current_bom,
-            )?.requirements || [],
-        ),
-      )
+      .then((x) => {
+        const bom = x.rows.find(
+          (r: Values) => r.kind === "BOM" && r.revision === x.current_bom,
+        );
+        setMaterials(bom?.requirements.map((r: Values, i: number) => ({
+          ...r, category: bom.materials[i].category,
+        })) || []);
+      })
       .catch(() => setMaterials([]));
   }, [ref?.key, kind, p.d.revision]);
   if (error)
@@ -984,6 +984,8 @@ function Register(p: Panel) {
           r.revision,
           "#" + r.revision + " · " + r.quantity + " issued",
         ]);
+    if (["track_rolls", "manual_hold"].includes(k))
+      return [["false", "No"], ["true", "Yes"]];
     if (k === "receipt") {
       const source = rows.find(
         (r) =>
@@ -992,6 +994,11 @@ function Register(p: Panel) {
       );
       return data.receipts
         .filter((r: Values) => {
+          if (kind === "Fabric roll QC") return !!r.roll_id;
+          if (kind === "Stock reservation") {
+            if (!data.lots.some((lot: Values) => lot.receipt === r.receipt && Number(lot.available) > 0)) return false;
+            if (source?.track_rolls && !r.roll_id) return false;
+          }
           if (!source) return true;
           if (kind === "Material return")
             return source.allocations?.some(
@@ -1005,7 +1012,7 @@ function Register(p: Panel) {
         })
         .map((r: Values) => [
           r.receipt,
-          "#" + r.receipt + " " + r.lot + " · " + r.item,
+          "#" + r.receipt + " / " + (r.roll_id ? r.roll_id + " / shade " + r.shade_lot + " / " + r.qc_status : r.lot) + " / " + r.item,
         ]);
     }
     if (k === "bill")
@@ -1041,6 +1048,12 @@ function Register(p: Panel) {
         .map((r) => [r.revision, r.code + " / " + r.title]);
     return null;
   };
+  const rollNeedle = rollQuery.trim().toLowerCase();
+  const visibleLots: Values[] = data.lots.filter((lot: Values) => !rollNeedle ||
+    [lot.barcode, lot.roll_id, lot.shade_lot, lot.lot].some((value) => value?.toLowerCase().includes(rollNeedle)));
+  const labelRolls = data.receipts.filter((lot: Values) => rollNeedle && lot.roll_id &&
+    [lot.barcode, lot.roll_id].some((value) => value.toLowerCase() === rollNeedle));
+  const submittedPurchase = rows.find((row) => row.kind === "Purchase order" && row.revision === Number(draft.purchase));
   const fields = Object.entries<Values>(schema.properties).filter(
     ([k]) => !["kind", "order", "line"].includes(k),
   );
@@ -1109,22 +1122,36 @@ function Register(p: Panel) {
                 "reserved",
                 "available",
                 "expired",
+                "qc_unavailable",
               ]}
             />
             <div className="row">
               <h3>Lot and bin balances</h3>
+              <label>Scan or search fabric barcode
+                <input type="search" value={rollQuery} onChange={(event) => searchRoll(event.target.value)} />
+              </label>
+              {labelRolls.map((lot: Values) => (
+                <a key={lot.receipt} className="btn" href={"/api/warehouse/roll-label/" + lot.receipt}>
+                  Download label / {lot.roll_id}
+                </a>
+              ))}
               <button
-                disabled={!data.lots.length}
-                onClick={() => CSV(data.lots, "Warehouse-lots")}
+                disabled={!visibleLots.length}
+                onClick={() => CSV(visibleLots, "Warehouse-lots")}
               >
                 Export lot balances
               </button>
             </div>
             <Report
-              rows={data.lots}
+              rows={visibleLots}
               columns={[
                 "receipt",
                 "lot",
+                "roll_id",
+                "barcode",
+                "shade_lot",
+                "qc_status",
+                "qc_points",
                 "bin",
                 "item",
                 "supplier",
@@ -1180,7 +1207,9 @@ function Register(p: Panel) {
           </p>
         </section>
       )}
-      {p.can && (!useScope || ref) && (
+      {kind === "Fabric roll QC" && p.id.role !== "reviewer" &&
+        <p className="card pad">A merchandiser can sign off fabric roll inspections.</p>}
+      {p.can && (!useScope || ref) && (kind !== "Fabric roll QC" || p.id.role === "reviewer") && (
         <form
           key={kind + ref?.key + data.version}
           className="card sheet stack"
@@ -1216,6 +1245,15 @@ function Register(p: Panel) {
                 : "Save a current BOM for this line."}
             </small>
           )}
+          {kind === "Goods receipt" && submittedPurchase?.track_rolls &&
+            <p>Receive one roll per line. Enter its ID, shade lot, measured length and usable width. Leave Barcode empty to use its roll ID.</p>}
+          {kind === "Fabric roll QC" && <p>
+            Count inspected linear yards once at their capped score of 1 to 4 points.
+            A full-roll inspection within the entered limit releases it for reservation.
+          </p>}
+          {kind === "Stock reservation" && <p>
+            Scan a roll barcode or select eligible stock. A fabric allocation keeps one shade lot per material.
+          </p>}
           {kind === "Daily production" && (
             <p>
               Enter the day's total for this stage. Previously recorded output
@@ -1235,7 +1273,10 @@ function Register(p: Panel) {
               const props = {
                 name: k,
                 required: schema.required?.includes(k),
-                value: draft[k] ?? f.default ?? "",
+                value: draft[k] ??
+                  (k === "track_rolls"
+                    ? String(materials.some((item) => item.item === draft.item && item.category === "Fabric"))
+                    : k === "manual_hold" ? "false" : f.default ?? ""),
                 onChange: (e: any) =>
                   setDraft({ ...draft, [k]: e.target.value }),
               };

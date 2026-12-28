@@ -2,10 +2,12 @@
 
 from collections import defaultdict
 from decimal import Decimal as D
+from io import BytesIO
 
 from domain import require, today
 
 DEFAULT_BIN = "MAIN/RECEIVING"
+ROLL_FIELDS = ("roll_id", "barcode", "shade_lot", "length_m", "width_cm")
 
 
 class Warehouse:
@@ -14,6 +16,7 @@ class Warehouse:
         self.lots = {}
         self.positions = defaultdict(lambda: [D(0), D(0)])
         self.reservations = {}
+        self.roll_qc = {}
         self.issued = {}
         purchases = {}
         for row in rows:
@@ -37,10 +40,17 @@ class Warehouse:
                     "lot": row.get("lot") or row["reference"],
                     "received": row["received"],
                     "expiry": row.get("expiry"),
+                    **{
+                        field: row[field]
+                        for field in ROLL_FIELDS
+                        if row.get(field) is not None
+                    },
                 }
                 self.positions[(revision, row.get("bin") or DEFAULT_BIN)][0] += D(
                     row["quantity"]
                 )
+            elif kind == "Fabric roll QC":
+                self.roll_qc[row["receipt"]] = row
             elif kind == "Stock reservation":
                 allocations = row.get("allocations")
                 if allocations is None:
@@ -84,7 +94,17 @@ class Warehouse:
         expiry = self.lots[key[0]]["expiry"]
         return expiry is not None and expiry < today()
 
-    def allocate(self, purchase, quantity, receipt=None, bin=None, legacy=False):
+    def qc_status(self, receipt):
+        if not self.lots[receipt].get("roll_id"):
+            return "Untracked"
+        return self.roll_qc.get(receipt, {}).get("result", "Pending")
+
+    def usable(self, key):
+        return not self.expired(key) and self.qc_status(key[0]) in ("Pass", "Untracked")
+
+    def allocate(
+        self, purchase, quantity, receipt=None, bin=None, legacy=False, *, shade=None
+    ):
         keys = [
             key
             for key in self.positions
@@ -94,8 +114,19 @@ class Warehouse:
             )
             and (receipt is None or key[0] == receipt)
             and (bin is None or key[1] == bin)
-            and (legacy or not self.expired(key))
+            and (legacy or self.usable(key))
+            and (
+                legacy
+                or not purchase.get("track_rolls")
+                or self.lots[key[0]].get("roll_id")
+            )
+            and (shade is None or self.lots[key[0]].get("shade_lot") == shade)
         ]
+        if not legacy and receipt in self.lots:
+            require(
+                self.qc_status(receipt) in ("Pass", "Untracked"),
+                "Fabric roll QC is Pending or on Hold. Select a roll with a passing inspection.",
+            )
         if legacy:
             keys.sort()
         else:
@@ -106,10 +137,21 @@ class Warehouse:
                     key,
                 )
             )
+            groups = defaultdict(list)
+            for key in keys:
+                groups[self.lots[key[0]].get("shade_lot")].append(key)
+            keys = next(
+                (
+                    group
+                    for group in groups.values()
+                    if sum(self.free(key) for key in group) >= quantity
+                ),
+                [],
+            )
         return self.take(
             ((key, self.free(key)) for key in keys),
             quantity,
-            "Insufficient available stock in matching lots and bins",
+            "Insufficient available stock in matching lots and bins within one eligible shade lot",
         )
 
     def free(self, key):
@@ -121,10 +163,10 @@ class Warehouse:
             (
                 (key, q)
                 for key, q in self.reservations[reservation].items()
-                if not issue or not self.expired(key)
+                if not issue or self.usable(key)
             ),
             quantity,
-            "Insufficient eligible reserved stock. Release expired lots and reserve replacements.",
+            "Insufficient eligible reserved stock. Release expired or QC-held lots and reserve replacements.",
         )
 
     @staticmethod
@@ -148,9 +190,35 @@ class Warehouse:
                 "on_hand": str(on_hand),
                 "reserved": str(reserved),
                 "expired": self.expired(key),
-                "available": str(D(0) if self.expired(key) else on_hand - reserved),
+                "qc_status": self.qc_status(key[0]),
+                "qc_points": self.roll_qc.get(key[0], {}).get("points_per_100_sq_yd"),
+                "available": str(on_hand - reserved if self.usable(key) else D(0)),
                 "value": str(on_hand * D(self.lots[key[0]]["unit_price"])),
             }
             for key, (on_hand, reserved) in sorted(self.positions.items())
             if on_hand
         ]
+
+
+def roll_label(lot):
+    from reportlab.graphics.barcode.code128 import Code128
+    from reportlab.pdfgen.canvas import Canvas
+
+    buf = BytesIO()
+    pdf = Canvas(buf, pagesize=(288, 180))
+    pdf.setTitle("MerchPilot roll label")
+    pdf.setFont("Helvetica-Bold", 15)
+    pdf.drawString(14, 153, "Roll " + lot["roll_id"])
+    pdf.setFont("Helvetica", 10)
+    pdf.drawString(
+        14, 130, "Shade " + lot["shade_lot"] + " / Receipt " + str(lot["receipt"])
+    )
+    code = Code128(lot["barcode"], barWidth=0.7, barHeight=39, humanReadable=True)
+    pdf.saveState()
+    pdf.translate(14, 53)
+    pdf.scale(min(1, 260 / code.width), 1)
+    code.drawOn(pdf, 0, 0)
+    pdf.restoreState()
+    pdf.drawString(14, 22, "MerchPilot / Fabric roll")
+    pdf.save()
+    return buf.getvalue()

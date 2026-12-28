@@ -3,7 +3,8 @@
 import re
 from collections import defaultdict
 from datetime import date, timedelta
-from decimal import Decimal as D, ROUND_CEILING
+from decimal import ROUND_CEILING, ROUND_HALF_UP
+from decimal import Decimal as D
 from typing import Annotated, Literal
 
 from pydantic import Field
@@ -44,6 +45,11 @@ class OrderScope(Model):
     line: merch.Count = 0
 
 
+RollCode = Annotated[str, Field(pattern=r"^[A-Za-z0-9._-]{1,36}$")]
+FabricMeasure = Annotated[D, Field(gt=0, le=100000, decimal_places=3)]
+FABRIC_UNITS = {"kg", "g", "m", "yd", "roll"}
+
+
 class Purchase(OrderScope):
     kind: Literal["Purchase order"]
     reference: Short
@@ -53,6 +59,7 @@ class Purchase(OrderScope):
     quantity: Amount
     unit_price: Amount
     due: date
+    track_rolls: bool = False
 
 
 Bin = Annotated[
@@ -76,6 +83,25 @@ class Receipt(Model):
     lot: Short | None = None
     bin: Bin = DEFAULT_BIN
     expiry: date | None = None
+    roll_id: RollCode | None = None
+    barcode: RollCode | None = None
+    shade_lot: RollCode | None = None
+    length_m: FabricMeasure | None = None
+    width_cm: FabricMeasure | None = None
+
+
+class FabricQC(Model):
+    kind: Literal["Fabric roll QC"]
+    receipt: Positive
+    event_date: date
+    inspected_m: FabricMeasure
+    yards_1_point: merch.Count = 0
+    yards_2_points: merch.Count = 0
+    yards_3_points: merch.Count = 0
+    yards_4_points: merch.Count = 0
+    max_points_per_100_sq_yd: Annotated[D, Field(ge=0, le=1000, decimal_places=2)]
+    manual_hold: bool = False
+    notes: Short
 
 
 class Transfer(Model):
@@ -141,6 +167,8 @@ class Reserve(OrderScope):
     quantity: Amount
     receipt: Positive | None = None
     bin: Bin | None = None
+    shade_lot: RollCode | None = None
+    roll_barcode: RollCode | None = None
 
 
 class Issue(Model):
@@ -183,6 +211,7 @@ class Write(Model):
         Supplier
         | Purchase
         | Receipt
+        | FabricQC
         | Location
         | Transfer
         | Adjustment
@@ -234,6 +263,7 @@ for model in (
     Supplier,
     Purchase,
     Receipt,
+    FabricQC,
     Location,
     Transfer,
     Adjustment,
@@ -256,6 +286,7 @@ PROC = {
     "Supplier",
     "Purchase order",
     "Goods receipt",
+    "Fabric roll QC",
     "Warehouse bin",
     "Bin transfer",
     "Stock adjustment",
@@ -316,6 +347,7 @@ def stock(rows, warehouse=None):
                             "on_hand",
                             "available",
                             "expired",
+                            "qc_unavailable",
                         ),
                         D(0),
                     ),
@@ -338,12 +370,14 @@ def stock(rows, warehouse=None):
             item[key] += D(lot[key])
         if lot["expired"]:
             item["expired"] += D(lot["on_hand"])
+        if lot["qc_status"] in ("Pending", "Hold"):
+            item["qc_unavailable"] += D(lot["on_hand"])
     for item in result.values():
         item["incoming"] = item["ordered"] - item["received"]
     return result
 
 
-def bom_need(c, order, line, item, unit):
+def bom_need(c, order, line, item, unit, *, fabric=False):
     rows = merch.history(c, f"O{order}-{line}")
     o = db.record(db.read(c, order))
     values = o["lines"][line]["buyer"] | o["lines"][line]["confirmed"]
@@ -360,12 +394,20 @@ def bom_need(c, order, line, item, unit):
         D(0),
     )
     require(need > 0, "Material and unit must match the current BOM")
+    if fabric:
+        require(
+            unit in FABRIC_UNITS and all(
+                r["category"] == "Fabric"
+                for r in bom["materials"] if r["item"] == item and r["unit"] == unit
+            ),
+            "Roll tracking requires a fabric BOM item in kg, g, metres, yards or rolls",
+        )
     return need
 
 
-def material_commitment(rows, order, line, purchase):
+def material_commitments(rows, order, line, purchase):
     indexed = {r["revision"]: r for r in rows}
-    committed = D(0)
+    committed = defaultdict(D)
     for row in rows:
         if row["kind"] == "Stock reservation":
             reservation, sign = row, 1
@@ -382,8 +424,100 @@ def material_commitment(rows, order, line, purchase):
             and source["item"] == purchase["item"]
             and source["unit"] == purchase["unit"]
         ):
-            committed += sign * D(row["quantity"])
+            shade = reservation.get("shade_lot")
+            committed[(source["supplier"], shade) if shade else None] += sign * D(row["quantity"])
     return committed
+
+
+def roll_receipt(v, purchase, warehouse):
+    fields = (v.roll_id, v.shade_lot, v.length_m, v.width_cm)
+    if not (v.barcode or any(fields) or (purchase.get("track_rolls") and v.quantity > 0)):
+        return {}
+    require(
+        all(fields) and v.quantity > 0 and purchase["unit"] in FABRIC_UNITS,
+        "Enter a roll ID, shade lot, fabric length, width and positive received quantity",
+    )
+    barcode = v.barcode or v.roll_id
+    codes = {v.roll_id.casefold(), barcode.casefold()}
+    require(
+        not any(
+            codes.intersection({lot["roll_id"].casefold(), lot["barcode"].casefold()})
+            for lot in warehouse.lots.values() if lot.get("roll_id")
+        ),
+        "Roll ID or barcode already exists",
+    )
+    if purchase["unit"] == "roll":
+        require(v.quantity == 1, "Receive one roll per receipt line")
+    if purchase["unit"] in ("m", "yd"):
+        received_m = v.quantity * (D("0.9144") if purchase["unit"] == "yd" else 1)
+        require(abs(received_m - v.length_m) <= D("0.01"), "Received length and measured roll length differ")
+    return {"barcode": barcode, "shade_lot": v.shade_lot.upper()}
+
+
+def inspect_roll(v, warehouse):
+    lot = warehouse.lots.get(v.receipt)
+    require(lot and lot.get("roll_id"), "Choose a registered fabric roll")
+    previous = warehouse.roll_qc.get(v.receipt, {})
+    require(
+        lot["received"] <= str(v.event_date) <= today()
+        and str(v.event_date) >= previous.get("event_date", lot["received"]),
+        "Check inspection date against receipt and prior inspections",
+    )
+    length = D(lot["length_m"])
+    require(v.inspected_m <= length, "Inspected length exceeds the measured roll length")
+    grades = [v.yards_1_point, v.yards_2_points, v.yards_3_points, v.yards_4_points]
+    require(
+        sum(grades) <= (v.inspected_m / D("0.9144")).to_integral_value(rounding=ROUND_CEILING),
+        "Each inspected linear yard can be counted once, at up to four points",
+    )
+    points = sum(grade * yards for grade, yards in enumerate(grades, 1))
+    rate = D(points) * D("8361.2736") / (v.inspected_m * D(lot["width_cm"]))
+    passed = not v.manual_hold and v.inspected_m == length and rate <= v.max_points_per_100_sq_yd
+    return {
+        "roll_id": lot["roll_id"], "shade_lot": lot["shade_lot"],
+        "points": points,
+        "points_per_100_sq_yd": str(rate.quantize(D("0.01"), rounding=ROUND_HALF_UP)),
+        "result": "Pass" if passed else "Hold",
+        "hold_reason": "" if passed else "Manual hold" if v.manual_hold else
+            "Partial inspection" if v.inspected_m < length else "Four-point limit exceeded",
+    }
+
+
+def bom_stock(bom, rows, warehouse, order, line):
+    lots = warehouse.balances() if warehouse else []
+    availability = []
+    matches = {}
+    tracked = {
+        (row["item"], row["unit"]) for row in rows
+        if row["kind"] == "Purchase order" and row.get("track_rolls")
+        and (row["order"], row["line"]) == (order, line)
+    }
+    for item in bom["requirements"]:
+        key = item["item"], item["unit"]
+        commitments = material_commitments(rows, order, line, item)
+        shade = next((k for k, q in commitments.items() if k and q > 0), None)
+        grouped = defaultdict(D)
+        unavailable = D(0)
+        for lot in lots:
+            if (lot["item"], lot["unit"]) != key:
+                continue
+            group = lot["supplier"], lot.get("shade_lot")
+            eligible = (not shade or shade == group) and (key not in tracked or bool(group[1]))
+            if eligible:
+                grouped[group] += D(lot["available"])
+                if lot["qc_status"] in ("Hold", "Pending"):
+                    unavailable += D(lot["on_hand"])
+            matches[(lot["receipt"], lot["bin"])] = lot | {"allocatable": lot["available"] if eligible else "0"}
+        roll_only = key in tracked or bool(shade) or any(group[1] for group in grouped)
+        available = max(grouped.values(), default=D(0)) if roll_only else sum(grouped.values(), D(0))
+        availability.append({
+            "item": key[0], "unit": key[1], "required": item["required"],
+            "available": str(available),
+            "qc_unavailable": str(unavailable),
+            "shade_lot": shade[1] if shade else None,
+            "single_shade": roll_only,
+        })
+    return availability, list(matches.values())
 
 
 def same_line(r, v):
@@ -425,6 +559,10 @@ def warehouse_action(c, user, v, rows, warehouse):
             "Choose a lot, bin and positive adjustment quantity",
         )
         delta = v.quantity if v.direction == "Increase" else -v.quantity
+        require(
+            delta < 0 or not warehouse.lots[v.receipt].get("roll_id"),
+            "Receive extra fabric as a new roll so it can be inspected",
+        )
         require(
             delta >= 0 or -delta <= warehouse.free((v.receipt, v.bin)),
             "Adjustment would consume reserved stock",
@@ -610,8 +748,9 @@ def save(c, u, body):
         )
         or v.kind == "Material issue"
     )
-    if posted:
+    if v.kind in PROC:
         _, closed = ledger.lock(c)
+    if posted:
         ledger.check_day(
             v.received
             if isinstance(v, Receipt)
@@ -669,7 +808,7 @@ def save(c, u, body):
                 ),
                 "Duplicate purchase reference",
             )
-            need = bom_need(c, v.order, v.line, v.item, v.unit)
+            need = bom_need(c, v.order, v.line, v.item, v.unit, fabric=v.track_rolls)
             prior = sum(
                 (
                     D(r["quantity"])
@@ -684,6 +823,8 @@ def save(c, u, body):
             require(
                 prior + v.quantity <= need, "Purchases exceed BOM material requirement"
             )
+            if v.track_rolls and v.unit == "roll":
+                require(v.quantity == v.quantity.to_integral_value(), "Enter a whole number of rolls")
             currency = (line["buyer"] | line["confirmed"]).get("currency")
             require(currency, "Confirm order currency")
             extra = {
@@ -691,8 +832,14 @@ def save(c, u, body):
                 "amount": merch.money(v.quantity * v.unit_price),
                 "required": str(need),
             }
+        elif isinstance(v, FabricQC):
+            u.allow(u == "reviewer")
+            extra = inspect_roll(v, warehouse)
         elif isinstance(v, Receipt):
             purchase = by_id(rows, v.purchase, "Purchase order")
+            extra = roll_receipt(v, purchase, warehouse)
+            if extra and not purchase.get("track_rolls"):
+                bom_need(c, purchase["order"], purchase["line"], purchase["item"], purchase["unit"], fabric=True)
             require(v.bin in warehouse.bins, "Choose a registered bin")
             require(
                 v.expiry is None or v.expiry >= v.received,
@@ -709,6 +856,7 @@ def save(c, u, body):
             require(
                 not any(
                     r["reference"].casefold() == v.reference.casefold()
+                    and not (v.roll_id and r.get("roll_id"))
                     for r in received
                 ),
                 "Duplicate delivery note",
@@ -722,15 +870,31 @@ def save(c, u, body):
             purchase = by_id(rows, v.purchase, "Purchase order")
             order_line(c, u, v.order, v.line)
             need = bom_need(c, v.order, v.line, purchase["item"], purchase["unit"])
-            committed = material_commitment(rows, v.order, v.line, purchase)
+            commitments = material_commitments(rows, v.order, v.line, purchase)
             require(
-                v.quantity > 0 and committed + v.quantity <= need,
+                v.quantity > 0 and sum(commitments.values()) + v.quantity <= need,
                 "Reservation exceeds BOM requirement",
             )
-            extra = {
-                "allocations": warehouse.allocate(
-                    purchase, v.quantity, v.receipt, v.bin
+            previous_shade = next((key for key, q in commitments.items() if key and q > 0), None)
+            shade = v.shade_lot.upper() if v.shade_lot else None
+            if previous_shade:
+                require(
+                    previous_shade[0] == purchase["supplier"] and (not shade or shade == previous_shade[1]),
+                    "This factory allocation already has a different fabric shade lot committed",
                 )
+                shade = previous_shade[1]
+            receipt = v.receipt
+            if v.roll_barcode:
+                by_barcode = next((lot["receipt"] for lot in warehouse.lots.values()
+                                   if lot.get("barcode", "").casefold() == v.roll_barcode.casefold()), None)
+                require(by_barcode and (receipt is None or receipt == by_barcode),
+                        "Barcode does not match the selected receipt")
+                receipt = by_barcode
+            allocations = warehouse.allocate(purchase, v.quantity, receipt, v.bin, shade=shade)
+            extra = {
+                "receipt": receipt,
+                "allocations": allocations,
+                "shade_lot": warehouse.lots[allocations[0]["receipt"]].get("shade_lot"),
             }
         else:
             reservation = by_id(rows, v.reservation, "Stock reservation")
@@ -766,8 +930,7 @@ def save(c, u, body):
                     c, target_order, target_line, purchase["item"], purchase["unit"]
                 )
                 require(
-                    material_commitment(rows, target_order, target_line, purchase)
-                    <= need,
+                    sum(material_commitments(rows, target_order, target_line, purchase).values()) <= need,
                     "Release excess reservations before issuing against the revised BOM",
                 )
             extra = {
@@ -1051,7 +1214,7 @@ def change_impact(c, u, order, line, quantity=None):
                 ),
                 D(0),
             )
-            committed = material_commitment(register, oid, line, row)
+            committed = sum(material_commitments(register, oid, line, row).values())
             row.update(
                 ordered=str(ordered), committed=str(committed), gap=str(need - ordered)
             )
@@ -1131,7 +1294,10 @@ def read(c, u):
         "forms": forms,
         "bins": sorted(warehouse.bins) if warehouse else [],
         "lots": warehouse.balances() if warehouse else [],
-        "receipts": list(warehouse.lots.values()) if warehouse else [],
+        "receipts": [
+            lot | {"qc_status": warehouse.qc_status(lot["receipt"])}
+            for lot in warehouse.lots.values()
+        ] if warehouse else [],
         "supplier_balances": supplier_balances(rows) if warehouse else [],
         "rows": visible,
         "stock": [
