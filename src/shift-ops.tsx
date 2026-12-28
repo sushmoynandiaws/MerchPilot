@@ -36,7 +36,7 @@ export function ShiftPlanning({ plans, jobs, order, line, today, allowed, busy, 
     {allowed && <section className="card sheet stack">
       <h3>{draft ? "Revise shift plan" : "Plan a line shift"}</h3>
       {!lines.length ? <p>Assign work to a production line under Bundles before planning its shifts.</p> :
-        <form key={draft?.id ?? plans.at(-1)?.id ?? 0} className="stack" onSubmit={submit}>
+        <form key={draft ? "edit-" + draft.id : "new-" + (plans.at(-1)?.id ?? 0)} className="stack" onSubmit={submit}>
           <div className="inputs">
             <label>Production line<select name="work_line" defaultValue={draft?.work_line} required>
               {lines.map(name => <option key={name}>{name}</option>)}

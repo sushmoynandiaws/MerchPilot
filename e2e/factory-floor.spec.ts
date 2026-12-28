@@ -78,6 +78,17 @@ floorTest("PO-7801 shifts, bundle rework, production and payroll stay in sync", 
   await expect(page.getByText(/Target 448 pcs/)).toBeVisible();
   await expect(page.getByText("Capacity bottleneck · Sleeve join")).toBeVisible();
   await expect(page.getByText(/projected 96 pcs\/hour/)).toBeVisible();
+  await button("Edit plan").click();
+  await expect(page.getByLabel("Station 2 name")).toHaveValue("Sleeve join");
+  await page.getByLabel("Station 1 operators").fill("1");
+  await page.getByLabel("Station 2 operators").fill("3");
+  await button("Save shift plan").click();
+  await expect(page.getByText(/Target 672 pcs/)).toBeVisible();
+  await button("Edit plan").click();
+  await page.getByLabel("Station 1 operators").fill("2");
+  await page.getByLabel("Station 2 operators").fill("2");
+  await button("Save shift plan").click();
+  await expect(page.getByText(/Target 448 pcs/)).toBeVisible();
   await page.getByLabel("Downtime start (Dhaka)").fill(yesterday + "T17:00");
   await page.getByLabel("Downtime end (Dhaka)").fill(yesterday + "T17:30");
   await page.getByLabel("Station causing line stop").selectOption("Sleeve join");
