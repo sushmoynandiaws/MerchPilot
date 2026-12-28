@@ -39,6 +39,8 @@ CHART = {
     "2000": ("Commercial payables", "Liability"),
     "2010": ("Goods received not invoiced", "Liability"),
     "2020": ("Materials supplier payables", "Liability"),
+    "2030": ("Wages payable", "Liability"),
+    "2040": ("Payroll deductions payable", "Liability"),
     "2100": ("Output tax", "Liability"),
     "2120": ("Filed tax settlement", "Liability"),
     "3000": ("Owner equity", "Equity"),
@@ -51,6 +53,7 @@ CHART = {
     "5200": ("Operating expense", "Expense"),
     "5300": ("Inventory adjustments", "Expense"),
     "5400": ("Supplier purchase credits", "Expense"),
+    "5500": ("Payroll expense", "Expense"),
 }
 CONTROL = {
     "1020",
@@ -63,6 +66,7 @@ CONTROL = {
     "2000",
     "2010",
     "2020",
+    "2030",
 }
 INVOICE_ACCOUNTS = {
     "Buyer receivable": ("1100", "4000"),
@@ -459,6 +463,8 @@ def materials(rows, warehouse):
 
 
 def entries(c, procurement=None, warehouse=None, manual=None):
+    import floor
+
     if procurement is None:
         import advanced
 
@@ -470,6 +476,7 @@ def entries(c, procurement=None, warehouse=None, manual=None):
     if manual is None:
         manual = manual_rows(c)
     result = commercial(c) + materials(procurement, warehouse)
+    result.extend(floor.postings(c))
     result.extend(dict(r, source=f"GL/{r['id']}") for r in manual if r.get("lines"))
     for r in (x for x in manual if x["kind"] == "FX exchange"):
         result.extend(

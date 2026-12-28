@@ -37,6 +37,7 @@ export type Line = {
   target: string;
   plan?: { owner: string };
   qc_hold?: boolean;
+  floor_managed?: boolean;
   consignments?: boolean;
   style: string;
   color: string;
@@ -210,7 +211,7 @@ export async function api(path: string, body?: unknown, blob = false) {
   }
   if (
     body !== undefined &&
-    /^(orders|inquiries|plan|ta-templates|partners|letters|outbox|login|logout|import|excel|merch|export-docs|mail|advanced|portal|carrier|ledger|finance-ops|gateway|schedule|brief|sessions)(\/|$)/.test(
+    /^(orders|inquiries|plan|ta-templates|partners|letters|outbox|login|logout|import|excel|merch|export-docs|mail|advanced|portal|carrier|ledger|finance-ops|factory-floor|gateway|schedule|brief|sessions)(\/|$)/.test(
       path,
     ) &&
     ![

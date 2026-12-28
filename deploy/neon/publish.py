@@ -33,6 +33,7 @@ FILES = [
     "file_store",
     "ledger",
     "finance_ops",
+    "floor",
     "warehouse",
     "saas",
     "demo",
