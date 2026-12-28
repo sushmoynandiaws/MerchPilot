@@ -25,6 +25,11 @@ export function ShiftPlanning({ plans, jobs, order, line, today, allowed, busy, 
       start: fields.get("start"), end: fields.get("end"), smv: fields.get("smv"),
       break_minutes: Number(fields.get("break_minutes")), operators: Number(fields.get("operators")),
       target_efficiency: fields.get("target_efficiency"),
+      break_start: fields.get("break_start") || null,
+      stations: fields.getAll("station_name").map((name, index) => ({
+        name, operators: Number(fields.getAll("station_operators")[index]),
+        smv: fields.getAll("station_smv")[index],
+      })),
     });
   };
   return <div className="stack">
@@ -46,6 +51,8 @@ export function ShiftPlanning({ plans, jobs, order, line, today, allowed, busy, 
               defaultValue={draft?.end ?? today + "T17:00"} required /></label>
             <label>Break minutes<input name="break_minutes" type="number" min={0} max={1439}
               defaultValue={draft?.break_minutes ?? 60} required /></label>
+            <label>Scheduled break start (Dhaka, optional)<input name="break_start" type="datetime-local"
+              defaultValue={draft?.break_start ?? ""} /></label>
             <label>Planned operators<input name="operators" type="number" min={1}
               defaultValue={draft?.operators} required /></label>
             <label>SMV per piece<input name="smv" type="number" min="0.001" step="0.001"
@@ -53,6 +60,7 @@ export function ShiftPlanning({ plans, jobs, order, line, today, allowed, busy, 
             <label>Target efficiency %<input name="target_efficiency" type="number" min="0.01" max="150" step="0.01"
               defaultValue={draft?.target_efficiency ?? 100} required /></label>
           </div>
+          <Stations initial={draft?.stations ?? []} />
           <div className="row">
             <button className="primary" disabled={busy}>Save shift plan</button>
             {draft && <button type="button" onClick={() => edit(0)}>Cancel edit</button>}
@@ -68,8 +76,9 @@ export function ShiftPlanning({ plans, jobs, order, line, today, allowed, busy, 
         {shift.efficiency !== null && " · " + shift.efficiency + "% efficiency"}</p>
       <p>Downtime {shift.downtime_minutes} min · Rework {shift.rework_pieces} pcs · QA cleared {shift.cleared_pieces} pcs · Repair {shift.rework_minutes} min</p>
       {!!shift.downtime.length && <ul>{shift.downtime.map((stop: Values) => <li key={stop.id}>
-        {stop.start.replace("T", " ")} to {stop.end.replace("T", " ")} · {stop.minutes} min · {stop.reason} · {stop.note}
+        {stop.start.replace("T", " ")} to {stop.end.replace("T", " ")} · {stop.minutes} min · {stop.reason}{stop.station && " · " + stop.station} · {stop.note}
       </li>)}</ul>}
+      <LinePerformance shift={shift} />
       {allowed && <>
         {!shift.actual && !shift.downtime.length &&
           <button type="button" disabled={busy} onClick={() => edit(shift.id)}>Edit plan</button>}
@@ -77,13 +86,17 @@ export function ShiftPlanning({ plans, jobs, order, line, today, allowed, busy, 
           event.preventDefault();
           const values = new FormData(event.currentTarget);
           void save({ kind: "Log downtime", shift: shift.id, start: values.get("start"), end: values.get("end"),
-            reason: values.get("reason"), note: values.get("note") });
+            reason: values.get("reason"), note: values.get("note"), station: values.get("station") || null });
         }}>
           <label>Downtime start (Dhaka)<input name="start" type="datetime-local" min={shift.start} max={shift.end} required /></label>
           <label>Downtime end (Dhaka)<input name="end" type="datetime-local" min={shift.start} max={shift.end} required /></label>
           <label>Reason<select name="reason">
             {["Machine", "Material", "Power", "Changeover", "Quality", "Other"].map(reason => <option key={reason}>{reason}</option>)}
           </select></label>
+          {!!shift.balance?.stations.length && <label>Station causing line stop<select name="station">
+            <option value="">Unspecified</option>
+            {shift.balance.stations.map((station: Values) => <option key={station.name}>{station.name}</option>)}
+          </select></label>}
           <label>Stop note<input name="note" required maxLength={90} /></label>
           <button disabled={busy}>Log downtime</button>
         </form>}
@@ -91,4 +104,63 @@ export function ShiftPlanning({ plans, jobs, order, line, today, allowed, busy, 
     </section>)}
     {!plans.length && <p>No shift plans for this PO line and month.</p>}
   </div>;
+}
+
+function Stations({ initial }: { initial: Values[] }) {
+  const [rows, setRows] = useState(() => initial.map((station, index) => ({
+    id: index + 1, name: String(station.name), operators: String(station.operators), smv: String(station.smv),
+  })));
+  return <fieldset className="stack">
+    <legend>Line balancing (optional)</legend>
+    <p>Enter the operations within this stage. Station SMVs and headcount must add up to the shift totals.</p>
+    {rows.map((station, index) => <div className="row wrap-row" key={station.id}>
+      <label>Station {index + 1} name<input name="station_name" defaultValue={station.name} maxLength={90} required /></label>
+      <label>Station {index + 1} operators<input name="station_operators" type="number" min={1} max={2000}
+        defaultValue={station.operators} required /></label>
+      <label>Station {index + 1} SMV<input name="station_smv" type="number" min="0.001" max={1440} step="0.001"
+        defaultValue={station.smv} required /></label>
+      <button type="button" onClick={() => setRows(rows.filter(row => row.id !== station.id))}>Remove station {index + 1}</button>
+    </div>)}
+    <div><button type="button" disabled={rows.length >= 40} onClick={() => setRows([
+      ...rows, { id: (rows.at(-1)?.id ?? 0) + 1, name: "", operators: "1", smv: "" },
+    ])}>Add station</button></div>
+  </fieldset>;
+}
+
+function LinePerformance({ shift }: { shift: Values }) {
+  const { balance, hours, shortfall, unallocated } = shift;
+  if (!balance || !hours) return null;
+  const peak = Math.max(1, ...hours.map((hour: Values) => Math.max(hour.target, hour.adjusted_target, hour.actual)));
+  const suggestion = balance.suggestion;
+  const time = (timestamp: string) => timestamp.replace("T", " ");
+  return <>
+    {balance.stations.length > 0 && <details open>
+      <summary>Line balance · {balance.efficiency}%</summary>
+      <p>Capacity bottleneck · {balance.bottlenecks.join(", ")}</p>
+      {suggestion && <p>If skills and equipment allow, move one operator from {suggestion.from} to {suggestion.to}
+        {" "}for a projected {suggestion.pieces_per_hour} pcs/hour.</p>}
+      <div className="scroll"><table><thead><tr>
+        <th>Station</th><th>Operators</th><th>SMV</th><th>Min per piece</th><th>Capacity pcs/hour</th><th>Line stop min</th>
+      </tr></thead><tbody>{balance.stations.map((station: Values) => <tr key={station.name}>
+        <th scope="row">{station.name}</th><td>{station.operators}</td><td>{station.smv}</td><td>{station.cycle}</td>
+        <td>{station.pieces_per_hour}</td><td>{station.downtime_minutes}</td>
+      </tr>)}</tbody></table></div>
+    </details>}
+    <details>
+      <summary>Hourly target vs actual</summary>
+      {!shift.break_start && shift.break_minutes > 0 && <p>Break minutes are spread proportionally across hours.</p>}
+      {shortfall && <p>Largest completed-hour shortfall · {time(shortfall.start)} · {-shortfall.variance} pcs</p>}
+      <div className="scroll"><table><thead><tr>
+        <th>Hour (Dhaka)</th><th>Target</th><th>Adjusted target</th><th>Actual</th><th>Variance</th><th>Downtime</th><th>Status</th>
+      </tr></thead><tbody>{hours.map((hour: Values) => <tr key={hour.start}>
+        <th scope="row">{time(hour.start)}–{hour.end.slice(11)}</th>
+        <td>{hour.target}</td>
+        <td>{hour.adjusted_target} <progress aria-label="Adjusted target" value={hour.adjusted_target} max={peak} /></td>
+        <td>{hour.actual} <progress aria-label="Actual output" value={hour.actual} max={peak} /></td>
+        <td>{hour.variance ?? "—"}</td>
+        <td>{hour.downtime_minutes ? hour.downtime_minutes + " min · " + hour.downtime_reasons : "—"}</td><td>{hour.status}</td>
+      </tr>)}</tbody></table></div>
+      {!!unallocated && <p>{unallocated} pcs have no completion hour. They are included in the shift total.</p>}
+    </details>
+  </>;
 }

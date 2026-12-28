@@ -122,3 +122,10 @@ Use company-approved pay rates, attendance and overtime rules, allowances and de
 - The shift target is net planned minutes × operators × target efficiency ÷ SMV, rounded down. Log downtime during production time outside scheduled breaks to see the adjusted target. Record each bundle against its shift on the scan form. A started shift can also be selected when logging late output.
 - QA puts the bundle on hold and opens a rework ticket. Production records the repair, then QA reinspects and passes it or sends it back for another repair. The original Sewing shift shows rework pieces, QA-cleared pieces and repair minutes separately from production output.
 - Open **Reports → Shift performance** for the same figures. The period covers shifts by their start date. Use the CSV, XLSX or PDF buttons to export the report.
+
+### Line balancing and hourly production
+
+- In **Factory floor → Shifts**, add the stations inside an operation. The sum of their SMVs and operators must match the shift. The slowest station pace sets the shift target. Where one operator transfer improves that pace, the shift shows the proposed move and projected hourly capacity. Supervisors can edit staffing before the shift records activity, subject to skills and machine availability.
+- Add the scheduled break start to place break minutes in the correct hours. When the start is blank, the dashboard spreads those minutes proportionally. Downtime is assigned to its actual clock hours and can identify the station that stopped the line.
+- A bundle scan counts in its Dhaka completion hour. For late entry, select the shift and enter the actual completion time. Older late scans without a usable time are shown separately and still count toward the shift total. The dashboard flags the largest shortfall among closed hours against their downtime-adjusted targets.
+- **Reports → Shift performance** includes balance and bottleneck information. **Reports → Hourly production** exports the same hourly data shown on the factory floor.

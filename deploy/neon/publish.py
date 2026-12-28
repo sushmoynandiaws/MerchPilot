@@ -35,6 +35,7 @@ FILES = [
     "finance_ops",
     "floor",
     "shift_ops",
+    "line_balance",
     "traceability",
     "warehouse",
     "saas",

@@ -239,6 +239,7 @@ export function FactoryFloor({ d, initial, reload, go }: {
           {access.plan && productionStages.includes(current.next) && <form key={current.barcode + current.next} className="row wrap-row" onSubmit={submit(form => ({
             kind: "Scan output", barcode: current.barcode, stage: current.next, worker: number(form, "worker"),
             minutes: number(form, "minutes"), shift: number(form, "shift") || null,
+            completed_at: text(form, "completed_at") || null,
           }))}>
             {scanShifts.length > 0 && <label>Production shift
               <select name="shift" defaultValue="" required={shiftRequired}>
@@ -247,6 +248,9 @@ export function FactoryFloor({ d, initial, reload, go }: {
                   {shift.name} · {shift.start.replace("T", " ")}
                 </option>)}
               </select>
+            </label>}
+            {scanShifts.length > 0 && <label>Completion time (Dhaka, optional)
+              <input name="completed_at" type="datetime-local" />
             </label>}
             <label>Operator<select name="worker" defaultValue="" required><option value="">Select operator</option>{workerOptions(factoryWorkers)}</select></label>
             <label>Work minutes<input name="minutes" type="number" min={1} max={1440} required /></label>
