@@ -569,6 +569,8 @@ def warehouse_action(c, user, v, rows, warehouse):
         )
         extra = {"delta": str(delta)}
     elif isinstance(v, MaterialReturn):
+        from traceability import claims
+
         by_id(rows, v.issue, "Material issue")
         original = sum(
             (
@@ -590,9 +592,9 @@ def warehouse_action(c, user, v, rows, warehouse):
         )
         require(
             v.quantity > 0
-            and returned + v.quantity <= original
+            and returned + v.quantity + claims(c)[v.issue, v.receipt] <= original
             and v.bin in warehouse.bins,
-            "Return quantity exceeds this issued lot, or bin is invalid",
+            "Return exceeds unused issued material, includes fabric consumed by a cutting lay, or bin is invalid",
         )
         issue = by_id(rows, v.issue, "Material issue")
         reservation = by_id(rows, issue["reservation"], "Stock reservation")

@@ -12,6 +12,7 @@ import ledger
 import merch
 import reports
 import store as db
+import traceability
 from domain import Model, Qty, Short, factory_for, now, require, today
 
 PACK = "Export document pack"
@@ -79,6 +80,7 @@ class Pack(Model):
     contract_reference: str = Field(default="", max_length=90)
     credit: str = Field(default="", pattern=r"^(?:[0-9]{1,2}/[1-9][0-9]{0,8})?$")
     cartons: list[Cartons] = Field(min_length=1, max_length=200)
+    bundle_links: list[traceability.CartonBundle] = Field(default_factory=list, max_length=10000)
 
 
 class UDReference(Model):
@@ -326,7 +328,7 @@ def check(pack, booking, group, lines, credit_options, line, line_index, shipmen
     return issues
 
 
-def release_state(conn, order, line_index, lines, booking, group, shipment_day=None):
+def release_state(conn, order, oid, line_index, lines, booking, group, shipment_day=None):
     line = order["lines"][line_index]
     rows = lines[line_index]
     rules = policy(conn, order["buyer"])
@@ -376,15 +378,23 @@ def release_state(conn, order, line_index, lines, booking, group, shipment_day=N
         "terms": line["confirmed"],
         "requires_lc": lc_required,
     }
+    trace = traceability.pack_status(conn, oid, line_index, pack)
+    if trace["required"]:
+        held = [str(carton["number"]) for carton in trace["cartons"] if carton["held"]]
+        label = "Carton traceability and QC"
+        if held:
+            label += " — hold on cartons " + ", ".join(held[:15])
+        checks.append({"label": label, "ok": bool(trace["cartons"]) and not held})
+        evidence["trace"] = trace["evidence"]
     signed = merch.find_kind(group, RELEASE)
-    return checks, evidence, signed
+    return checks, evidence, signed, trace
 
 
 def view(c, user, scope):
     order, line, lines, rows, booking, group = context(c, user, scope)
     pack = merch.find_kind(group, PACK)
     credit_options = credits(lines)
-    checklist, evidence, signed = release_state(c, order, scope.line, lines, booking, group)
+    checklist, evidence, signed, trace = release_state(c, order, scope.order, scope.line, lines, booking, group)
     dispatched = merch.find_kind(group, "Dispatch")
     return {
         "version": order["version"],
@@ -398,6 +408,7 @@ def view(c, user, scope):
         "booking": booking,
         "dispatch": dispatched,
         "checklist": checklist,
+        "trace": trace,
         "policy": evidence["rules"],
         "release": signed,
         "released": bool(dispatched and dispatched.get("release_revision")) or bool(
@@ -440,7 +451,7 @@ def save(c, user, scope):
     extra = {}
     if isinstance(data, Release):
         require(not merch.find_kind(group, "Dispatch"), "Shipment has already been dispatched")
-        checklist, evidence, _ = release_state(c, order, scope.line, lines, booking, group)
+        checklist, evidence, _, _ = release_state(c, order, scope.order, scope.line, lines, booking, group)
         require(all(row["ok"] for row in checklist), incomplete_message(checklist))
         extra = {"evidence": evidence}
     elif isinstance(data, Pack):
@@ -458,11 +469,18 @@ def save(c, user, scope):
                 sizes == last_pack["sizes"],
                 "Dispatched carton sizes must match the dispatch record",
             )
+            require(
+                [row.model_dump() for row in data.bundle_links] == last_pack.get("bundle_links", []),
+                "Bundle links on dispatched cartons are locked",
+            )
+            if last_pack.get("bundle_links"):
+                require([row.model_dump(mode="json") for row in data.cartons] == last_pack["cartons"],
+                        "Dispatched traceable carton rows are locked")
         else:
             allocated = Counter(sizes)
-            for other in active_packs(rows).values():
-                if other["consignment"] != booking["consignment"]:
-                    allocated.update(other["sizes"])
+            others = [other for other in active_packs(rows).values() if other["consignment"] != booking["consignment"]]
+            for other in others:
+                allocated.update(other["sizes"])
             require(
                 all(
                     n <= line["confirmed"]["sizes"].get(size, 0)
@@ -470,6 +488,7 @@ def save(c, user, scope):
                 ),
                 "Packing across active consignments exceeds the approved allocation for a size",
             )
+            traceability.pack_links(c, scope.order, scope.line, data.cartons, data.bundle_links, others)
         ref = data.invoice_number.lower()
         for existing_scope, existing in c.execute(
             select(merch.records.c.scope, merch.records.c.body).where(
@@ -582,8 +601,8 @@ def ensure_dispatch(conn, order, oid, line_index, dispatch):
     rows = lines[line_index]
     group = [row for row in rows if row.get("consignment") == dispatch.consignment]
     booking = merch.find_kind(group, "Booking")
-    checks, evidence, signed = release_state(
-        conn, order, line_index, lines, booking, group, str(dispatch.departed)
+    checks, evidence, signed, _ = release_state(
+        conn, order, oid, line_index, lines, booking, group, str(dispatch.departed)
     )
     require(all(row["ok"] for row in checks), incomplete_message(checks))
     require(signed and signed["evidence"] == evidence,

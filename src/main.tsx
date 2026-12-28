@@ -1813,7 +1813,7 @@ function App() {
                 </section>
               )}
               {screen === "Factory floor" && !id.public_demo &&
-                <FactoryFloor key={num} d={d} initial={num === "0" ? "" : num} reload={reload} />}
+                <FactoryFloor key={num} d={d} initial={num === "0" ? "" : num} reload={reload} go={go} />}
               {screen === "Production" && (
                 <section className="card">
                   <div className="heading">
