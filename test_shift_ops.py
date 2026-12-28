@@ -172,6 +172,9 @@ def test_po_7801_shift_output_and_rework_feed_the_report(client, monkeypatch):
     }
     floor = c.get("/api/factory-floor?order=1&line=0").json()
     assert len(floor["shifts"]) == 1
+    outside_month = c.get("/api/factory-floor?order=1&line=0&month=2000-01-01").json()
+    assert outside_month["shifts"] == []
+    assert outside_month["scan_shifts"][0]["id"] == floor["shifts"][0]["id"]
     assert floor["allocations"][0]["bundles"][0]["rework"]["status"] == "Cleared"
     params = {"ids": [1], "end": day, "view": "Shift performance"}
     report = c.post("/api/report", json=params | {"format": "json"}).json()

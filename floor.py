@@ -629,10 +629,17 @@ def view(c, user, order, line, month):
         "payroll": [],
     }
     if po:
+        plans = [plan for plan in shift_ops.active_plans(c, [order]) if plan["line"] == line]
+        stamp = shift_ops.local_now().isoformat(timespec="minutes")
         result["shifts"] = shift_ops.summaries(c, [
-            plan for plan in shift_ops.active_plans(c, [order]) if plan["line"] == line
-            and plan["start"][:7] <= month <= plan["end"][:7]
+            plan for plan in plans if plan["start"][:7] <= month <= plan["end"][:7]
         ])
+        result["scan_shifts"] = [
+            {field: plan[field] for field in ("id", "name", "start", "end", "work_line", "stage")}
+            for plan in plans if plan["start"] <= stamp and (
+                plan["start"][:7] <= month <= plan["end"][:7] or plan["end"][:10] >= stamp[:10]
+            )
+        ]
         output = Counter()
         minutes = Counter()
         jobs = history(c, "Allocation", scope(order, line))

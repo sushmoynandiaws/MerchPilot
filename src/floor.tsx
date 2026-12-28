@@ -49,6 +49,8 @@ export function FactoryFloor({ d, initial, reload, go }: {
       const saved = await api("factory-floor", { data: body });
       inform(saved.kind + " saved");
       setData(await api(route));
+      if (body.kind === "Plan shift" &&
+          (saved.start.slice(0, 7) > month || saved.end.slice(0, 7) < month)) setMonth(saved.start.slice(0, 7));
       await reload();
     } catch (err) {
       fail((err as Error).message);
@@ -105,7 +107,7 @@ export function FactoryFloor({ d, initial, reload, go }: {
   })));
   const current = bundles.find(bundle => bundle.barcode === barcode.trim().toUpperCase());
   const shifts = (data.shifts || []) as Values[];
-  const scanShifts = shifts.filter(shift => current && shift.started &&
+  const scanShifts = ((data.scan_shifts || []) as Values[]).filter(shift => current &&
     shift.work_line.toLowerCase() === current.workLine.toLowerCase() && shift.stage === current.next);
   const shiftRequired = scanShifts.some(shift => shift.end.slice(0, 10) >= d.today);
   const ticket = current?.rework;
@@ -141,7 +143,7 @@ export function FactoryFloor({ d, initial, reload, go }: {
       </label>
     }
     {panel !== "Bundles" && panel !== "Traceability" && <label>Reporting month
-      <input type="month" value={month} max={d.today.slice(0, 7)}
+      <input type="month" value={month} max={panel === "Shifts" ? undefined : d.today.slice(0, 7)}
         onChange={event => { if (event.target.value) setMonth(event.target.value); }} />
     </label>}
     {panel === "Traceability" && <>
