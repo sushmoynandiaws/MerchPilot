@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, timestamp, type Values } from "./data";
 import type { Panel } from "./work";
-import { FinanceTools, GeneralLedger } from "./advanced";
+import { FinanceTools, GeneralLedger, Planning } from "./advanced";
 import "./merch.css";
 
 const labels: Values = {
@@ -17,6 +17,7 @@ const labels: Values = {
   attachment: "PDF (<1 MB)",
   measurement: "Measurement point & unit",
   capacity: "Capacity in window",
+  booked: "External booked pieces",
   rating: "Performance (1-5)",
   expiry: "Certificate expiry",
   price: "Quoted price / piece",
@@ -77,6 +78,15 @@ function fileData(f: File) {
 }
 
 export function Merch(p: Panel) {
+  const route = location.hash.split("/");
+  if (
+    p.screen === "Factory Sourcing" &&
+    p.id.full &&
+    route[1] === "capacity-plan"
+  )
+    return <Planning p={p} view="capacity" />;
+  if (p.screen === "Shipment Management" && route[1] === "prediction")
+    return <Planning p={p} view="delivery" scope={route[2]} />;
   if (
     p.screen === "Commercial & Finance" &&
     p.id.full &&
@@ -223,6 +233,166 @@ function Workspace(p: Panel) {
         </section>
       )}
     </div>
+  );
+}
+
+function Profit({
+  scope,
+  current,
+  revision,
+}: {
+  scope: Values;
+  current?: number;
+  revision: string;
+}) {
+  const [values, setValues] = useState<Values>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let active = true;
+    if (current)
+      api("merch/simulate", scope)
+        .then((v) => {
+          if (active) {
+            setValues(v);
+            setError("");
+          }
+        })
+        .catch((e) => {
+          if (active) setError(e.message);
+        });
+    return () => {
+      active = false;
+    };
+  }, [current, revision]);
+  const estimate = values?.scenario;
+  const base = values?.baseline;
+  return (
+    <section className="card sheet stack">
+      <h3>Profit simulator</h3>
+      {!current ? (
+        <p>
+          Save a current BOM and costing for this reference to calculate a
+          scenario.
+        </p>
+      ) : (
+        <>
+          {error && <p role="alert">{error}</p>}
+          {estimate && (
+            <>
+              <form
+                className="stack"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const form = new FormData(e.currentTarget);
+                  const { scenario_quantity, ...scenario } = Object.fromEntries(
+                    [...form].filter(([, v]) => v !== ""),
+                  );
+                  setBusy(true);
+                  try {
+                    setValues(
+                      await api("merch/simulate", {
+                        ...scope,
+                        ...scenario,
+                        quantity: scenario_quantity
+                          ? Number(scenario_quantity)
+                          : undefined,
+                      }),
+                    );
+                    setError("");
+                  } catch (e: any) {
+                    setError(e.message);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                <div className="inputs">
+                  <label>
+                    Scenario quantity
+                    <input
+                      name="scenario_quantity"
+                      type="number"
+                      step="1"
+                      min="1"
+                      max="10000000"
+                      defaultValue={estimate.quantity}
+                    />
+                  </label>
+                  <label>
+                    Selling price per piece
+                    <input
+                      name="price"
+                      type="number"
+                      step="0.0001"
+                      min="0.0001"
+                      defaultValue={estimate.price}
+                    />
+                  </label>
+                  <label>
+                    Cost per piece
+                    <input
+                      name="unit_cost"
+                      type="number"
+                      step="0.0001"
+                      min="0.0001"
+                      defaultValue={estimate.unit_cost}
+                    />
+                  </label>
+                  <label>
+                    Commission %
+                    <input
+                      name="commission_pct"
+                      type="number"
+                      step="0.0001"
+                      min="0"
+                      max="99.9999"
+                      defaultValue={estimate.commission_pct}
+                    />
+                  </label>
+                </div>
+                <button className="primary" disabled={busy}>
+                  Calculate profit
+                </button>
+              </form>
+              <div className="impact-grid" aria-live="polite">
+                {[
+                  ["Baseline profit", values!.currency + " " + base.profit],
+                  ["Scenario profit", values!.currency + " " + estimate.profit],
+                  [
+                    "Profit change",
+                    values!.currency + " " + values!.profit_change,
+                  ],
+                  ["Scenario margin", estimate.margin_pct + "%"],
+                  [
+                    "Break-even price per piece",
+                    values!.currency + " " + estimate.break_even,
+                  ],
+                  [
+                    "Scenario revenue",
+                    values!.currency + " " + estimate.revenue,
+                  ],
+                ].map(([label, value]) => (
+                  <div key={label}>
+                    <small>{label}</small>
+                    <strong>{value}</strong>
+                  </div>
+                ))}
+              </div>
+              <p>
+                Scenario cost {estimate.cost} · Commission {estimate.commission}{" "}
+                · BOM #{values!.bom_revision} · Costing #{values!.cost_revision}
+                .
+              </p>
+              <p>
+                Margin uses gross scenario revenue. Use this estimate before tax
+                when comparing prices or costs.
+              </p>
+            </>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 
@@ -451,27 +621,25 @@ function Sheet({
       "Void invoice",
     ].includes(kind) ||
       id.role === "reviewer");
-  const profiles: Values[] = data.profiles;
+  const windows: Values[] = data.capacity || [];
   const ranked: Values[] = quotes
     .map((q) => {
-      const a = profiles
-        .slice()
-        .reverse()
-        .find(
-          (x) =>
-            x.factory === q.factory &&
-            x.start <= q.delivery &&
-            x.end >= q.delivery,
-        );
+      const a = windows.find(
+        (x) =>
+          x.factory === (data.factory_aliases?.[q.factory] || q.factory) &&
+          !x.overlap &&
+          x.start <= q.delivery &&
+          x.end >= q.delivery,
+      );
       const fit =
         a &&
         a.expiry >= q.delivery &&
-        a.free >= info.qty &&
+        a.available >= info.qty &&
         (!info.delivery || q.delivery <= info.delivery);
       return {
         ...q,
         fit,
-        free: a?.free,
+        free: a?.available,
         rating: a?.rating,
         score: fit
           ? a.rating * 10 +
@@ -557,6 +725,25 @@ function Sheet({
           </span>
         </section>
       )}
+      {screen === "Factory Sourcing" && id.full && (
+        <button onClick={() => go("Factory Sourcing/capacity-plan")}>
+          Factory capacity plan
+        </button>
+      )}
+      {screen === "Shipment Management" && s.scope.order && (
+        <button onClick={() => go("Shipment Management/prediction/" + s.key)}>
+          Delivery prediction
+        </button>
+      )}
+      {["Costing", "Commercial & Finance"].includes(screen) &&
+        (s.scope.order || s.scope.inquiry) && (
+          <Profit
+            key={s.key + "/" + data.current_cost + "/" + d.revision}
+            scope={s.scope}
+            current={data.current_cost}
+            revision={d.revision}
+          />
+        )}
       {screen === "Commercial & Finance" &&
         financeByCurrency.map((financeSummary) => (
           <section className="card sheet stack" key={financeSummary.currency}>

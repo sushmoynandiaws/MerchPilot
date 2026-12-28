@@ -2,7 +2,7 @@
 
 import base64
 from datetime import date
-from decimal import ROUND_HALF_UP
+from decimal import ROUND_CEILING, ROUND_HALF_UP
 from decimal import Decimal as D
 from typing import Annotated, Literal
 
@@ -322,6 +322,13 @@ class Scope(Model):
     line: Count = 0
 
 
+class ProfitScenario(Scope):
+    quantity: Positive | None = None
+    price: Amount | None = None
+    unit_cost: Amount | None = None
+    commission_pct: Amount | None = None
+
+
 class PrintRecord(Scope):
     revision: Positive
 
@@ -499,6 +506,71 @@ def calculate(v, rows, qty, currency):
         "total_profit": money(profit * qty),
         "total_cost": money(base * qty),
     }
+
+
+def simulate_profit(c, u, scenario):
+    scope, _, info, line = context(c, u, scenario)
+    require(scenario.order or scenario.inquiry, "Choose an order line or inquiry")
+    rows = history(c, scope)
+    bom = current_bom(rows, info.get("qty"), info.get("currency"))
+    cost = find_kind(rows, "Costing")
+    require(
+        bom and cost and cost["bom"] == bom["revision"],
+        "Save an up-to-date BOM and costing first",
+    )
+    components = Cost.model_fields.keys() - {
+        "kind",
+        "commission_pct",
+        "margin_pct",
+        "offer",
+    }
+    base_cost = D(bom["materials_cost"]) + sum(D(cost[k]) for k in components)
+    base_price = D(cost["offer"]) or D(cost["FOB"])
+    if line and line["confirmed"].get("price"):
+        base_price = D(line["confirmed"]["price"])
+    base_commission = D(cost["commission_pct"])
+
+    def totals(qty, price, unit_cost, commission):
+        require(
+            price > 0 and unit_cost > 0 and commission < 100,
+            "Use positive price and cost, and commission below 100%",
+        )
+        revenue = price * qty
+        net = revenue * (1 - commission / 100)
+        total_cost = unit_cost * qty
+        profit = net - total_cost
+        return dict(
+            quantity=qty,
+            price=money(price),
+            unit_cost=money(unit_cost),
+            commission_pct=str(commission),
+            revenue=money(revenue),
+            commission=money(revenue - net),
+            cost=money(total_cost),
+            profit=money(profit),
+            margin_pct=money(profit / revenue * 100),
+            break_even=str(
+                (unit_cost / (1 - commission / 100)).quantize(
+                    D(".0001"), rounding=ROUND_CEILING
+                )
+            ),
+        )
+
+    baseline = totals(info["qty"], base_price, base_cost, base_commission)
+    estimate = totals(
+        scenario.quantity or info["qty"],
+        base_price if scenario.price is None else scenario.price,
+        base_cost if scenario.unit_cost is None else scenario.unit_cost,
+        base_commission if scenario.commission_pct is None else scenario.commission_pct,
+    )
+    return dict(
+        currency=cost["currency"],
+        bom_revision=bom["revision"],
+        cost_revision=cost["revision"],
+        baseline=baseline,
+        scenario=estimate,
+        profit_change=money(D(estimate["profit"]) - D(baseline["profit"])),
+    )
 
 
 def inspect(v, qty):
@@ -1268,6 +1340,19 @@ def save(c, u, s):
     if isinstance(v, Profile):
         u.allow(u.full and key == "Factories")
         require(v.end >= v.start and v.booked <= v.capacity, "Check dates and capacity")
+        aliases = db.canonical_partners(db.partner_rows(c))
+        require(
+            not any(
+                r["kind"] == "Capacity"
+                and aliases.get(("Factory", r["factory"]), {}).get("name", r["factory"])
+                == v.factory
+                and (r["start"], r["end"]) != (str(v.start), str(v.end))
+                and r["start"] <= str(v.end)
+                and str(v.start) <= r["end"]
+                for r in rows
+            ),
+            "Capacity windows for a factory cannot overlap. Use the original dates to revise the window.",
+        )
         validate_pdf(v.attachment)
         extra = {"free": v.capacity - v.booked}
     else:

@@ -2526,6 +2526,7 @@ function Briefing(p: Panel) {
             "Delivery",
             "Unshipped",
             "Shipment hold",
+            "Forecast",
           ]}
           empty="No open shipments due within seven days."
         >
@@ -2543,6 +2544,21 @@ function Briefing(p: Panel) {
                 {x.remaining == null ? "Pending approval" : fmt(x.remaining)}
               </td>
               <td className="wrap">{x.hold || "—"}</td>
+              <td>
+                <button
+                  className="link"
+                  onClick={() =>
+                    p.go(
+                      "Shipment Management/prediction/" + x.oid + "-" + x.line,
+                    )
+                  }
+                >
+                  {x.forecast}
+                </button>
+                {x.projected_dispatch && (
+                  <small>{day(x.projected_dispatch, true)}</small>
+                )}
+              </td>
             </tr>
           ))}
         </Table>

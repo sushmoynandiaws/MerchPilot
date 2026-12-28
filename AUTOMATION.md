@@ -70,6 +70,13 @@ Create a label or folder named **MerchPilot** in the email account first. Add a 
 - **Daily Briefing** shows current overdue tasks, upcoming deadlines, shipment risks and matched replies. Select an owner to focus the view. The workbook covers the signed-in user's visible workspace. Daily and weekly report snapshots also include a Daily priorities sheet.
 - **BI Dashboard → Advanced analytics** filters production and dated dispatches by period, factory, buyer and owner. Receivables are current balances ranked within their invoice currency. New dispatches retain their delivery target and quantity for performance reporting. Older dispatches use the available order data.
 
+## Phase 4 — capacity, profit, supplier performance and delivery
+
+- Open **Factory Sourcing → Factory capacity plan** to see available pieces. Enter bookings outside MerchPilot in **External booked pieces**. Approved PO load counts unpacked pieces once, in the window containing the planned inspection date or delivery target. Overdue work rolls to today. Preview quotations against the same availability calculation. To revise a capacity window, save a new entry using the same start and end dates.
+- Open **Costing** or **Commercial & Finance** for a PO line or inquiry and calculate a **Profit simulator** scenario. The baseline uses the approved selling price where available and the current BOM and costing for that reference. Profit subtracts cost and commission before tax. Simulations preserve order terms and ledger postings.
+- Open **Procurement → Supplier performance** to compare purchase lines due in the selected period. On time in full means the accepted receipts reached the PO quantity by the due date. Record the rejected quantity at receiving to track quality separately. A fully rejected delivery uses zero accepted quantity and a positive rejected quantity. Vendor price is shown per material, unit and currency.
+- Open **Delivery prediction** from an order, Shipment Management or BI Dashboard. The forecast uses the last 14 completed calendar days of observed packing, the current T&A plan, outstanding bookings and order holds. A minimum of three days with recorded packing is required for a pace-based forecast. Consignment ETA is shown separately from projected dispatch. Daily Briefing and Copilot use the same forecast.
+
 ## Configure the AI gateway
 
 1. As Manager open **AI gateway → Add provider**. Select OpenAI or Gemini. Enter a provider API key in the app and choose **Load models**, or type a model ID. Use a model that can return JSON through the chat completions interface. See [OpenAI chat completions](https://platform.openai.com/docs/api-reference/chat/create) and [Gemini compatibility](https://ai.google.dev/gemini-api/docs/openai).

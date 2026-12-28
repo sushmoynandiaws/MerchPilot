@@ -886,6 +886,16 @@ export function FinanceTools(p: Panel) {
 }
 
 export function Advanced(p: Panel) {
+  if (
+    p.screen === "Procurement" &&
+    location.hash.endsWith("/supplier-performance")
+  )
+    return <Planning p={p} view="suppliers" />;
+  if (
+    p.screen === "BI Dashboard" &&
+    location.hash.endsWith("/delivery-prediction")
+  )
+    return <Planning p={p} view="delivery" />;
   if (p.screen === "AI Copilot") return <Copilot {...p} />;
   if (p.screen === "BI Dashboard") return <Analytics {...p} />;
   if (p.screen === "Partner Portals") return <PartnerAdmin {...p} />;
@@ -1078,6 +1088,9 @@ function Register(p: Panel) {
         </div>
         {proc ? (
           <>
+            <button onClick={() => p.go("Procurement/supplier-performance")}>
+              Supplier performance
+            </button>
             <p>
               Stock is calculated from accepted receipts, issues, reservations
               and releases. Purchases and reservations must match a current
@@ -1372,6 +1385,232 @@ function Sources({
     )
   );
 }
+export function Planning({
+  p,
+  view,
+  scope,
+}: {
+  p: Panel;
+  view: "capacity" | "suppliers" | "delivery";
+  scope?: string;
+}) {
+  const [period, setPeriod] = useState("30");
+  const [filter, setFilter] = useState("");
+  const [order, line] = scope?.split("-") || [];
+  const path =
+    "planning/" +
+    view +
+    "?" +
+    new URLSearchParams(order ? { order, line: line || "0" } : { period });
+  const { data, error } = useLoad(path, p.d.revision);
+  const title = {
+    capacity: "Factory capacity",
+    suppliers: "Supplier performance",
+    delivery: "Delivery prediction",
+  }[view];
+  const back = {
+    capacity: "Factory Sourcing",
+    suppliers: "Procurement",
+    delivery: "Shipment Management" + (scope ? "/" + scope : ""),
+  }[view];
+  if (error) return <p role="alert">{error}</p>;
+  if (!data) return <p role="status">Loading {title.toLowerCase()}…</p>;
+  const rows: Values[] =
+    view === "capacity"
+      ? data.windows
+      : view === "suppliers"
+        ? data.scorecard
+        : data.predictions;
+  const key = view === "suppliers" ? "supplier" : "factory";
+  const names = [...new Set<string>(rows.map((r) => r[key]))].sort();
+  const show = (r: Values) => !filter || r[key] === filter;
+  const display = rows.filter(show);
+  return (
+    <div className="merch stack">
+      <section className="card sheet stack">
+        <div className="between">
+          <h3>{title}</h3>
+          <button onClick={() => p.go(back)}>
+            Open {view === "delivery" ? "shipments" : back}
+          </button>
+        </div>
+        <div className="row wrap-row">
+          {!scope && (
+            <label>
+              {label(key)}
+              <select
+                aria-label={label(key)}
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+              >
+                <option value="">All</option>
+                {names.map((name) => (
+                  <option key={name}>{name}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          {view === "suppliers" && (
+            <label>
+              PO due period
+              <select
+                value={period}
+                onChange={(e) => setPeriod(e.target.value)}
+              >
+                <option value="7">Last 7 days</option>
+                <option value="30">Last 30 days</option>
+                <option value="90">Last 90 days</option>
+                <option value="last-month">Previous calendar month</option>
+              </select>
+            </label>
+          )}
+          {(view === "suppliers" ? data.evidence : rows).length > 0 && (
+            <a className="btn" href={"/api/" + path + "&format=xlsx"}>
+              Export register
+            </a>
+          )}
+        </div>
+        {view === "capacity" && (
+          <>
+            <p>
+              Available pieces equal window capacity less external bookings and
+              unpacked pieces from approved ERP orders. Load follows the
+              inspection plan or order target.
+            </p>
+            <Report
+              rows={display}
+              columns={[
+                "factory",
+                "start",
+                "end",
+                "capacity",
+                "booked",
+                "load",
+                "available",
+                "expiry",
+                "overlap",
+              ]}
+            />
+            {display
+              .filter((r) => r.lines.length)
+              .map((r) => (
+                <details key={r.revision}>
+                  <summary>
+                    {r.factory} · {r.start} to {r.end} ·{" "}
+                    {r.load.toLocaleString()} ERP pieces
+                  </summary>
+                  <Sources p={p} rows={r.lines} />
+                </details>
+              ))}
+          </>
+        )}
+        {view === "suppliers" && (
+          <>
+            <p>
+              {data.start} to {data.end} · On time in full means the supplier’s
+              accepted quantity reached the PO quantity by its due date.
+            </p>
+            <Report
+              rows={display}
+              columns={[
+                "supplier",
+                "due_lines",
+                "otif",
+                "otif_pct",
+                "late_completed",
+                "incomplete",
+                "receipts_with_quality",
+                "rejected_receipts",
+              ]}
+            />
+          </>
+        )}
+        {view === "delivery" && (
+          <>
+            <p>
+              Projected dispatch uses packing movements over the last 14
+              completed days, active bookings and the T&A plan. Forecasts use
+              calendar days.
+            </p>
+            {display.map((r) => (
+              <article className="planning-record" key={r.order + "/" + r.line}>
+                <div className="between">
+                  <strong>
+                    {r.reference} · {r.style} / {r.color}
+                  </strong>
+                  <b>{r.status}</b>
+                </div>
+                <div className="facts">
+                  <span>
+                    Shipment target {r.target}
+                    {!r.confirmed_target && " · pending approval"}
+                  </span>
+                  <span>Projected dispatch {r.projected_dispatch || "—"}</span>
+                  <span>
+                    Latest recorded consignment ETA{" "}
+                    {r.latest_consignment_eta || "—"}
+                  </span>
+                </div>
+                <div className="facts">
+                  <span>Unshipped {r.remaining ?? "Pending approval"}</span>
+                  <span>Booked {r.booked_pieces} pcs</span>
+                  <span>
+                    Average packing{" "}
+                    {r.packing_rate == null
+                      ? "Insufficient history"
+                      : Number(r.packing_rate).toLocaleString(undefined, {
+                          maximumFractionDigits: 1,
+                        }) + " pcs/day"}
+                  </span>
+                  <span>
+                    {r.packing_days_observed} days with packing activity
+                  </span>
+                </div>
+                {r.notes && <p>{r.notes}</p>}
+                <Sources p={p} rows={[r]} />
+              </article>
+            ))}
+            {!display.length && <p>No order lines in this selection.</p>}
+          </>
+        )}
+      </section>
+      {view === "capacity" && (
+        <section className="card sheet stack">
+          <h3>Demand without an allocation</h3>
+          <Report
+            rows={data.uncovered.filter(show)}
+            columns={["reference", "factory", "planned", "remaining", "reason"]}
+          />
+          <Sources p={p} rows={data.uncovered.filter(show)} />
+        </section>
+      )}
+      {view === "suppliers" && (
+        <section className="card sheet stack">
+          <h3>Purchase and receipt evidence</h3>
+          <Report
+            rows={data.evidence.filter(show)}
+            columns={[
+              "supplier",
+              "reference",
+              "item",
+              "due",
+              "ordered",
+              "accepted_by_due",
+              "accepted",
+              "rejected",
+              "unit",
+              "unit_price",
+              "currency",
+              "status",
+            ]}
+          />
+          <Sources p={p} rows={data.evidence.filter(show)} />
+        </section>
+      )}
+    </div>
+  );
+}
+
 function Copilot(p: Panel) {
   const [question, setQuestion] = useState("");
   const [ai, setAi] = useState(false);
@@ -1428,6 +1667,7 @@ function Copilot(p: Panel) {
             "Which factory had the most delays last month?",
             "Show overdue receivables",
             "Show final QC results",
+            "Predict delivery for PO-7801",
           ].map((q) => (
             <button type="button" key={q} onClick={() => setQuestion(q)}>
               {q}
@@ -1710,7 +1950,24 @@ function Analytics(p: Panel) {
   return (
     <div className="merch stack">
       <section className="card sheet stack">
-        <h3>Management dashboard</h3>
+        <div className="between">
+          <h3>Management dashboard</h3>
+          <div className="row wrap-row">
+            {p.id.full && (
+              <button onClick={() => p.go("Factory Sourcing/capacity-plan")}>
+                Factory capacity
+              </button>
+            )}
+            {p.id.full && (
+              <button onClick={() => p.go("Procurement/supplier-performance")}>
+                Supplier performance
+              </button>
+            )}
+            <button onClick={() => p.go("BI Dashboard/delivery-prediction")}>
+              Delivery prediction
+            </button>
+          </div>
+        </div>
         <div className="facts">
           <b>{rows.length} visible order lines</b>
           <span>Delivery risk {rows.filter((r) => r.risk).length}</span>

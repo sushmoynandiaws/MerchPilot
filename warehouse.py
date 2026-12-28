@@ -24,6 +24,8 @@ class Warehouse:
             elif kind == "Purchase order":
                 purchases[revision] = row
             elif kind == "Goods receipt":
+                if not D(row["quantity"]):
+                    continue
                 purchase = purchases[row["purchase"]]
                 self.lots[revision] = {
                     **{

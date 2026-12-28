@@ -54,6 +54,11 @@ def test_copilot_context_calculations_and_exports(c):
     ).json()
     assert not scoped["rows"] and not scoped["sources"]
     assert "PO-7802" not in c.get("/api/briefing").text
+    assert c.get("/api/planning/capacity").status_code == 403
+    assert c.get("/api/planning/suppliers").status_code == 403
+    assert c.get("/api/planning/delivery?order=2").status_code == 403
+    assert c.post("/api/merch/simulate", json={"order": 2}).status_code == 403
+    assert "PO-7802" not in c.get("/api/planning/delivery").text
     assert not c.get("/api/bi/trends", params={"buyer": "Atelier Rue"}).json()["risks"]
     login(c, "manager", creds["manager"]).raise_for_status()
     c.post(

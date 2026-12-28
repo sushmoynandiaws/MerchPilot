@@ -3,7 +3,7 @@
 import re
 from collections import defaultdict
 from datetime import date, timedelta
-from decimal import Decimal as D
+from decimal import Decimal as D, ROUND_CEILING
 from typing import Annotated, Literal
 
 from pydantic import Field
@@ -72,6 +72,7 @@ class Receipt(Model):
     reference: Short
     quantity: Amount
     received: date
+    rejected_quantity: Amount | None = None
     lot: Short | None = None
     bin: Bin = DEFAULT_BIN
     expiry: date | None = None
@@ -209,6 +210,7 @@ CopilotIntent = Literal[
     "delivery_rank",
     "receivables",
     "impact",
+    "forecast",
 ]
 AnalyticsPeriod = Literal["7", "30", "90", "last-month"]
 
@@ -388,13 +390,14 @@ def same_line(r, v):
     return r.get("order") == v.order and r.get("line") == v.line
 
 
-def production_actuals(c, orders):
+def production_actuals(c, orders, since=None):
     result = {}
-    for event in c.execute(
-        select(db.events).where(
-            db.events.c.oid.in_(orders), db.events.c.action == "production"
-        )
-    ):
+    query = select(db.events).where(
+        db.events.c.oid.in_(orders), db.events.c.action == "production"
+    )
+    if since:
+        query = query.where(db.events.c.at >= since)
+    for event in c.execute(query):
         event_day = reports.local(event.at)
         for stage, count in event.after.items():
             key = (event.oid, event.line, stage, event_day)
@@ -469,6 +472,7 @@ def warehouse_action(c, user, v, rows, warehouse):
         extra = {}
     elif isinstance(v, SupplierBill):
         receipt = by_id(rows, v.receipt, "Goods receipt")
+        require(v.receipt in warehouse.lots, "Supplier bills require accepted stock")
         lot = warehouse.lots[v.receipt]
         billed = sum(
             (
@@ -693,7 +697,8 @@ def save(c, u, body):
                 "Expiry cannot precede receipt",
             )
             require(
-                v.quantity > 0 and str(v.received) <= today(),
+                (v.quantity > 0 or (v.rejected_quantity or D(0)) > 0)
+                and str(v.received) <= today(),
                 "Check receipt quantity and date",
             )
             received = [
@@ -1134,6 +1139,315 @@ def read(c, u):
     }
 
 
+def factory_capacity(c, u, profiles=None):
+    u.allow(u.full)
+    canonical = db.canonical_partners(db.partner_rows(c))
+
+    def factory(name):
+        return canonical.get(("Factory", name), {}).get("name", name)
+
+    latest = {}
+    for p in profiles if profiles is not None else merch.history(c, "Factories"):
+        if p["kind"] == "Capacity":
+            latest[factory(p["factory"]), p["start"], p["end"]] = p
+    windows = [
+        {
+            **{k: p[k] for k in ("revision", "capacity", "booked", "expiry", "rating")},
+            "factory": name,
+            "start": start,
+            "end": end,
+            "load": 0,
+            "lines": [],
+            "overlap": any(
+                other == name and (a, b) != (start, end) and a <= end and start <= b
+                for other, a, b in latest
+            ),
+        }
+        for (name, start, end), p in latest.items()
+    ]
+    uncovered = []
+    stamp = today()
+    for o in u.orders(c):
+        name = factory(o["factory"])
+        for i, l in enumerate(o["lines"]):
+            qty = l["confirmed"].get("qty")
+            remaining = (qty or l["buyer"]["qty"]) - l["counts"]["Packing"]
+            if remaining <= 0:
+                continue
+            planned = max(
+                stamp,
+                l.get("plan", {}).get("dates", {}).get("Inspection") or l["target"],
+            )
+            line = dict(
+                order=o["id"],
+                line=i,
+                reference=o["ref"],
+                factory=name,
+                planned=planned,
+                remaining=remaining,
+                reason="No covering window" if qty else "Quantity awaiting approval",
+            )
+            matches = [
+                w
+                for w in windows
+                if w["factory"] == name and w["start"] <= planned <= w["end"]
+            ]
+            if qty and len(matches) == 1:
+                matches[0]["lines"].append(line)
+                matches[0]["load"] += remaining
+            else:
+                if qty and len(matches) > 1:
+                    line["reason"] = "Overlapping capacity windows"
+                uncovered.append(line)
+    for w in windows:
+        w["available"] = w["capacity"] - w["booked"] - w["load"]
+    return dict(
+        windows=sorted(windows, key=lambda w: (w["end"], w["factory"], w["start"])),
+        uncovered=uncovered,
+        aliases={
+            name: p["name"]
+            for (kind, name), p in canonical.items()
+            if kind == "Factory"
+        },
+    )
+
+
+def supplier_performance(rows, period):
+    start, end = (d.isoformat() for d in trend_window(period))
+    purchases = {
+        r["revision"]: r
+        for r in rows
+        if r["kind"] == "Purchase order" and start <= r["due"] <= end
+    }
+    receipts = defaultdict(list)
+    for r in rows:
+        if (
+            r["kind"] == "Goods receipt"
+            and r["purchase"] in purchases
+            and r["received"] <= end
+        ):
+            receipts[r["purchase"]].append(r)
+    scores = {}
+    lines = []
+    for key, p in purchases.items():
+        qty = D(p["quantity"])
+        delivered = sum((D(r["quantity"]) for r in receipts[key]), D(0))
+        on_due = sum(
+            (D(r["quantity"]) for r in receipts[key] if r["received"] <= p["due"]), D(0)
+        )
+        reject = sum((D(r.get("rejected_quantity") or 0) for r in receipts[key]), D(0))
+        on_time = on_due >= qty
+        state = (
+            "On time in full"
+            if on_time
+            else "Late completion"
+            if delivered >= qty
+            else "Incomplete"
+        )
+        score = scores.setdefault(
+            p["supplier"],
+            dict(
+                supplier=p["supplier"],
+                due_lines=0,
+                otif=0,
+                late_completed=0,
+                incomplete=0,
+                receipts_with_quality=0,
+                rejected_receipts=0,
+                reported_receipts=0,
+            ),
+        )
+        score["due_lines"] += 1
+        score["otif"] += int(on_time)
+        score["late_completed"] += int(state == "Late completion")
+        score["incomplete"] += int(state == "Incomplete")
+        score["reported_receipts"] += len(receipts[key])
+        score["receipts_with_quality"] += sum(
+            r.get("rejected_quantity") is not None for r in receipts[key]
+        )
+        score["rejected_receipts"] += sum(
+            D(r.get("rejected_quantity") or 0) > 0 for r in receipts[key]
+        )
+        lines.append(
+            dict(
+                order=p["order"],
+                line=p["line"],
+                reference=p["reference"],
+                supplier=p["supplier"],
+                item=p["item"],
+                unit=p["unit"],
+                due=p["due"],
+                ordered=str(qty),
+                accepted_by_due=str(on_due),
+                accepted=str(delivered),
+                rejected=str(reject)
+                if any(r.get("rejected_quantity") is not None for r in receipts[key])
+                else None,
+                unit_price=p["unit_price"],
+                currency=p["currency"],
+                status=state,
+            )
+        )
+    for s in scores.values():
+        s["otif_pct"] = round(s["otif"] * 100 / s["due_lines"], 1)
+    return dict(
+        start=start,
+        end=end,
+        scorecard=sorted(
+            scores.values(), key=lambda s: (-s["otif_pct"], s["supplier"])
+        ),
+        evidence=sorted(
+            lines, key=lambda row: (row["due"], row["supplier"], row["reference"])
+        ),
+    )
+
+
+def delivery_predictions(c, orders, register=(), *, show_procurement=False):
+    stamp = date.fromisoformat(today())
+    start = stamp - timedelta(days=14)
+    actuals = production_actuals(c, [o["id"] for o in orders], today(-15))
+    milestones = defaultdict(list)
+    for m in milestone_calendar(orders, register):
+        if not m["done"]:
+            milestones[m["oid"], m["line"]].append(m)
+    procurement = defaultdict(list)
+    if show_procurement:
+        received = defaultdict(D)
+        for r in register:
+            if r["kind"] == "Goods receipt":
+                received[r["purchase"]] += D(r["quantity"])
+        for r in register:
+            if r["kind"] == "Purchase order" and received[r["revision"]] < D(
+                r["quantity"]
+            ):
+                procurement[r["order"], r["line"]].append(r["due"])
+    result = []
+    for o in orders:
+        for i, l in enumerate(o["lines"]):
+            oid = o["id"]
+            qty = l["confirmed"].get("qty")
+            shipped = l["counts"]["Shipped"]
+            packed = l["counts"]["Packing"]
+            due = l["target"]
+            confirmed_due = bool(l["confirmed"].get("delivery"))
+            rows = merch.history(c, f"O{oid}-{i}")
+            active = {r["consignment"]: r for r in rows if r["kind"] == "Booking"}
+            for r in rows:
+                if r["kind"] in ("Cancel booking", "Dispatch"):
+                    active.pop(r["consignment"], None)
+            etds = [r["etd"] for r in active.values()]
+            eta = {}
+            for r in rows:
+                if r["kind"] in ("Booking", "Tracking"):
+                    eta[r["consignment"]] = r["eta"]
+                elif r["kind"] in ("Delivery", "Cancel booking"):
+                    eta.pop(r["consignment"], None)
+            counts = [
+                max(
+                    0,
+                    actuals.get(
+                        (oid, i, "Packing", (start + timedelta(days=k)).isoformat()), 0
+                    ),
+                )
+                for k in range(14)
+            ]
+            observed = sum(n > 0 for n in counts)
+            rate = D(sum(counts)) / 14 if observed >= 3 else None
+            packed_left = max(0, qty - packed) if qty is not None else None
+            remaining = max(0, qty - shipped) if qty is not None else None
+            booking_pieces = sum(r["quantity"] for r in active.values())
+            blockers = []
+            if remaining != 0:
+                blockers = [
+                    m["stage"]
+                    for m in milestones[oid, i]
+                    if m.get("status") == "Blocked"
+                ]
+                if l["shipmentHold"]:
+                    blockers.insert(0, l["shipmentHold"])
+                if not qty or not confirmed_due:
+                    blockers.append("Quantity or shipment target awaits approval")
+            notes = []
+            future_milestones = [m["due"] for m in milestones[oid, i] if m["due"] > due]
+            if future_milestones and remaining != 0:
+                notes.append("Open T&A milestone extends beyond target")
+            if packed_left and any(
+                d > due or d < stamp.isoformat() for d in procurement[oid, i]
+            ):
+                notes.append("Open material purchase needs review")
+            if remaining and etds and any(d < stamp.isoformat() for d in etds):
+                notes.append("Booking ETD passed without recorded dispatch")
+            expected = None
+            finish = None
+            if remaining == 0:
+                status = "Shipped"
+            elif blockers:
+                status = "Blocked"
+            elif packed_left and not rate:
+                status = "Insufficient packing history"
+            else:
+                lead = (
+                    int(
+                        (D(packed_left or 0) / rate).to_integral_value(
+                            rounding=ROUND_CEILING
+                        )
+                    )
+                    if packed_left
+                    else 0
+                )
+                try:
+                    finish = (stamp + timedelta(days=lead)).isoformat()
+                except OverflowError:
+                    finish = None
+                if finish is None:
+                    status = "Insufficient packing pace"
+                else:
+                    expected = max(
+                        [
+                            finish,
+                            *etds,
+                            *future_milestones,
+                            l.get("plan", {}).get("dates", {}).get("Shipment", due)
+                            if l.get("plan", {}).get("dates")
+                            else finish,
+                        ]
+                    )
+                    status = (
+                        "Likely late"
+                        if expected > due
+                        else "Watch"
+                        if notes or booking_pieces < (remaining or 0)
+                        else "On track"
+                    )
+            result.append(
+                dict(
+                    order=oid,
+                    line=i,
+                    reference=o["ref"],
+                    style=l["style"],
+                    color=l["color"],
+                    factory=o["factory"],
+                    owner=o["owner"],
+                    target=due,
+                    confirmed_target=confirmed_due,
+                    remaining=remaining,
+                    packed_left=packed_left,
+                    status=status,
+                    packing_rate=merch.money(rate) if rate is not None else None,
+                    packing_days_observed=observed,
+                    projected_packed=finish,
+                    projected_dispatch=expected,
+                    booked_pieces=booking_pieces,
+                    latest_consignment_eta=max(eta.values(), default=None),
+                    notes=" · ".join(dict.fromkeys(blockers + notes)),
+                )
+            )
+    return sorted(
+        result,
+        key=lambda r: (r["status"] == "Shipped", r["target"], r["order"], r["line"]),
+    )
+
+
 def bi(c, u, orders=None, *, accounting=True):
     u.allow(not u.masked)
     entries = []
@@ -1505,14 +1819,20 @@ def copilot(c, u, body):
         intent = "receivables"
     elif re.search(r"\b(priority|priorities|urgent|top)\b|অগ্রাধিকার|জরুরি", numeric):
         intent = "priority"
+    elif re.search(r"\b(?:forecast|predict|prediction)\b|পূর্বাভাস|কবে শিপ", numeric):
+        intent = "forecast"
     mode = "Local intent matching"
     if body.ai:
         require(gateway.config()["documents"], "Enable manual cloud processing first")
         output, provider = gateway.route(body.question, "copilot")
         if output:
-            if intent in ("impact", "delivery_rank", "receivables", "priority") or (
-                intent == "risk" and output["intent"] in ("orders", "unsupported")
-            ):
+            if intent in (
+                "impact",
+                "delivery_rank",
+                "receivables",
+                "priority",
+                "forecast",
+            ) or (intent == "risk" and output["intent"] in ("orders", "unsupported")):
                 mode = "Local intent matching"
             else:
                 intent = output["intent"]
@@ -1556,7 +1876,21 @@ def copilot(c, u, body):
     period = period or (body.focus.period if body.focus and followup else "30")
     start, end = trend_window(period)
     orders = [o for o in options if not ref or o["ref"].casefold() == ref.casefold()]
-    facts = bi(c, u, orders, accounting=False)
+    facts = (
+        bi(c, u, orders, accounting=False)
+        if intent
+        in (
+            "priority",
+            "delivery_rank",
+            "receivables",
+            "finance",
+            "factory",
+            "quality",
+            "risk",
+            "orders",
+        )
+        else {"totals": {}}
+    )
     sources = []
     next_steps = []
     calculation = ""
@@ -1627,6 +1961,33 @@ def copilot(c, u, body):
                 summary += f" Estimated total cost change: {row['currency']} {D(row['extra_total_cost']):+,.2f}."
             else:
                 summary += " Total cost estimate needs current costing."
+    elif intent == "forecast":
+        rows = [
+            {
+                k: r[k]
+                for k in (
+                    "order",
+                    "line",
+                    "reference",
+                    "style",
+                    "target",
+                    "projected_dispatch",
+                    "status",
+                    "notes",
+                )
+            }
+            for r in delivery_predictions(
+                c, orders, all_rows(c), show_procurement=u.full
+            )
+            if ref or r["status"] != "Shipped"
+        ]
+        summary = "Projected dispatch from packing movements, open bookings, T&A and order holds."
+        calculation = "Packing pace uses the last 14 completed calendar days and requires at least three days with recorded packing."
+        next_steps = (
+            ["Open Delivery prediction on the order to review timing and constraints."]
+            if rows
+            else []
+        )
     elif intent == "priority":
         rows = [
             {

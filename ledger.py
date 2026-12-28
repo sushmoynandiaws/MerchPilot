@@ -380,6 +380,8 @@ def materials(rows, warehouse):
     for row in rows:
         kind, revision = row["kind"], row["revision"]
         source = f"PROC/{revision}"
+        if kind == "Goods receipt" and not D(row["quantity"]):
+            continue
         if kind in (
             "Goods receipt",
             "Stock adjustment",

@@ -558,8 +558,9 @@ def signals(tasks, letters):
     )
 
 
-def briefing(orders, tasks, letters):
+def briefing(orders, tasks, letters, predictions=()):
     by_order = {o["id"]: o for o in orders}
+    forecast = {(r["order"], r["line"]): r for r in predictions}
     priority = []
     for task in sorted(tasks, key=lambda t: (t["due"], t["id"])):
         if task["priority"] == "Scheduled":
@@ -609,6 +610,10 @@ def briefing(orders, tasks, letters):
                         "due": l["target"],
                         "remaining": remaining,
                         "hold": l["shipmentHold"],
+                        "forecast": forecast.get((o["id"], i), {}).get("status", "—"),
+                        "projected_dispatch": forecast.get((o["id"], i), {}).get(
+                            "projected_dispatch"
+                        ),
                     }
                 )
     shipments.sort(key=lambda s: (s["due"], s["oid"], s["line"]))

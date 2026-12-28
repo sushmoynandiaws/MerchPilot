@@ -1447,6 +1447,27 @@ function App() {
                 ))}
               </div>
               {l.mailReview && <MailReview review={l.mailReview} go={go} />}
+              {!id.masked && tab === "Verification" && (
+                <div className="row wrap-row">
+                  <button
+                    onClick={() =>
+                      go(
+                        "Shipment Management/prediction/" +
+                          current.id +
+                          "-" +
+                          line,
+                      )
+                    }
+                  >
+                    Delivery prediction
+                  </button>
+                  <button
+                    onClick={() => go("Costing/" + current.id + "-" + line)}
+                  >
+                    Profit simulator
+                  </button>
+                </div>
+              )}
               <Detail
                 {...{
                   o: current,

@@ -1088,6 +1088,13 @@ def merch_read(body: merch.Scope, user=current_user):
             actual = [event for event in events if event["classifier"] == "ACT"]
             if actual:
                 carrier_status[booking["consignment"]] = actual[-1]
+        capacity = (
+            advanced.factory_capacity(c, user)
+            if body.inquiry
+            and user.full
+            and any(r["kind"] == "Quotation" for r in rows)
+            else {}
+        )
         return {
             "current_bom": bom["revision"] if bom else None,
             "current_cost": cost["revision"]
@@ -1114,7 +1121,15 @@ def merch_read(body: merch.Scope, user=current_user):
             "profiles": [file_store.links(r) for r in merch.history(c, "Factories")]
             if body.inquiry and user.full
             else [],
+            "capacity": capacity.get("windows", []),
+            "factory_aliases": capacity.get("aliases", {}),
         }
+
+
+@app.post("/api/merch/simulate")
+def profit_scenario(body: merch.ProfitScenario, user=current_user):
+    with db.engine.connect() as c:
+        return merch.simulate_profit(c, user, body)
 
 
 @app.post("/api/merch/save")
@@ -1241,6 +1256,43 @@ def evidence_file(rows, title, fmt):
         content,
         media_type=mime[fmt],
         headers={"Content-Disposition": f'attachment; filename="{title}.{fmt}"'},
+    )
+
+
+@app.get("/api/planning/{view}")
+def planning(
+    view: Literal["capacity", "suppliers", "delivery"],
+    period: advanced.AnalyticsPeriod = "30",
+    order: int | None = None,
+    line: int | None = None,
+    format: Literal["json", "csv", "xlsx", "pdf"] = "json",
+    user=current_user,
+):
+    user.allow(not user.masked and (view == "delivery" or user.full))
+    with db.engine.connect() as c:
+        if view == "capacity":
+            data = advanced.factory_capacity(c, user)
+            rows = [
+                {k: v for k, v in w.items() if k != "lines"} for w in data["windows"]
+            ]
+        elif view == "suppliers":
+            data = advanced.supplier_performance(advanced.all_rows(c), period)
+            rows = data["evidence"]
+        else:
+            orders = [user.order(c, order)] if order is not None else user.orders(c)
+            if line is not None:
+                require(
+                    order is not None and 0 <= line < len(orders[0]["lines"]),
+                    "Choose a visible order line",
+                )
+            rows = advanced.delivery_predictions(
+                c, orders, advanced.all_rows(c), show_procurement=user.full
+            )
+            if line is not None:
+                rows = [r for r in rows if r["line"] == line]
+            data = {"predictions": rows}
+    return (
+        evidence_file(rows, "MerchPilot-" + view, format) if format != "json" else data
     )
 
 
@@ -1462,11 +1514,15 @@ def daily_briefing(format: Literal["json", "xlsx"] = "json", user=current_user):
         orders = user.orders(c)
         if user.full:
             mail.review_mail(c, orders)
-        milestones = advanced.milestone_calendar(orders, advanced.all_rows(c))
+        register = advanced.all_rows(c)
+        milestones = advanced.milestone_calendar(orders, register)
         tasks, letters = digest.followups(
             c, user, orders, ops.pipeline(c, user), milestones
         )
-        result = digest.briefing(orders, tasks, letters)
+        forecasts = advanced.delivery_predictions(
+            c, orders, register, show_procurement=user.full
+        )
+        result = digest.briefing(orders, tasks, letters, forecasts)
     if format == "xlsx":
         return office.download(
             {
