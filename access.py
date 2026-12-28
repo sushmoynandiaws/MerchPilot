@@ -3,12 +3,15 @@
 import re
 import secrets
 import time
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 import pyotp
 from fastapi import HTTPException
 from pydantic import Field, SecretStr
-from sqlalchemy import JSON, Column, Integer, String, Table, select
+from sqlalchemy import JSON, Column, Integer, String, Table, case, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 import store as db
 import vault
@@ -43,7 +46,71 @@ roles = {
     "Merchandising": "reviewer",
     "Production": "assistant",
 }
-attempts = {}
+login_limits = Table(
+    "login_limits",
+    db.meta,
+    Column("key", String, primary_key=True),
+    Column("expires", Integer, index=True, nullable=False),
+    Column("attempts", Integer, nullable=False),
+)
+
+
+def reserve_login(request, login, realm):
+    host = request.client.host if request.client else "local"
+    key = vault.fingerprint(f"{realm}|{host}|{login}")
+    with vault.mutex, db.engine.begin() as c:
+        stamp = int(time.time())
+        expired = login_limits.c.expires <= stamp
+        insert = pg_insert if c.dialect.name == "postgresql" else sqlite_insert
+        stmt = insert(login_limits).values(key=key, expires=stamp + 300, attempts=1)
+        granted = c.execute(
+            stmt.on_conflict_do_update(
+                index_elements=[login_limits.c.key],
+                set_={
+                    "attempts": case((expired, 1), else_=login_limits.c.attempts + 1),
+                    "expires": case(
+                        (expired, stamp + 300), else_=login_limits.c.expires
+                    ),
+                },
+                where=expired | (login_limits.c.attempts < 8),
+            )
+        ).rowcount
+        if secrets.randbelow(100) == 0:
+            c.execute(login_limits.delete().where(expired))
+    if granted != 1:
+        raise HTTPException(429, "Too many attempts. Retry in five minutes.")
+    return key
+
+
+def clear_login(key):
+    with vault.mutex, db.engine.begin() as c:
+        c.execute(login_limits.delete().where(login_limits.c.key == key))
+
+
+def login_review():
+    start = (datetime.now(UTC) - timedelta(hours=24)).isoformat()
+    with db.engine.connect() as c:
+        rows = (
+            c.execute(
+                select(
+                    journal.c.actor,
+                    func.count().filter(journal.c.status == 403).label("failed"),
+                    func.count().filter(journal.c.status == 429).label("limited"),
+                    func.max(journal.c.at).label("last"),
+                )
+                .where(
+                    journal.c.at >= start,
+                    journal.c.event.in_(("/api/login", "/api/portal/login")),
+                    journal.c.status.in_((403, 429)),
+                )
+                .group_by(journal.c.actor)
+                .order_by(func.max(journal.c.at).desc())
+                .limit(100)
+            )
+            .mappings()
+            .all()
+        )
+    return [dict(r, needs_review=r["failed"] >= 5 or r["limited"] > 0) for r in rows]
 
 
 def start_session(user, previous=None):
@@ -273,18 +340,7 @@ def otp_info(login):
 
 def authenticate(request, login, password, code, access, passwords):
     demo = not access and not passwords
-    key = (request.client.host if request.client else "local", login)
-    moment = time.monotonic()
-    if not demo:
-        with vault.mutex:
-            if len(attempts) > 5000:
-                for k in list(attempts):
-                    if not attempts[k] or moment - attempts[k][-1] > 300:
-                        attempts.pop(k)
-            recent = [t for t in attempts.get(key, []) if moment - t < 300]
-            if len(recent) >= 8:
-                raise HTTPException(429, "Too many attempts. Retry in five minutes.")
-            attempts[key] = recent + [moment]
+    key = None if demo else reserve_login(request, login, "workspace")
     found = profile(login)
     if found:
         u, version, cred = found
@@ -297,16 +353,26 @@ def authenticate(request, login, password, code, access, passwords):
                 passwords[login].encode(), password.encode()
             )
         if valid:
-            with vault.mutex:
-                otp = otp_info(login)
-                if otp.get("active"):
-                    counter = int(time.time()) // 30
-                    if not verify(otp["active"], code) or otp.get("last", 0) >= counter:
-                        raise HTTPException(403, "Enter a fresh authenticator code")
-                    otp["last"] = counter
-                    vault.save("otp." + login, otp)
-                attempts.pop(key, None)
-                return u, version, otp.get("epoch", 0)
+            otp_key = "otp." + login
+            otp = otp_info(login)
+            if not demo and (otp.get("active") or otp.get("epoch")):
+                with vault.locked_setting(otp_key) as (conn, otp):
+                    if otp.get("active"):
+                        counter = int(time.time()) // 30
+                        if (
+                            not verify(otp["active"], code)
+                            or otp.get("last", 0) >= counter
+                        ):
+                            raise HTTPException(403, "Enter a fresh authenticator code")
+                        otp["last"] = counter
+                        conn.execute(
+                            vault.config.update()
+                            .where(vault.config.c.name == otp_key)
+                            .values(value=otp)
+                        )
+            if key:
+                clear_login(key)
+            return u, version, otp.get("epoch", 0)
     raise HTTPException(403, "Invalid credentials or inactive account")
 
 
@@ -331,15 +397,18 @@ def two_factor(u, body):
             and any(e["login"] == body.employee for e in staff())
         )
         who = body.employee
-    with vault.mutex:
-        key = "otp." + who
-        otp = otp_info(who)
+    key = "otp." + who
+    with vault.locked_setting(key) as (conn, otp):
         updated = {"epoch": secrets.token_hex(10)}
         if body.action == "begin":
             require(not otp.get("active"), "Two-factor authentication already enabled")
             secret = pyotp.random_base32()
             otp.update(pending=vault.seal(secret), expires=time.time() + 600)
-            vault.save(key, otp)
+            conn.execute(
+                vault.config.update()
+                .where(vault.config.c.name == key)
+                .values(value=otp)
+            )
             return {"secret": secret}
         if body.action == "confirm":
             require(
@@ -353,5 +422,9 @@ def two_factor(u, body):
                 otp.get("active") and verify(otp["active"], body.code),
                 "Supply the current authenticator code",
             )
-        vault.save(key, updated)
+        conn.execute(
+            vault.config.update()
+            .where(vault.config.c.name == key)
+            .values(value=updated)
+        )
         return {"ok": True}

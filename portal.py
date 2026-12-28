@@ -1,7 +1,6 @@
 """Restricted external buyer/factory accounts and review queue."""
 
 import secrets
-import time
 from datetime import date
 from typing import Literal
 
@@ -111,30 +110,18 @@ def save_account(c, v):
 
 
 def authenticate(request, body):
-    key = ("portal:" + (request.client.host if request.client else "local"), body.login)
-    moment = time.monotonic()
-    with vault.mutex:
-        if len(access.attempts) > 5000:
-            for k in list(access.attempts):
-                if not access.attempts[k] or moment - access.attempts[k][-1] > 300:
-                    access.attempts.pop(k)
-        recent = [t for t in access.attempts.get(key, []) if moment - t < 300]
-        if len(recent) >= 8:
-            raise HTTPException(429, "Too many attempts. Retry in five minutes.")
-        access.attempts[key] = recent + [moment]
-        with db.engine.connect() as c:
-            row = c.execute(
-                select(accounts).where(accounts.c.login == body.login)
-            ).first()
-        pw = body.password.get_secret_value()
-        if (
-            len(pw) <= 160
-            and row
-            and row.info["active"]
-            and vault.check({body.login: row.credential}, body.login, pw)
-        ):
-            access.attempts.pop(key, None)
-            return row.info
+    key = access.reserve_login(request, body.login, "portal")
+    with db.engine.connect() as c:
+        row = c.execute(select(accounts).where(accounts.c.login == body.login)).first()
+    pw = body.password.get_secret_value()
+    if (
+        len(pw) <= 160
+        and row
+        and row.info["active"]
+        and vault.check({body.login: row.credential}, body.login, pw)
+    ):
+        access.clear_login(key)
+        return row.info
     raise HTTPException(403, "Invalid portal credentials")
 
 

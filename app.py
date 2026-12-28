@@ -170,9 +170,15 @@ async def guard(request, call_next):
             return JSONResponse({"detail": "Upload limit is 3 MB"}, 413)
     r = await call_next(request)
     path = request.url.path
+    download = (
+        request.method == "GET"
+        and "attachment" in r.headers.get("Content-Disposition", "").lower()
+    )
     if path.startswith("/api/") and (
         request.method == "POST"
-        or path in ("/api/staff", "/api/sessions")
+        or path
+        in ("/api/staff", "/api/sessions", "/api/security/review", "/api/system-health")
+        or download
         or path.endswith(("/events", "/template", "/download", "/callback"))
         or path.startswith("/api/mail/")
         and path.split("/")[-1].isdigit()
@@ -180,7 +186,9 @@ async def guard(request, call_next):
         event = getattr(
             request.state,
             "event",
-            path
+            "Download " + path
+            if download
+            else path
             if request.scope.get("route") and r.status_code != 404
             else "Unknown API request",
         )
@@ -784,6 +792,18 @@ def secure(body: dict[str, str], request: Request, user=current_user):
     return {"ok": True}
 
 
+@app.get("/api/security/review")
+def security_review(user=current_user):
+    user.allow(user == "manager")
+    return {"login": access.login_review()}
+
+
+@app.get("/api/system-health")
+def system_health(user=current_user):
+    user.allow(user == "manager")
+    return digest.system_health()
+
+
 @app.get("/api/gateway")
 def routes(user=current_user, days: int = 1):
     user.allow(user.full)
@@ -1350,6 +1370,7 @@ def portal_account(body: portal.Account, request: Request, user=current_user):
 
 @app.post("/api/portal/login")
 def portal_login(body: portal.Login, request: Request):
+    request.state.actor = "Portal " + body.login
     info = portal.authenticate(request, body)
     request.session.clear()
     request.session["portal"] = {"login": info["login"], "version": info["version"]}

@@ -14,7 +14,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field
-from sqlalchemy import JSON, Column, Integer, String, Table, select
+from sqlalchemy import JSON, Column, Integer, String, Table, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
@@ -790,6 +790,86 @@ def run_tick():
         return False
 
 
+def heartbeat(source, reports_ok, mailbox_ok=None):
+    state = {"source": source, "reports_ok": reports_ok, "mailbox_ok": mailbox_ok}
+    previous = vault.read("automationHeartbeat", {})
+    at = now()
+    if (
+        source == "local"
+        and all(previous.get(k) == v for k, v in state.items())
+        and previous.get("at")
+    ):
+        if datetime.fromisoformat(at) - datetime.fromisoformat(
+            previous["at"]
+        ) < timedelta(minutes=5):
+            return
+    vault.save("automationHeartbeat", dict(state, at=at))
+
+
+def system_health():
+    state = vault.read("automationHeartbeat", {})
+    mode = (
+        "Scheduled trigger" if os.getenv("ERP_RUN_JOBS", "1") == "0" else "Local worker"
+    )
+    ttl = 75 if mode == "Scheduled trigger" else 10
+    current = datetime.now(UTC)
+    stamp = state.get("at")
+    status = (
+        "Waiting for first check"
+        if not stamp
+        else "Stale"
+        if current - datetime.fromisoformat(stamp) > timedelta(minutes=ttl)
+        else "Needs attention"
+        if state.get("reports_ok") is False or state.get("mailbox_ok") is False
+        else "Current"
+    )
+    account = mail.public_account()
+    sync_status = (
+        "Disconnected"
+        if not account
+        else "Paused"
+        if account.get("paused")
+        else "Needs attention"
+        if account.get("error")
+        else "Overdue"
+        if account.get("next", 0) and current.timestamp() > account["next"] + ttl * 60
+        else "Current"
+        if account.get("last")
+        else "Waiting for first sync"
+    )
+    with db.engine.connect() as c:
+        delivery_review = c.scalar(
+            select(func.count())
+            .select_from(outbox)
+            .where(
+                (outbox.c.status == "Check delivery")
+                | (
+                    (outbox.c.status == "Sending")
+                    & (
+                        outbox.c.info["acted"].as_string()
+                        < (current - timedelta(minutes=2)).isoformat()
+                    )
+                )
+            )
+        )
+    return dict(
+        database="Connected",
+        automation=state,
+        worker_status=status,
+        worker_mode=mode,
+        mailbox_status=sync_status,
+        mailbox_last=account.get("last"),
+        report_check=vault.read("reportCheck", {}),
+        delivery_review=delivery_review,
+    )
+
+
 def poll(stop):
     while not stop.wait(30):
-        run_tick()
+        reports_ok = run_tick()
+        try:
+            heartbeat("local", reports_ok)
+        except Exception:  # noqa: BLE001 - storage may be unavailable
+            logging.getLogger("uvicorn.error").warning(
+                "Could not save automation heartbeat"
+            )

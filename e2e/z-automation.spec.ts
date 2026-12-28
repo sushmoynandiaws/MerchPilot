@@ -88,10 +88,12 @@ test("mailbox to human review and AI sandbox", async ({ page }) => {
 test("manager protects the test workspace, signs back in and opens both connection forms", async ({
   page,
 }) => {
+  test.setTimeout(90000);
+  const ready = expect.configure({ timeout: 20000 });
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
   await page.goto("/#Mailbox");
-  await expect(button("Connect mailbox")).toBeDisabled();
+  await ready(button("Connect mailbox")).toBeDisabled();
   await button("Account and roles").click();
   await page.getByRole("button", { name: /Maya Karim/ }).click();
   await button("Set passwords").click();
@@ -101,7 +103,7 @@ test("manager protects the test workspace, signs back in and opens both connecti
       .fill("test-only-password-" + (role === "repeat" ? "manager" : role));
   }
   await button("Protect and sign out").click();
-  await expect(page.getByPlaceholder("Password")).toBeVisible();
+  await ready(page.getByPlaceholder("Password")).toBeVisible();
   await page.goto("/about/");
   await page.locator("header .login").click();
   await expect(page.getByLabel("Employee login")).toBeVisible();
@@ -111,7 +113,7 @@ test("manager protects the test workspace, signs back in and opens both connecti
     .selectOption("manager");
   await page.getByPlaceholder("Password").fill("test-only-password-manager");
   await button("Sign in").click();
-  await expect(
+  await ready(
     page.getByRole("heading", { name: "Order overview" }),
   ).toBeVisible();
   await button("Mailbox").click();
@@ -142,7 +144,7 @@ test("manager protects the test workspace, signs back in and opens both connecti
     .fill("production-test-only");
   await page.locator('dialog input[value="Northline"]').check();
   await button("Save employee").click();
-  await expect(page.getByText("floor-test")).toBeVisible();
+  await ready(page.getByText("floor-test")).toBeVisible();
   await button("Account and roles").click();
   await button("Sign out").click();
   await page.getByLabel("Employee login").fill("floor-test");

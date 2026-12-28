@@ -33,7 +33,14 @@ def scheduled():
         if not c.scalar(text("select pg_try_advisory_xact_lock(413506711)")):
             return {"busy": True}
         reports_ok = digest.run_tick()
-        result = mail.sync()
+        try:
+            result = mail.sync()
+        except Exception:
+            digest.heartbeat("scheduled", reports_ok, False)
+            raise
+        digest.heartbeat(
+            "scheduled", reports_ok, not bool(result.get("error")) if result else None
+        )
         vault.save("lastScheduledCheck", now())
     return {"ok": reports_ok, "checked": bool(result)}
 

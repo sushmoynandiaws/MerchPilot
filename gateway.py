@@ -2,6 +2,7 @@
 
 import ipaddress
 import json
+import logging
 import math
 import os
 import re
@@ -15,7 +16,8 @@ from urllib.parse import urlsplit
 
 import httpx
 from pydantic import Field, SecretStr
-from sqlalchemy import JSON, Column, Integer, Table, func, select
+from sqlalchemy import JSON, Column, Integer, String, Table, func, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy import text as text_sql
 
 import store
@@ -27,6 +29,16 @@ activity = Table(
     store.meta,
     Column("id", Integer, primary_key=True),
     Column("info", JSON),
+)
+requests = Table(
+    "gateway_requests",
+    store.meta,
+    Column("id", Integer, primary_key=True),
+    Column("at", String, index=True, nullable=False),
+    Column("purpose", String, nullable=False),
+    Column("outcome", String, nullable=False),
+    Column("ms", Integer, nullable=False),
+    Column("attempts", Integer, nullable=False),
 )
 BASES = {
     "OpenAI": "https://api.openai.com/v1",
@@ -186,6 +198,7 @@ def public(days=1, manager=False):
     return {
         **conf,
         "activity": recent,
+        "monitoring": monitoring(days),
         "totals": [dict(row) for row in totals],
         "days": days,
         "attemptsLast24Hours": charged_attempts,
@@ -620,7 +633,47 @@ def set_policy(p):
         persist(cfg)
 
 
-def route(text, purpose="documents", skip=False, trace=None, images=None):
+def monitoring(days):
+    with store.engine.connect() as c:
+        rows = (
+            c.execute(
+                select(requests)
+                .where(requests.c.at >= cutoff(days))
+                .order_by(requests.c.id.desc())
+                .limit(5001)
+            )
+            .mappings()
+            .all()
+        )
+    by_purpose = {}
+    samples = {}
+
+    for row in rows[:5000]:
+        purpose = row["purpose"]
+        stats = by_purpose.setdefault(
+            purpose,
+            dict(
+                purpose=purpose,
+                requests=0,
+                primary=0,
+                fallback=0,
+                unavailable=0,
+                busy=0,
+                limited=0,
+                attempts=0,
+            ),
+        )
+        stats["requests"] += 1
+        stats[row["outcome"]] += 1
+        stats["attempts"] += row["attempts"]
+        samples.setdefault(purpose, []).append(row["ms"])
+    for key, sample in samples.items():
+        ordered = sorted(sample)
+        by_purpose[key]["p95_ms"] = ordered[math.ceil(0.95 * len(ordered)) - 1]
+    return dict(sampled=len(rows) > 5000, rows=list(by_purpose.values()))
+
+
+def _route(text, purpose="documents", skip=False, trace=None, images=None):
     cfg = config()
     if (
         purpose not in ("sandbox", "benchmark")
@@ -663,6 +716,41 @@ def route(text, purpose="documents", skip=False, trace=None, images=None):
         return {}, "Providers unavailable"
     finally:
         capacity.release()
+
+
+def route(text, purpose="documents", skip=False, trace=None, images=None):
+    started = time.monotonic()
+    trace = [] if trace is None else trace
+    first = len(trace)
+    output, mode = _route(text, purpose, skip, trace, images)
+    if mode and purpose not in ("benchmark", "sandbox"):
+        outcome = (
+            "fallback"
+            if output and mode.endswith(" · backup")
+            else "primary"
+            if output
+            else "busy"
+            if mode == "Gateway busy"
+            else "limited"
+            if "limit reached" in mode or "budget reached" in mode
+            else "unavailable"
+        )
+        try:
+            with store.engine.begin() as c:
+                row = c.execute(
+                    requests.insert().values(
+                        at=now(),
+                        purpose=purpose,
+                        outcome=outcome,
+                        ms=round((time.monotonic() - started) * 1000),
+                        attempts=sum(not x.get("skipped") for x in trace[first:]),
+                    )
+                )
+                if row.inserted_primary_key[0] % 100 == 1:
+                    c.execute(requests.delete().where(requests.c.at < cutoff(90)))
+        except SQLAlchemyError:
+            logging.getLogger(__name__).warning("Could not save AI request monitoring")
+    return output, mode
 
 
 class Benchmark(Model):

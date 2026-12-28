@@ -82,6 +82,17 @@ def save(name, value):
         )
 
 
+@contextmanager
+def locked_setting(name):
+    with mutex, store.engine.begin() as conn:
+        insert = pg_insert if conn.dialect.name == "postgresql" else sqlite_insert
+        conn.execute(
+            insert(config).values(name=name, value={}).on_conflict_do_nothing()
+        )
+        query = select(config.c.value).where(config.c.name == name).with_for_update()
+        yield conn, conn.scalar(query)
+
+
 def cipher():
     key = os.getenv("ERP_VAULT_KEY")
     if not key:

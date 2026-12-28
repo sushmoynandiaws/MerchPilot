@@ -92,6 +92,8 @@ Leaving every buyer unchecked grants access to all buyers. Select named buyers t
 
 In a protected account choose **Security → Set up two-factor login**. Enter the displayed private setup key into an authenticator app as a six-digit time-based account with a 30-second period. Store the key securely and confirm with the current code. Sign in with a fresh code. A manager can reset an employee's authenticator. Keep an offline recovery copy of the manager's setup key because there is no self-service manager reset.
 
+**Security → Operations** shows recent failed sign-ins and account-level rate limits, mailbox and scheduler status, and sends that need reconciliation. The workspace and partner portal each allow eight attempts per account and connection address in a five-minute window shared by all backend instances. The table shows activity that needs review after five failures or a rate limit. It lists up to 100 accounts with recent failures. Two-factor sign-in accepts a code at most once across instances.
+
 **Security → Activity** records login, writes, protected workspace reads, email detail access, report downloads, scheduling and delivery outcomes. Search for an employee name or `xlsx`. Order history stores change details. The activity table is local to the database and is not a tamper-proof audit service. Before handling confidential data, review access and retention, use HTTPS, isolate document processing and verify database and vault restoration.
 
 Implementation references include [PyOTP](https://pyauth.github.io/pyotp/), [openpyxl](https://openpyxl.readthedocs.io/en/stable/) and [Python SMTP](https://docs.python.org/3/library/smtplib.html).

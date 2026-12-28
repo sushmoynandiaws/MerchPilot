@@ -274,6 +274,63 @@ export function Gateway(
           )}
         </div>
       </div>
+      <section className="card pad stack" aria-label="AI request monitoring">
+        <div className="between">
+          <h2>AI request monitoring</h2>
+          <small>{period(days)}</small>
+        </div>
+        {s.monitoring?.sampled && (
+          <p>Showing the most recent 5,000 requests in this period.</p>
+        )}
+        {s.monitoring?.rows?.length ? (
+          <div className="scroll">
+            <table>
+              <thead>
+                <tr>
+                  {[
+                    "Workflow",
+                    "Requests",
+                    "Primary",
+                    "Fallback",
+                    "Unavailable",
+                    "Busy",
+                    "Limited",
+                    "Provider attempts",
+                    "P95 latency",
+                  ].map((k) => (
+                    <th key={k}>{k}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {s.monitoring.rows.map((x: Values) => (
+                  <tr key={x.purpose}>
+                    <th scope="row">{x.purpose}</th>
+                    {[
+                      "requests",
+                      "primary",
+                      "fallback",
+                      "unavailable",
+                      "busy",
+                      "limited",
+                      "attempts",
+                    ].map((k) => (
+                      <td key={k}>{x[k]}</td>
+                    ))}
+                    <td>{ms(x.p95_ms)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <Empty>No workflow requests in this period.</Empty>
+        )}
+        <small>
+          Counts one request across primary and backup routes. Provider tests
+          appear in the activity log.
+        </small>
+      </section>
       <div className="gw-stats">
         <article className="card">
           <div className="gw-caption">

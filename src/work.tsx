@@ -1717,7 +1717,11 @@ function Outbox({ p, rows }: { p: Panel; rows: Values[] }) {
   const [selected, pick] = useState<number>();
   const v = rows.find((x) => x.id === selected);
   const [filter, choose] = useState(
-    location.hash.endsWith("/drafts") ? "Pending" : "All",
+    location.hash.endsWith("/delivery-review")
+      ? "Needs reconciliation"
+      : location.hash.endsWith("/drafts")
+        ? "Pending"
+        : "All",
   );
   const sendable = manager && !id.demo && w.smtp;
   return (
@@ -1737,6 +1741,7 @@ function Outbox({ p, rows }: { p: Panel; rows: Values[] }) {
             "Dismissed",
             "Check delivery",
             "Sending",
+            "Needs reconciliation",
           ].map((x) => (
             <option key={x}>{x}</option>
           ))}
@@ -1747,7 +1752,15 @@ function Outbox({ p, rows }: { p: Panel; rows: Values[] }) {
         empty="No drafts here. Create one to start a review."
       >
         {rows
-          .filter((x) => filter === "All" || filter === x.status)
+          .filter(
+            (x) =>
+              filter === "All" ||
+              filter === x.status ||
+              (filter === "Needs reconciliation" &&
+                (x.status === "Check delivery" ||
+                  (x.status === "Sending" &&
+                    Date.now() - Date.parse(x.acted) > 120000))),
+          )
           .map((x) => (
             <tr key={x.id}>
               <td className="wrap">
@@ -1917,7 +1930,7 @@ function Outbox({ p, rows }: { p: Panel; rows: Values[] }) {
 function Follow(p: Panel) {
   const { w, d, dialog, title, Modal, run, busy, save, can } = p;
   const [tab, change] = useState(
-      location.hash.endsWith("/drafts")
+      /\/(drafts|delivery-review)$/.test(location.hash)
         ? "Email drafts"
         : /\/(reminders|replies)$/.test(location.hash)
           ? "Reply tracking"
@@ -2769,7 +2782,14 @@ function Reports(p: Panel) {
 }
 function Security(p: Panel) {
   const { w, d, id, manager, run, busy, dialog, title, Modal, save } = p;
-  const [tab, change] = useState("Account"),
+  const [tab, change] = useState(
+      manager && location.hash.endsWith("/operations")
+        ? "Operations"
+        : "Account",
+    ),
+    [signIns, setSignIns] = useState<Values[]>([]),
+    [health, setHealth] = useState<Values>(),
+    [updated, refreshHealth] = useState(0),
     [people, staff] = useState<Values[]>([]),
     [events, list] = useState<Values[]>([]),
     [v, pick] = useState<Values>({}),
@@ -2816,6 +2836,23 @@ function Security(p: Panel) {
       clearTimeout(t);
     };
   }, [w, tab, q, skip]);
+  useEffect(() => {
+    if (!manager || tab !== "Operations") return;
+    let active = true;
+    run(async () => {
+      const [health, review] = await Promise.all([
+        api("system-health"),
+        api("security/review"),
+      ]);
+      if (active) {
+        setHealth(health);
+        setSignIns(review.login);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [manager, tab, updated]);
   const edit = (r: Values = {}) => {
     pick(r);
     dialog(r.login ? "Edit employee" : "New employee");
@@ -2824,10 +2861,93 @@ function Security(p: Panel) {
     <>
       {manager && (
         <Tabs
-          options={["Account", "Employees", "Activity"]}
+          options={["Account", "Employees", "Activity", "Operations"]}
           value={tab}
           change={change}
         />
+      )}
+      {tab === "Operations" && manager && (
+        <>
+          <section className="card pad stack" aria-label="System health">
+            <div className="between">
+              <h2>System health</h2>
+              <button
+                disabled={busy}
+                onClick={() => refreshHealth(updated + 1)}
+              >
+                Refresh health
+              </button>
+            </div>
+            {health && (
+              <>
+                <div className="row wrap-row">
+                  <Badge text={"Database · " + health.database} tone="green" />
+                  <Badge
+                    text={health.worker_mode + " · " + health.worker_status}
+                    tone={health.worker_status === "Current" ? "green" : "gold"}
+                  />
+                  <Badge
+                    text={"Mailbox · " + health.mailbox_status}
+                    tone={
+                      health.mailbox_status === "Current" ? "green" : "gold"
+                    }
+                  />
+                </div>
+                <small>
+                  Automation checked{" "}
+                  {health.automation.at ? timestamp(health.automation.at) : "—"}{" "}
+                  · Last mailbox sync{" "}
+                  {health.mailbox_last ? timestamp(health.mailbox_last) : "—"}
+                </small>
+                {health.report_check?.error && (
+                  <p role="alert">{health.report_check.error}</p>
+                )}
+                <div className="row wrap-row">
+                  <button onClick={() => p.go("Report automation")}>
+                    Report automation
+                  </button>
+                  <button onClick={() => p.go("Follow-ups/delivery-review")}>
+                    {health.delivery_review} deliveries to reconcile
+                  </button>
+                  <button onClick={() => p.go("AI gateway")}>
+                    AI request monitoring
+                  </button>
+                </div>
+              </>
+            )}
+          </section>
+          <section className="card">
+            <div className="heading">
+              <h2>Sign-in review · last 24 hours</h2>
+            </div>
+            <Table
+              heads={[
+                "Account",
+                "Failed",
+                "Rate limited",
+                "Latest attempt",
+                "Review",
+              ]}
+              empty="No failed sign-ins in the last 24 hours."
+            >
+              {signIns.map((row) => (
+                <tr key={row.actor}>
+                  <td>{row.actor}</td>
+                  <td>{row.failed}</td>
+                  <td>{row.limited}</td>
+                  <td>{timestamp(row.last)}</td>
+                  <td>
+                    {row.needs_review ? (
+                      <Badge text="Review" tone="gold" />
+                    ) : (
+                      "—"
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </Table>
+          </section>
+        </>
       )}
       {id.demo && (
         <section className="card pad stack">

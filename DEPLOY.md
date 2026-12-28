@@ -28,6 +28,17 @@ The HTTPS destination in vercel.json points to the Neon Function. After a deploy
 
 ## Access and recovery
 
+### Backup and restore rehearsal
+
+Use the SQLite backup command for local workspaces. It takes an online snapshot, restores a disposable copy, and checks that copy before keeping the snapshot.
+
+```powershell
+.\.venv\Scripts\python.exe backup_workspace.py --source merchtrack.db
+.\.venv\Scripts\python.exe backup_workspace.py --verify .private/backups/<snapshot>.db
+```
+
+Schedule the first command in your host scheduler if the workspace needs regular snapshots. Use a private destination with restricted access and retain the vault key separately. For Neon, use the project's recovery facilities and test recovery in a separate branch. The local command covers SQLite data, so object attachments and vault credentials need their own recovery procedure. Use **Security → Operations** to check the scheduler heartbeat, mailbox and uncertain deliveries.
+
 The installed local copy uses SQLite with the training records removed. Its backup is .private/pre-cleanup.db. The local and Neon workspaces use separate credentials in .private/local-login.txt and .private/cloud-login.txt respectively. Leave Employee login blank, select the role and supply that role's password. Store them in a password manager. Do not commit or upload these files. Configure named accounts and two-factor authentication before processing real client data. Preserve the .private directory securely, especially the vault key.
 
 For a clean checkout without any provisioned credentials, use python tenants.py create company-slug and then python tenants.py serve company-slug. The existing Windows installation already has credentials. The training tour and automated test fixtures do not seed the protected database. Tests must use disposable SQLite databases. Never point tests or reset scripts at Neon.

@@ -77,6 +77,11 @@ Create a label or folder named **MerchPilot** in the email account first. Add a 
 - Open **Procurement → Supplier performance** to compare purchase lines due in the selected period. On time in full means the accepted receipts reached the PO quantity by the due date. Record the rejected quantity at receiving to track quality separately. A fully rejected delivery uses zero accepted quantity and a positive rejected quantity. Vendor price is shown per material, unit and currency.
 - Open **Delivery prediction** from an order, Shipment Management or BI Dashboard. The forecast uses the last 14 completed calendar days of observed packing, the current T&A plan, outstanding bookings and order holds. A minimum of three days with recorded packing is required for a pace-based forecast. Consignment ETA is shown separately from projected dispatch. Daily Briefing and Copilot use the same forecast.
 
+## Phase 5 — operations and AI monitoring
+
+- **AI Gateway → AI request monitoring** counts completed workflow calls through primary and backup routes. It reports fallback use, unavailable providers, congestion, budget limits, provider attempts and end-to-end P95 latency. The range follows the gateway’s activity filter. Each view uses up to 5,000 recent calls, and older monitoring data is pruned after 90 days. Monitoring stores workflow and timing metadata. Prompts, results and credentials stay out of these counters. Provider tests remain in the existing activity log.
+- **Security → Operations** shows login patterns that need review, the last automation check, mailbox status and deliveries to reconcile. A local worker heartbeat becomes stale after 10 minutes. The hosted scheduler runs every 30 minutes and its heartbeat becomes stale after 75 minutes. Follow the linked workspace screens to investigate.
+
 ## Configure the AI gateway
 
 1. As Manager open **AI gateway → Add provider**. Select OpenAI or Gemini. Enter a provider API key in the app and choose **Load models**, or type a model ID. Use a model that can return JSON through the chat completions interface. See [OpenAI chat completions](https://platform.openai.com/docs/api-reference/chat/create) and [Gemini compatibility](https://ai.google.dev/gemini-api/docs/openai).
