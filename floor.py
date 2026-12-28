@@ -15,6 +15,7 @@ from sqlalchemy import JSON, Column, Index, Integer, String, Table, select
 
 import ledger
 import store as db
+import traceability
 from domain import Action, Model, Money, Qty, Short, factory_for, now, require, today
 
 records = Table(
@@ -50,6 +51,7 @@ class Bundle(Model):
     kind: Literal["Create bundle"]
     allocation: ID
     quantity: Qty
+    lay: ID | None = None
 
 
 class Scan(Model):
@@ -130,7 +132,8 @@ class Write(Model):
         | Attendance
         | Approve
         | Payroll
-        | Settlement,
+        | Settlement
+        | traceability.Lay,
         Field(discriminator="kind"),
     ]
 
@@ -212,11 +215,14 @@ def can_pay(user):
 
 def bundle_state(bundle, events):
     done = {row["stage"] for row in events if row["result"] == "Pass"}
+    qc = next((row for row in reversed(events) if row["stage"] == "Bundle QC"), {})
     return dict(
         bundle,
         barcode=f"MPB-{bundle['id']}",
         next=next((step for step in STEPS if step not in done), ""),
         events=events,
+        qc_hold=qc.get("result") == "Hold",
+        qc_revision=qc.get("id"),
     )
 
 
@@ -271,6 +277,8 @@ def payroll_totals(rows, allowance, deduction):
 def save(c, user, data):
     _, closed = ledger.lock(c)
     body = data.model_dump(mode="json", exclude={"kind"})
+    if isinstance(data, traceability.Lay):
+        return traceability.save_lay(c, user, data)
     if isinstance(data, Allocation):
         user.allow(can_plan(user))
         po, item, factory = subject(c, user, data.order, data.line)
@@ -310,6 +318,7 @@ def save(c, user, data):
             allocated + data.quantity <= job["quantity"],
             "Bundle exceeds the allocated pieces",
         )
+        traceability.check_bundle(c, job, data.quantity, data.lay)
         return append(c, user, "Bundle", job["id"], body)
 
     if isinstance(data, (Scan, Check)):
@@ -321,10 +330,17 @@ def save(c, user, data):
         job = get(c, "Allocation", bundle["allocation"])
         po, item, factory = subject(c, user, job["order"], job["line"])
         stage = "Bundle QC" if isinstance(data, Check) else data.stage
-        require(
-            bundle["next"] == stage,
-            "Bundle is at a different stage or already recorded",
-        )
+        if isinstance(data, Scan):
+            require(bundle["next"] == stage, "Bundle is at a different stage or already recorded")
+            require(not bundle["qc_hold"], "Bundle is on QC hold")
+        else:
+            require(bundle["next"] not in ("Cutting", "Sewing") and (
+                bundle["next"] == stage or bundle["qc_hold"] or data.result == "Hold"
+            ), "Record sewing before QC and reopen only when needed")
+        if bundle.get("lay") and (isinstance(data, Scan) or data.result == "Pass"):
+            lay = get(c, "Cutting lay", bundle["lay"])
+            require(not traceability.held_rolls(lay, traceability.roll_quality(c)),
+                    "Bundle uses a QC-held fabric roll")
         require(
             isinstance(data, Check)
             and data.result == "Hold"
@@ -596,6 +612,10 @@ def view(c, user, order, line, month):
         output = Counter()
         minutes = Counter()
         jobs = history(c, "Allocation", scope(order, line))
+        lays = traceability.lays(c, order, line)
+        quality = traceability.roll_quality(c) if lays else {}
+        lay_by_id = {lay["id"]: lay for lay in lays}
+        result["lays"] = [dict(lay, held_rolls=traceability.held_rolls(lay, quality)) for lay in lays]
         by_job = groups(c, ("Bundle",), [job["id"] for job in jobs])
         events = groups(
             c, ("Bundle event",), [b["id"] for batch in by_job.values() for b in batch]
@@ -606,6 +626,10 @@ def view(c, user, order, line, month):
                 for bundle in by_job[job["id"]]
             ]
             for bundle in bundles:
+                if bundle.get("lay"):
+                    lay = lay_by_id[bundle["lay"]]
+                    bundle.update(lay_reference=lay["reference"], shade_lot=lay["shade_lot"],
+                                  held_rolls=traceability.held_rolls(lay, quality))
                 for event in bundle["events"]:
                     if event.get("worker") and event["day"].startswith(month):
                         key = event["worker"], event["work_line"], event["stage"]
@@ -660,6 +684,7 @@ def bundle_context(c, user, ident):
 
 def label(c, user, ident, stock):
     bundle, job, po, factory = bundle_context(c, user, ident)
+    lay = get(c, "Cutting lay", bundle["lay"]) if bundle.get("lay") else None
     barcode = f"MPB-{ident}"
     buffer = BytesIO()
     width, height = LABEL_SIZES[stock]
@@ -668,7 +693,8 @@ def label(c, user, ident, stock):
     pdf.setViewerPreference("PrintScaling", "None")
     margin = 3 * mm
     for offset, value in enumerate((
-        po["ref"], factory, f"{job['work_line']} / {job['size']} / {bundle['quantity']} pcs",
+        po["ref"], f"{lay['reference']} / {lay['shade_lot']}" if lay else factory,
+        f"{job['work_line']} / {job['size']} / {bundle['quantity']} pcs",
     )):
         font = "Helvetica-Bold" if offset == 0 else "Helvetica"
         size = 9 if offset == 0 else 8

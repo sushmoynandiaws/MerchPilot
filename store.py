@@ -636,7 +636,8 @@ def split_order(c, oid, data, actor):
             for entry in merch.history(c, f"O{oid}-{index}")
         )
         require(
-            not any(line["counts"].values()) and not line.get("floor_managed") and not has_commitment,
+            not any(line["counts"].values()) and not line.get("floor_managed")
+            and not line.get("lay_sizes") and not has_commitment,
             f"{name} has production, QC, shipment, procurement or commercial records. Keep its allocation unchanged.",
         )
 
@@ -693,14 +694,14 @@ def split_order(c, oid, data, actor):
     log(c, oid, row.version + 1, actor, "factory split", data.reason, before, after, first)
 
 
-def save_floor_allocation(c, row, oid, line, actor, allocation):
+def save_floor_allocation(c, row, oid, line, actor, allocation, *, event="floor allocation"):
     updated = c.execute(
         update(orders).where(orders.c.id == oid, orders.c.version == row.version)
         .values(version=row.version + 1, body=row.body)
     )
     if updated.rowcount != 1:
         raise RuntimeError("Order changed. Refresh before allocating.")
-    log(c, oid, row.version + 1, actor, "floor allocation", allocation["work_line"], {}, allocation, line)
+    log(c, oid, row.version + 1, actor, event, allocation["work_line"], {}, allocation, line)
 
 
 def change(c, oid, a, role, *, from_floor=False):
@@ -725,7 +726,7 @@ def change(c, oid, a, role, *, from_floor=False):
     if a.line >= len(o["lines"]):
         raise ValueError("Unknown line")
     l = o["lines"][a.line]
-    if a.action == "production" and l.get("floor_managed"):
+    if a.action == "production" and (l.get("floor_managed") or l.get("lay_sizes")):
         require(from_floor, "Record production for this allocation via Factory floor barcode scans")
 
     def state():
@@ -753,6 +754,11 @@ def change(c, oid, a, role, *, from_floor=False):
     old = state()
     actor = getattr(role, "actor", ROLES[role])
     apply(o, a, actor)
+    if a.action == "approve" and l.get("lay_sizes"):
+        require(
+            all(qty <= l["confirmed"].get("sizes", {}).get(size, 0) for size, qty in l["lay_sizes"].items()),
+            "The revised sizes are below the pieces already assigned to cutting lays",
+        )
     if a.action == "approve" and l.get("floor_managed"):
         reserved = l["floor_sizes"]
         approved = l["confirmed"]

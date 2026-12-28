@@ -108,6 +108,10 @@ Open **Factory floor** from the Production tab of an approved order line. A mana
 
 Start bundle tracking before entering cutting counts on a new allocation. Once allocated, the order's production counters are driven by bundle scans. Keep order and size commitments at or above the pieces allocated to the floor.
 
+For fabric traceability, issue inspected rolls to the factory allocation in **Procurement**. In **Factory floor → Traceability**, save a cutting lay before creating bundles. Record cut pieces by size and fabric consumed from each issue. Use one fabric and supplier shade lot per lay. Select the lay on each new bundle.
+
+In the consignment's **Export documents**, link packed bundle barcodes and piece counts by carton. The saved links follow the packing list. A roll or bundle hold identifies the affected cartons and blocks release for that consignment. After clearing a hold, Commercial reviews and signs off again. Search by roll ID, barcode or shade lot under **Find affected cartons**, including cartons already dispatched. Existing allocations with production or packing can finish through their original workflow.
+
 The manager registers operators, supplies approved BDT hourly rates and approves daily attendance. Finance posts payroll from the approved timecards and individually records payment or reverses an unpaid posting. The ledger records wages expense, net wages payable and any approved deductions payable. Payroll remains a company expense. The recorded work minutes used for productivity do not change paid attendance minutes.
 
 Use company-approved pay rates, attendance and overtime rules, allowances and deductions. The payroll register records approved inputs and accounting events. It does not initiate payments or file statutory returns.

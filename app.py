@@ -47,6 +47,7 @@ import portal
 import reports
 import saas
 import store as db
+import traceability
 import vault
 from domain import (
     LABEL,
@@ -453,6 +454,7 @@ def workspace(c, user, orders, masters=None):
         r["revision"]
         for r in workspace_rows
         if (r["kind"] in advanced.PROC and user.full) or r.get("order") in ids
+        or r["kind"] == "Fabric roll QC"
     ]
     merch_versions = []
     carrier_versions = []
@@ -1339,6 +1341,20 @@ def factory_floor_find_bundle(barcode: str, user=current_user):
     with db.workspace_engine().connect() as c:
         _, job, _, _ = floor.bundle_context(c, user, int(barcode[4:]))
     return {"order": job["order"], "line": job["line"]}
+
+
+@app.get("/api/factory-floor/rolls")
+def cutting_rolls(order: int, line: int = 0, user=current_user):
+    with db.workspace_engine().connect() as c:
+        floor.subject(c, user, order, line)
+        return {"rolls": traceability.inputs(c, order, line)}
+
+
+@app.get("/api/factory-floor/impact")
+def fabric_impact(query: str, user=current_user):
+    require(0 < len(query.strip()) <= 90, "Enter a roll ID, barcode or shade lot")
+    with db.workspace_engine().connect() as c:
+        return {"cartons": traceability.impact(c, user, query.strip())}
 
 
 @app.get("/api/factory-floor/labels/{ident}")

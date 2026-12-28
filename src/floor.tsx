@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, apiURL, factoryName, fmt, type Data, type Values } from "./data";
+import { CuttingLays, FabricImpact } from "./traceability";
 
 const stages = ["Cutting", "Sewing", "Finishing", "Packing"];
 const number = (form: FormData, key: string) => Number(form.get(key));
 const text = (form: FormData, key: string) => String(form.get(key) ?? "");
 
-export function FactoryFloor({ d, initial, reload }: {
+export function FactoryFloor({ d, initial, reload, go }: {
   d: Data;
   initial: string;
   reload: () => Promise<unknown>;
+  go: (path: string) => void;
 }) {
   const refs = d.orders.flatMap(po => po.lines.map((line, i) => ({
     key: po.id + "-" + i, po, line, i, factory: factoryName(po, line),
@@ -97,6 +99,7 @@ export function FactoryFloor({ d, initial, reload }: {
   const workers = data.workers as Values[];
   const access = data.access;
   const jobs = data.allocations as Values[];
+  const lays = (data.lays || []) as Values[];
   const bundles: Values[] = jobs.flatMap(job => (job.bundles as Values[]).map(bundle => ({
     ...bundle, workLine: job.work_line, size: job.size,
   })));
@@ -111,7 +114,7 @@ export function FactoryFloor({ d, initial, reload }: {
   const factoryWorkers = workers.filter(worker => worker.factory === ref?.factory);
   return <div className="stack merch">
     <div className="row wrap-row">
-      {["Bundles", "Productivity", ...(access.hr ? ["Attendance"] : []),
+      {["Bundles", "Traceability", "Productivity", ...(access.hr ? ["Attendance"] : []),
         ...(access.manager || access.finance ? ["Payroll"] : [])].map(name =>
         <button key={name} className={panel === name ? "primary" : ""} onClick={() => setPanel(name)}>{name}</button>
       )}
@@ -120,7 +123,7 @@ export function FactoryFloor({ d, initial, reload }: {
     </div>
     <div role="status">{notice}</div>
     {error && <p role="alert">{error}</p>}
-    {(panel === "Bundles" || panel === "Productivity") &&
+    {["Bundles", "Traceability", "Productivity"].includes(panel) &&
       <label>Factory order line
         <select value={key} disabled={busy} onChange={event => {
           setData(undefined); setBarcode(""); setScanText(""); fail(""); select(event.target.value);
@@ -132,10 +135,17 @@ export function FactoryFloor({ d, initial, reload }: {
         </select>
       </label>
     }
-    {panel !== "Bundles" && <label>Reporting month
+    {panel !== "Bundles" && panel !== "Traceability" && <label>Reporting month
       <input type="month" value={month} max={d.today.slice(0, 7)}
         onChange={event => { if (event.target.value) setMonth(event.target.value); }} />
     </label>}
+    {panel === "Traceability" && <>
+      {ref && <CuttingLays key={key} order={ref.po.id} line={ref.i}
+        sizes={Object.keys(ref.line.confirmed.sizes || {})} records={lays}
+        version={d.revision} canPlan={access.plan} busy={busy} save={send} />}
+      <FabricImpact open={row => go(d.masked ? "Orders/" + row.order + "/" + row.line + "/Production" :
+        "Shipment Management/documents/" + row.order + "-" + row.line + "/" + row.booking)} />
+    </>}
     {panel === "Bundles" && ref && <>
       {ref.line.productionHold && <p role="status">{ref.line.productionHold}</p>}
       {access.plan && <form className="card sheet stack" onSubmit={submit(form => ({
@@ -176,7 +186,13 @@ export function FactoryFloor({ d, initial, reload }: {
             <p>{fmt(remaining)} pcs available to bundle</p>
             {access.plan && remaining > 0 && <form className="row wrap-row" onSubmit={submit(form => ({
               kind: "Create bundle", allocation: job.id, quantity: number(form, "qty"),
+              lay: number(form, "lay") || null,
             }))}>
+              {lays.length > 0 && <label>Cutting lay<select name="lay" defaultValue="" required>
+                <option value="">Select a lay</option>
+                {lays.filter(lay => lay.sizes[job.size] && !lay.held_rolls.length).map(lay =>
+                  <option key={lay.id} value={lay.id}>{lay.reference} · {lay.shade_lot}</option>)}
+              </select></label>}
               <label>Bundle pieces <input name="qty" type="number" min={1} max={remaining} required /></label>
               <button disabled={busy || !!ref.line.productionHold}>Create bundle</button>
             </form>}
@@ -186,7 +202,8 @@ export function FactoryFloor({ d, initial, reload }: {
               <tr key={bundle.id}>
                 <td><button onClick={() => setBarcode(bundle.barcode)}>{bundle.barcode}</button></td>
                 <td>{bundle.quantity}</td>
-                <td>{bundle.events.at(-1)?.result === "Hold" ? "QC hold" : bundle.next || "Packed"}</td>
+                <td>{bundle.qc_hold || bundle.held_rolls?.length ? "QC hold" : bundle.next || "Packed"}
+                  {bundle.lay_reference && <small> · {bundle.lay_reference} / {bundle.shade_lot}</small>}</td>
                 <td><div className="row wrap-row">
                   <a className="btn" href={apiURL("factory-floor/labels/" + bundle.id +
                     "?stock=" + stock + "&preview=true")} target="_blank" rel="noopener">Print label</a>
@@ -216,12 +233,16 @@ export function FactoryFloor({ d, initial, reload }: {
           }))}>
             <label>Operator<select name="worker" defaultValue="" required><option value="">Select operator</option>{workerOptions(factoryWorkers)}</select></label>
             <label>Work minutes<input name="minutes" type="number" min={1} max={1440} required /></label>
-            <button className="primary" disabled={busy || !!ref.line.productionHold}>Record {current.next}</button>
+            <button className="primary" disabled={busy || !!ref.line.productionHold ||
+              current.qc_hold || !!current.held_rolls?.length}>Record {current.next}</button>
           </form>}
-          {access.qa && current.next === "Bundle QC" && <form key={current.barcode} className="row wrap-row" onSubmit={submit(form => ({
+          {!!current.held_rolls?.length && <p role="status">Fabric QC hold · {current.held_rolls.join(", ")}</p>}
+          {access.qa && !["Cutting", "Sewing"].includes(current.next) && <form key={current.barcode + current.qc_revision} className="row wrap-row" onSubmit={submit(form => ({
             kind: "Bundle QC", barcode: current.barcode, result: text(form, "result"), note: text(form, "note"),
           }))}>
-            <label>QC result<select name="result"><option>Pass</option><option>Hold</option></select></label>
+            <label>QC result<select name="result">
+              {(current.next === "Bundle QC" || current.qc_hold) && <option>Pass</option>}<option>Hold</option>
+            </select></label>
             <label>Inspection note<input name="note" required maxLength={90} /></label>
             <button className="primary" disabled={busy}>Save bundle QC</button>
           </form>}

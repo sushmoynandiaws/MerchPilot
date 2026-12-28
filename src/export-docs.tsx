@@ -12,6 +12,7 @@ type Carton = {
   marks: string;
   dimensions_cm: string;
 };
+type BundleLink = { carton: number; bundle: number; pieces: number };
 
 const emptyCarton = (first = 1): Carton => ({
   first, last: first, sizes: {}, net_kg: "", gross_kg: "", marks: "", dimensions_cm: "",
@@ -38,6 +39,28 @@ function PackingForm({ data, save, busy, today }: {
 }) {
   const pack = data.pack || {};
   const [cartons, setCartons] = useState<Carton[]>(pack.cartons || [emptyCarton()]);
+  const [links, setLinks] = useState<BundleLink[]>(pack.bundle_links || []);
+  const [linkError, setLinkError] = useState("");
+  const traced = !!data.trace?.required;
+  function addLink(form: HTMLFormElement) {
+    const fields = new FormData(form);
+    const carton = Number(fields.get("traceCarton"));
+    const barcode = String(fields.get("traceBarcode")).trim().toUpperCase().replace(/^\]C0/, "");
+    const pieces = Number(fields.get("tracePieces"));
+    if (!Number.isSafeInteger(carton) || carton < 1 || !/^MPB-[1-9][0-9]{0,11}$/.test(barcode) ||
+        !Number.isSafeInteger(pieces) || pieces < 1) {
+      setLinkError("Enter a carton number, bundle barcode and positive piece count.");
+      return;
+    }
+    const bundle = Number(barcode.slice(4));
+    const existing = links.findIndex(row => row.carton === carton && row.bundle === bundle);
+    setLinks(existing < 0 ? [...links, { carton, bundle, pieces }] :
+      links.map((row, i) => i === existing ? { carton, bundle, pieces } : row));
+    setLinkError("");
+    const entry = form.elements.namedItem("traceBarcode") as HTMLInputElement;
+    entry.value = "";
+    entry.focus();
+  }
   const sizes = Object.keys(data.sizes);
   const total = cartons.reduce(
     (sum, row) => sum + Math.max(row.last - row.first + 1, 0) *
@@ -48,13 +71,16 @@ function PackingForm({ data, save, busy, today }: {
     setCartons((items) => items.map((item, i) => i === index ? { ...item, ...changes } : item));
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    for (const key of ["traceCarton", "traceBarcode", "tracePieces"]) fields.delete(key);
     save({
-      ...Object.fromEntries(new FormData(event.currentTarget)),
+      ...Object.fromEntries(fields),
       kind: "Export document pack",
       cartons: cartons.map((row) => ({
         ...row,
         sizes: Object.fromEntries(Object.entries(row.sizes).filter(([, quantity]) => quantity > 0)),
       })),
+      bundle_links: links,
     });
   };
   return (
@@ -122,7 +148,25 @@ function PackingForm({ data, save, busy, today }: {
         <button type="button" disabled={cartons.length >= 200}
           onClick={() => setCartons((items) => [...items, emptyCarton(items.at(-1)!.last + 1)])}>Add carton range</button>
       </div>
-      <button className="primary" disabled={busy || total !== data.booking.quantity || !sizes.length}>Save export documents</button>
+      {traced && <fieldset className="stack" disabled={!!data.dispatch || busy}>
+        <legend>Assign bundles to cartons</legend>
+        <div className="row wrap-row">
+          <label>Carton number<input name="traceCarton" type="number" min={1} /></label>
+          <label>Packed bundle barcode<input name="traceBarcode" maxLength={32} autoComplete="off"
+            onKeyDown={event => {
+              if (event.key === "Enter") { event.preventDefault(); if (event.currentTarget.form) addLink(event.currentTarget.form); }
+            }} /></label>
+          <label>Bundle pieces in carton<input name="tracePieces" type="number" min={1} /></label>
+          <button type="button" onClick={event => { if (event.currentTarget.form) addLink(event.currentTarget.form); }}>Add bundle link</button>
+        </div>
+        {linkError && <p role="alert">{linkError}</p>}
+        {links.map((row, i) => <div className="facts" key={row.carton + "/" + row.bundle}>
+          <span>Carton {row.carton} · MPB-{row.bundle} · {row.pieces} pcs</span>
+          <button type="button" onClick={() => setLinks(links.filter((_, index) => index !== i))}>Remove link</button>
+        </div>)}
+      </fieldset>}
+      <button className="primary" disabled={busy || total !== data.booking.quantity || !sizes.length ||
+        traced && links.reduce((sum, link) => sum + link.pieces, 0) !== total}>Save export documents</button>
     </form>
   );
 }
@@ -236,6 +280,20 @@ export function ExportDocs({ p, scopeKey, booking }: { p: Panel; scopeKey: strin
             <button disabled={busy} onClick={() => download("UD worksheet")}>UD worksheet XLSX</button>
           </div>}
         </section>
+        {data.trace?.required && <section className="card sheet stack">
+          <h3>Carton traceability</h3>
+          {data.trace.cartons.length === 0 && <p>Assign packed bundles to cartons in the packing list.</p>}
+          {data.trace.cartons.map((carton: Values) => <div className="facts" key={carton.number}>
+            <strong>Carton {carton.number} · {carton.held ? "QC hold" : "Clear"}</strong>
+            {carton.bundles.map((item: Values) => <span key={item.bundle}>
+              {item.barcode} · {item.pieces} pcs / {item.size} · {item.lay} · {item.shade_lot} · Rolls {item.rolls.join(", ")}
+              {item.held_rolls.length > 0 && " · Held rolls " + item.held_rolls.join(", ")}
+              {item.bundle_hold && " · Bundle hold"}
+            </span>)}
+          </div>)}
+          {data.dispatch && data.trace.cartons.some((carton: Values) => carton.held) &&
+            <p role="alert">Affected cartons are already dispatched.</p>}
+        </section>}
         <section className="card sheet stack">
           <h3>Mandatory shipment release checklist</h3>
           <p>{data.released ? "Commercial release signed off" : "Waiting for shipment release"}</p>
