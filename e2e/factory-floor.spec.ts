@@ -2,7 +2,8 @@ import { expect, test } from "@playwright/test";
 
 const floorTest = test.extend({ baseURL: "http://127.0.0.1:8136" });
 
-floorTest("factory bundles update PO-7801 production and approved attendance posts payroll", async ({ page }) => {
+floorTest("PO-7801 shifts, bundle rework, production and payroll stay in sync", async ({ page }) => {
+  test.setTimeout(60000);
   const login = async (role: string) => {
     const response = await page.request.post("/api/login", {
       data: { role, password: "" }, headers: { "X-MerchPilot": "1" },
@@ -12,6 +13,9 @@ floorTest("factory bundles update PO-7801 production and approved attendance pos
   await login("reviewer");
   const data = async () => (await page.request.get("/api/data")).json();
   const today = (await data()).today;
+  const previous = new Date(today + "T00:00:00Z");
+  previous.setUTCDate(previous.getUTCDate() - 1);
+  const yesterday = previous.toISOString().slice(0, 10);
   const order = async () => (await data()).orders.find((row: { id: number }) => row.id === 1);
   const update = async (action: string, values: Record<string, unknown>) => {
     const response = await page.request.post("/api/orders/1", {
@@ -56,6 +60,21 @@ floorTest("factory bundles update PO-7801 production and approved attendance pos
   await allocation.getByRole("combobox", { name: "Size", exact: true }).selectOption("M");
   await allocation.getByLabel("Allocated pieces").fill("200");
   await button("Allocate line").click();
+  await button("Shifts").click();
+  await page.getByLabel("Shift name").fill("Shift A");
+  await page.getByLabel("Shift start (Dhaka)").fill(yesterday + "T16:00");
+  await page.getByLabel("Shift end (Dhaka)").fill(today + "T00:00");
+  await page.getByLabel("Planned operators").fill("2");
+  await page.getByLabel("SMV per piece").fill("2");
+  await page.getByLabel("Target efficiency %").fill("80");
+  await button("Save shift plan").click();
+  await expect(page.getByText(/Target 336 pcs/)).toBeVisible();
+  await page.getByLabel("Downtime start (Dhaka)").fill(yesterday + "T17:00");
+  await page.getByLabel("Downtime end (Dhaka)").fill(yesterday + "T17:30");
+  await page.getByLabel("Stop note").fill("Machine reset");
+  await button("Log downtime").click();
+  await expect(page.getByText(/After downtime 312 pcs/)).toBeVisible();
+  await button("Bundles").click();
   await page.getByLabel("Bundle pieces").fill("100");
   await button("Create bundle").click();
   const bundle = page.getByRole("button", { name: /^MPB-/ });
@@ -94,16 +113,30 @@ floorTest("factory bundles update PO-7801 production and approved attendance pos
       await scan.press("Enter");
       await expect(page.getByRole("status").filter({ hasText: barcode + " opened" })).toBeVisible();
       await expect(button("Record Finishing")).toHaveCount(0);
+      await page.getByLabel("Defect").fill("Wrong care label");
+      await page.getByLabel("Pieces to rework").fill("12");
+      await page.getByLabel("Repair instructions").fill("Attach correct label");
+      await button("Open rework").click();
+      await page.getByLabel("Repair operator").selectOption({ label: "MP-01 · Test operator" });
+      await page.getByLabel("Repair minutes").fill("15");
+      await page.getByLabel("Repair details").fill("Replaced labels");
+      await button("Complete rework").click();
       await page.getByLabel("QC result").selectOption("Pass");
       await page.getByLabel("Inspection note").fill("Labels fixed");
-      await button("Save bundle QC").click();
+      await button("Save QA reinspection").click();
     }
     await page.getByRole("combobox", { name: "Operator", exact: true }).selectOption({ label: "MP-01 · Test operator" });
-    await page.getByLabel("Work minutes").fill("25");
+    if (stage === "Sewing") {
+      await page.getByLabel("Production shift").selectOption({ index: 1 });
+    }
+    await page.getByLabel("Work minutes").fill(stage === "Sewing" ? "200" : "25");
     await button("Record " + stage).click();
     await expect(button("Record " + stage)).toHaveCount(0);
   }
   expect((await order()).lines[0].counts.Packing).toBe(100);
+  await button("Shifts").click();
+  await expect(page.getByText(/Actual 100 pcs · Variance -236 pcs/)).toBeVisible();
+  await expect(page.getByText(/Downtime 30 min · Rework 12 pcs · QA cleared 12 pcs · Repair 15 min/)).toBeVisible();
   await button("Productivity").click();
   await expect(page.getByRole("row").filter({ hasText: "Packing" })).toContainText("240");
   await button("Payroll").click();
@@ -117,4 +150,11 @@ floorTest("factory bundles update PO-7801 production and approved attendance pos
   await page.getByRole("link", { name: "Open General Ledger" }).click();
   await button("Account journal").click();
   await expect(page.getByRole("row").filter({ hasText: "Payroll accrual" })).toHaveCount(2);
+  await page.goto("/#Reports");
+  await page.getByLabel("Period").selectOption("7");
+  await page.getByLabel("Report type").selectOption("Shift performance");
+  const shift = page.getByRole("row").filter({ hasText: "Shift A" });
+  for (const value of ["PO-7801", "336", "312", "100", "Machine", "12", "15"]) {
+    await expect(shift.getByRole("cell", { name: value, exact: true }).first()).toBeVisible();
+  }
 });

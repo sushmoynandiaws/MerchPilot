@@ -115,3 +115,10 @@ In the consignment's **Export documents**, link packed bundle barcodes and piece
 The manager registers operators, supplies approved BDT hourly rates and approves daily attendance. Finance posts payroll from the approved timecards and individually records payment or reverses an unpaid posting. The ledger records wages expense, net wages payable and any approved deductions payable. Payroll remains a company expense. The recorded work minutes used for productivity do not change paid attendance minutes.
 
 Use company-approved pay rates, attendance and overtime rules, allowances and deductions. The payroll register records approved inputs and accounting events. It does not initiate payments or file statutory returns.
+
+### Shift planning and QC rework
+
+- In **Factory floor → Bundles**, allocate work to a production line. Open **Shifts** and plan the operation, start and end in Dhaka time, break minutes, planned operators, SMV per piece and target efficiency. Overnight shifts use consecutive dates. A plan can be revised until output or downtime is recorded.
+- The shift target is net planned minutes × operators × target efficiency ÷ SMV, rounded down. Log downtime during production time outside scheduled breaks to see the adjusted target. Record each bundle against its shift on the scan form. A started shift can also be selected when logging late output.
+- QA puts the bundle on hold and opens a rework ticket. Production records the repair, then QA reinspects and passes it or sends it back for another repair. The original Sewing shift shows rework pieces, QA-cleared pieces and repair minutes separately from production output.
+- Open **Reports → Shift performance** for the same figures. The period covers shifts by their start date. Use the CSV, XLSX or PDF buttons to export the report.
