@@ -749,7 +749,9 @@ def test_general_ledger_posting_and_close(c):
         "due": today(30),
         "amount": "100",
     }
+    login(c, "reviewer")
     record = post(c, invoice, order=oid)
+    login(c, "assistant")
     assert (
         c.post(
             "/api/ledger",

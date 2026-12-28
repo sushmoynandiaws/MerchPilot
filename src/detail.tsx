@@ -828,7 +828,7 @@ export function Detail({
                     disabled={
                       !!l.productionHold ||
                       v >= m ||
-                      (k === "Shipped" && !!(l.shipmentHold || l.consignments))
+                      k === "Shipped"
                     }
                     onClick={() =>
                       showModal("Update production", {

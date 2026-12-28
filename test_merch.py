@@ -85,6 +85,44 @@ def test_costing_sourcing(c):
     post(c, {"kind": "Costing"}, 403, inquiry=i)
 
 
+def export_save(c, scope, data, status=200):
+    state = c.post("/api/export-docs/read", json=scope).json()
+    response = c.post("/api/export-docs/save", json=scope | {
+        "version": state["version"], "revision": state["revision"], "data": data,
+    })
+    assert response.status_code == status, response.text
+    return response.json()
+
+
+def release_docs(c, oid, line, consignment):
+    from collections import Counter
+    state = c.post("/api/merch/read", json={"order": oid, "line": line}).json()
+    booking = next(row for row in state["rows"] if row["kind"] == "Booking" and row["consignment"] == consignment)
+    scope = {"order": oid, "line": line, "booking": booking["revision"]}
+    view = c.post("/api/export-docs/read", json=scope).json()
+    used = Counter()
+    packs = {row["consignment"]: row for row in state["rows"] if row["kind"] == "Export document pack"}
+    for ref, row in packs.items():
+        if ref != consignment:
+            used.update(row["sizes"])
+    remaining = booking["quantity"]
+    sizes = {}
+    for size, limit in view["sizes"].items():
+        quantity = min(max(0, limit - used[size]), remaining)
+        if quantity:
+            sizes[size] = quantity
+            remaining -= quantity
+    assert remaining == 0
+    export_save(c, scope, {
+        "kind": "Export document pack", "invoice_number": "INV-" + consignment,
+        "issued": today(), "exporter": "QA", "exporter_address": "Dhaka", "buyer_address": "London",
+        "description": "Cotton polo", "origin": "Bangladesh", "destination": "United Kingdom",
+        "trade_term": "FOB Chattogram", "contract_reference": "QA-CONTRACT",
+        "cartons": [{"first": 1, "last": 1, "sizes": sizes, "net_kg": 10, "gross_kg": 11}],
+    })
+    return export_save(c, scope, {"kind": "Shipment release", "note": "Documents and QC verified"})
+
+
 def test_hold_and_partial(c):
     qc = {
         "kind": "Inspection",
@@ -120,7 +158,7 @@ def test_hold_and_partial(c):
             },
         )
 
-    assert "QC hold" in legacy().text
+    assert "Shipment Management" in legacy().text
     w = c.get("/api/work").json()
     hold = next(t for t in w["tasks"] if t.get("key") == "qc")
     assert hold["owner"] == "Lia" and hold["next"] == "Replace"
@@ -170,7 +208,9 @@ def test_hold_and_partial(c):
         order=2,
     )
     ship = {"kind": "Dispatch", "consignment": "A", "departed": today()}
+    login(c, "reviewer")
     post(c, ship, 422, order=2)
+    login(c, "assistant")
     qc.update(critical=0, rejected=0)
     post(c, qc, 403, order=2)
     login(c, "reviewer")
@@ -187,6 +227,7 @@ def test_hold_and_partial(c):
         order=2,
     )
     post(c, {"kind": "Dispatch", "consignment": "B", "departed": today()}, 422, order=2)
+    release_docs(c, 2, 0, "A")
     post(c, ship, order=2)
     post(c, ship, 422, order=2)
     replacement = next(
@@ -200,6 +241,7 @@ def test_hold_and_partial(c):
         | {"consignment": "C", "booking": "Replacement"},
         order=2,
     )
+    release_docs(c, 2, 0, "C")
     post(c, dict(ship, consignment="C"), order=2)
     post(
         c,
@@ -580,9 +622,19 @@ def test_po_7801_factory_split(c):
         "defects": "Hole", "corrective_action": "Replace", "responsible": "Lia",
         "due": today_value,
     }
+    plan = c.post("/api/qc-templates", json={
+        "buyer": order()["buyer"], "name": "Northline garment QC", "stage": "Final",
+        "sample": 50, "major_aql": "2.5", "minor_aql": "4", "accept_major": 3, "accept_minor": 5,
+        "checklist": ["Labels match tech pack"],
+    })
+    assert plan.is_success, plan.text
+    post(c, qc, 422, order=oid, line=0)
+    qc |= {"template": plan.json()["id"], "checks": {"Labels match tech pack": True}}
     passing = qc | {"critical": 0, "rejected": 0}
     assert post(c, qc, order=oid, line=1)["result"] == "Fail"
-    assert post(c, passing, order=oid, line=0)["result"] == "Pass"
+    signed_qc = post(c, passing, order=oid, line=0)
+    assert signed_qc["result"] == "Pass"
+    assert signed_qc["template_snapshot"]["id"] == plan.json()["id"]
     for index, qty in enumerate((700, 500)):
         post(c, {
             "kind": "Booking", "quantity": qty, "consignment": f"PO-7801-{index}",
@@ -597,6 +649,8 @@ def test_po_7801_factory_split(c):
                     status, order=oid, line=index)
 
     dispatch(1, 422)
+    assert "Commercial must sign off" in dispatch(0, 422)["detail"]
+    export_save(c, export_scope, {"kind": "Shipment release", "note": "Verified applicable documents"})
     dispatch(0, 200)
     assert [line["counts"]["Shipped"] for line in order()["lines"]] == [700, 0]
     state = c.post("/api/export-docs/read", json=export_scope).json()
@@ -616,6 +670,9 @@ def test_po_7801_factory_split(c):
     assert "Meghna Apparel" in report("Monitoring", "csv").text
 
     post(c, passing, order=oid, line=1)
+    policy = c.post("/api/shipment-policy", json={"buyer": "Northline"})
+    assert policy.is_success, policy.text
+    release_docs(c, oid, 1, "PO-7801-1")
     dispatch(1, 200)
     assert sum(row["Shipped"] for row in report("Production movements").json()["rows"]) == 1200
 
@@ -712,4 +769,57 @@ def check_po_7801_exports(c, oid, stamp):
     row = dict(zip(records[1], records[2], strict=True))
     assert row["UD number"] == "UD-01" and row["Factory"] == "Delta Knits"
     assert row["Material"] == "Cotton knit" and float(row["Estimated requirement"]) == 147
+    refreshed = save(a, pack)
+    policy = c.post("/api/shipment-policy", json={"buyer": "Northline", "require_lc": True, "require_ud": True})
+    assert policy.is_success, policy.text
+    save(a, {"kind": "Shipment release", "note": "Missing the current UD"}, 422)
+    submission = submission | {"application": "QD-7801-A-UPDATED"}
+    save(a, submission)
+    approved = save(a, submission | {"state": "Approved", "approval": "UD-02"})
+    assert approved["pack_revision"] == refreshed["revision"]
     return a
+
+
+
+def test_named_shipping_departments(c):
+    from test_automation import creds, protect
+
+    protect(c)
+    password = "test-specialist-password"
+    profiles = {"qa-test": "QA", "commercial-test": "Commercial", "finance-test": "Finance", "merch-test": "Merchandising"}
+    for username, department in profiles.items():
+        response = c.post("/api/staff", json={
+            "login": username, "name": department + " test", "department": department,
+            "buyers": ["Northline"] if department in ("QA", "Commercial") else [], "password": password,
+        })
+        assert response.is_success, response.text
+
+    def as_user(login_name):
+        response = login(c, login_name, password)
+        assert response.is_success, response.text
+
+    plan = {"buyer": "Northline", "name": "QC approved", "stage": "Final", "sample": 50,
+            "major_aql": "2.5", "minor_aql": "4", "accept_major": 3, "accept_minor": 5}
+    policy = {"buyer": "Northline", "require_lc": True}
+    journal = {"data": {"kind": "Journal", "currency": "USD", "date": today(), "reference": "FIN-QA",
+                        "memo": "Test ledger posting", "lines": [
+                            {"account": "1000", "debit": "10"}, {"account": "3100", "credit": "10"},
+                        ]}}
+    as_user("qa-test")
+    assert c.post("/api/qc-templates", json=plan).is_success
+    assert c.post("/api/qc-templates", json=plan | {"buyer": "Atelier Rue"}).status_code == 403
+    assert c.post("/api/shipment-policy", json=policy).status_code == 403
+    assert c.post("/api/ledger", json=journal).status_code == 403
+    as_user("commercial-test")
+    assert c.post("/api/shipment-policy", json=policy).is_success
+    assert c.post("/api/qc-templates", json=plan).status_code == 403
+    assert c.post("/api/ledger", json=journal).status_code == 403
+    as_user("finance-test")
+    assert c.post("/api/ledger", json=journal).is_success
+    assert c.post("/api/shipment-policy", json=policy).status_code == 403
+    assert c.post("/api/qc-templates", json=plan).status_code == 403
+    as_user("merch-test")
+    assert c.post("/api/qc-templates", json=plan).status_code == 403
+    assert c.post("/api/shipment-policy", json=policy).status_code == 403
+    assert c.post("/api/ledger", json=journal).status_code == 403
+    assert login(c, "reviewer", creds["reviewer"]).status_code == 403

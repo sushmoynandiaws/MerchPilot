@@ -93,6 +93,44 @@ class Award(Model):
     quotation: Positive
 
 
+class QCPlan(Model):
+    buyer: Short
+    name: Short
+    stage: Literal["Inline", "Final"]
+    sample: Positive
+    major_aql: Amount
+    minor_aql: Amount
+    accept_major: Count
+    accept_minor: Count
+    checklist: list[Short] = Field(default_factory=list, max_length=20)
+
+
+qc_plans = Table(
+    "buyer_qc_plans", db.meta,
+    Column("id", Integer, primary_key=True),
+    Column("buyer", String, nullable=False, index=True),
+    Column("body", JSON, nullable=False),
+)
+
+
+def buyer_qc_plans(conn, buyer):
+    current = {}
+    for row in conn.execute(select(qc_plans).where(qc_plans.c.buyer == buyer).order_by(qc_plans.c.id)):
+        current[(row.body["stage"], row.body["name"].casefold())] = {"id": row.id, **row.body}
+    return list(current.values())
+
+
+def save_qc_plan(conn, user, plan):
+    user.allow(user.permits("QA") and user.can_see(plan.buyer))
+    db.require_partner(conn, "Buyer", plan.buyer)
+    check_sampling(plan)
+    require(len(set(plan.checklist)) == len(plan.checklist), "Enter distinct checklist items")
+    # Serialize published revisions with inspection and dispatch.
+    ledger.lock(conn)
+    ident = conn.execute(qc_plans.insert().values(buyer=plan.buyer, body=plan.model_dump(mode="json"))).inserted_primary_key[0]
+    return {"id": ident}
+
+
 class QC(Model):
     kind: Literal["Inspection"]
     stage: Literal["Inline", "Final"]
@@ -115,6 +153,8 @@ class QC(Model):
     responsible: Note = ""
     due: date | None = None
     photo: str = Field(default="", max_length=700000)
+    template: Positive | None = None
+    checks: dict[Short, bool] = Field(default_factory=dict, max_length=20)
 
 
 class Booking(Model):
@@ -579,17 +619,21 @@ def simulate_profit(c, u, scenario):
     )
 
 
-def inspect(v, qty):
-    require(
-        qty and v.sample <= qty and v.rejected <= v.sample,
-        "Check sample and rejection counts",
-    )
+def check_sampling(v):
     require(
         0 < v.major_aql <= 100
         and 0 < v.minor_aql <= 100
         and max(v.accept_major, v.accept_minor) < v.sample,
         "Check AQL plan limits",
     )
+
+
+def inspect(v, qty):
+    require(
+        qty and v.sample <= qty and v.rejected <= v.sample,
+        "Check sample and rejection counts",
+    )
+    check_sampling(v)
     require(
         not (v.critical + v.major + v.minor or v.rejected) or v.defects,
         "Describe defects",
@@ -598,6 +642,7 @@ def inspect(v, qty):
     measure = abs(v.actual - v.target) <= v.tolerance
     passed = (
         measure
+        and all(v.checks.values())
         and not v.critical
         and v.major <= v.accept_major
         and v.minor <= v.accept_minor
@@ -623,6 +668,10 @@ def validate_pdf(attachment):
             ),
             "Use a PDF document",
         )
+
+
+def qc_terms(line):
+    return {key: line["confirmed"].get(key) for key in ("qty", "sizes", "gsm", "color", "style")}
 
 
 def shipping(v, rows, l, qty):
@@ -944,7 +993,6 @@ def scope_record(c, u, s, v, rows, info, line):
         )
         extra = {"currency": currency, "amount": money(v.unit_price * v.quantity)}
     elif isinstance(v, (LetterCredit, LCAmendment)):
-        u.allow(u == "reviewer")
         require(
             currency
             and v.amount > 0
@@ -1037,7 +1085,6 @@ def scope_record(c, u, s, v, rows, info, line):
             ),
         }
     elif isinstance(v, FinanceCorrection):
-        u.allow(u == "reviewer")
         is_void = v.kind == "Void invoice"
         source = find_kind(
             rows, "Financial invoice" if is_void else "Settlement", v.target_revision
@@ -1091,7 +1138,6 @@ def scope_record(c, u, s, v, rows, info, line):
         )
         extra = {"currency": source["currency"], "amount": source["amount"]}
     elif isinstance(v, Settlement):
-        u.allow(u == "reviewer")
         invoice = find_kind(rows, "Financial invoice", v.invoice_revision)
         require(
             line
@@ -1331,7 +1377,18 @@ def invoice_pdf(row, account, info):
 
 
 def save(c, u, s):
-    u.edit()
+    if isinstance(s.data, QC):
+        if not u.permits("QA"):
+            u.edit()
+        ledger.lock(c)
+    elif isinstance(s.data, (Proforma, LetterCredit, LCAmendment, Booking, Update, Document, Dispatch, CancelBooking, Delivery)):
+        if not u.permits("Commercial"):
+            u.edit()
+            u.allow(not isinstance(s.data, (LetterCredit, LCAmendment, Dispatch, CancelBooking)))
+    elif isinstance(s.data, (Invoice, Settlement, FinanceCorrection)):
+        u.allow(u.permits("Finance"))
+    else:
+        u.edit()
     if isinstance(s.data, (Invoice, Settlement, FinanceCorrection, Dispatch)):
         _, closed = ledger.lock(c)
         ledger.check_day(
@@ -1450,7 +1507,25 @@ def save(c, u, s):
             target = row.body["lines"][s.line]
             before = dict(target["counts"])
             if isinstance(v, QC):
-                extra = inspect(v, qty)
+                plans = [plan for plan in buyer_qc_plans(c, row.body["buyer"]) if plan["stage"] == v.stage]
+                applied = next((plan for plan in plans if plan["id"] == v.template), None)
+                if plans or v.template:
+                    require(applied, "Choose a current QC template for this buyer and inspection stage")
+                    require(
+                        set(v.checks) == set(applied["checklist"]),
+                        "Complete every item in the buyer QC checklist",
+                    )
+                    v = v.model_copy(update={
+                        "plan": applied["name"], "sample": applied["sample"],
+                        "major_aql": D(applied["major_aql"]), "minor_aql": D(applied["minor_aql"]),
+                        "accept_major": applied["accept_major"], "accept_minor": applied["accept_minor"],
+                    })
+                else:
+                    require(not v.checks, "Select a buyer template to record checklist results")
+                extra = inspect(v, qty) | {
+                    "template_snapshot": applied,
+                    "qc_terms": qc_terms(target),
+                }
                 if extra["result"] == "Fail":
                     target["qc_hold"] = True
                     target["qc_action"] = {
@@ -1463,20 +1538,18 @@ def save(c, u, s):
                     if "plan" in target:
                         target["plan"]["inspected"] = False
                 elif v.stage == "Final":
-                    u.allow(u == "reviewer")
+                    u.allow(u.permits("QA"))
                     target["qc_hold"] = False
                     target.pop("qc_action", None)
                     target["follow"].pop("qc", None)
                     target.get("issueSince", {}).pop("qc", None)
             else:
-                if isinstance(v, CancelBooking):
-                    u.allow(u == "reviewer")
                 extra = shipping(v, rows, line, qty)
                 target["consignments"] = True
                 if isinstance(v, Dispatch):
                     from export_docs import ensure_dispatch
 
-                    ensure_dispatch(rows, line, v.consignment)
+                    extra["release_revision"] = ensure_dispatch(c, row.body, s.order, s.line, v)
                     target["counts"]["Shipped"] += extra["quantity"]
                     ledger.dispatch_cost(
                         c,

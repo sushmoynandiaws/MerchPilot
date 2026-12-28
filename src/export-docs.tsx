@@ -1,3 +1,4 @@
+import { permits } from "./data";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, fmt, type Values } from "./data";
 import type { Panel } from "./work";
@@ -132,7 +133,7 @@ function UDForm({ data, today, busy, save }: {
   busy: boolean;
   save: (body: Values) => void;
 }) {
-  const submitted = data.ud?.state === "Submitted";
+  const submitted = data.ud?.state === "Submitted" && data.ud.pack_revision === data.pack?.revision;
   const [state, setState] = useState(submitted ? "Approved" : "Submitted");
   return (
     <form className="card sheet stack" onSubmit={(event) => {
@@ -151,7 +152,7 @@ function UDForm({ data, today, busy, save }: {
             {(submitted ? ["Approved", "Returned"] : ["Submitted"]).map((option) => <option key={option}>{option}</option>)}
           </select>
         </label>
-        <label>Application reference<input name="application" required maxLength={90} defaultValue={data.ud?.application || ""} readOnly={submitted} /></label>
+        <label>Application reference<input name="application" required maxLength={90} defaultValue={submitted ? data.ud.application : ""} readOnly={submitted} /></label>
         {state === "Approved" && <label>Approved UD number<input name="approval" required maxLength={90} /></label>}
         <label>Reference date<input name="event_date" type="date" max={today} defaultValue={today} required /></label>
         <label>Portal receipt or evidence reference<input name="evidence" required maxLength={90} /></label>
@@ -190,7 +191,8 @@ export function ExportDocs({ p, scopeKey, booking }: { p: Panel; scopeKey: strin
     await api("export-docs/save", { ...scope, version: data!.version, revision: data!.revision, data: values });
     setData(await read());
     await p.reload();
-    p.notify(values.kind === "UD reference" ? "UD reference saved" : "Export documents saved");
+    p.notify(values.kind === "Shipment release" ? "Shipment release signed off" :
+      values.kind === "UD reference" ? "UD reference saved" : "Export documents saved");
   });
   const download = (document: string) => operate(async () => {
     const file = await api("export-docs/download", { ...scope, document }, true);
@@ -202,8 +204,10 @@ export function ExportDocs({ p, scopeKey, booking }: { p: Panel; scopeKey: strin
     anchor.click();
     setTimeout(() => URL.revokeObjectURL(href), 60000);
   });
-  const canTrack = p.id.role === "reviewer" && data?.pack &&
-    (data.pack.lc_reference || data.pack.contract_reference) && data.ud?.state !== "Approved";
+  const commercial = permits(p.id, "Commercial");
+  const canTrack = commercial && data?.pack &&
+    (data.pack.lc_reference || data.pack.contract_reference) &&
+    (data.ud?.state !== "Approved" || data.ud.pack_revision !== data.pack.revision);
   return (
     <div className="merch stack">
       <div className="row">
@@ -233,13 +237,48 @@ export function ExportDocs({ p, scopeKey, booking }: { p: Panel; scopeKey: strin
           </div>}
         </section>
         <section className="card sheet stack">
+          <h3>Mandatory shipment release checklist</h3>
+          <p>{data.released ? "Commercial release signed off" : "Waiting for shipment release"}</p>
+          <ul>{data.checklist.map((check: Values) => (
+            <li key={check.label}>{data.dispatch && data.released || check.ok ? "Ready" : "Pending"} · {check.label}</li>
+          ))}</ul>
+          {data.release && <p>Signed by {data.release.by} · {data.release.note}</p>}
+          {commercial && !data.cancelled && !data.dispatch && (
+            <>
+              <form className="row wrap-row" key={String(data.policy.require_lc) + String(data.policy.require_ud)}
+                onSubmit={event => {
+                  event.preventDefault();
+                  const values = new FormData(event.currentTarget);
+                  operate(async () => {
+                    await api("shipment-policy", {
+                      buyer: data.buyer, require_lc: values.has("require_lc"), require_ud: values.has("require_ud"),
+                    });
+                    setData(await read());
+                    p.notify("Buyer shipment policy saved");
+                  });
+                }}>
+                <label><input type="checkbox" name="require_lc" defaultChecked={data.policy.require_lc} /> Require L/C for {data.buyer}</label>
+                <label><input type="checkbox" name="require_ud" defaultChecked={data.policy.require_ud} /> Require approved UD</label>
+                <button disabled={busy}>Save buyer shipment policy</button>
+              </form>
+              {!data.released && <form className="row wrap-row" onSubmit={event => {
+                event.preventDefault();
+                save({ kind: "Shipment release", note: new FormData(event.currentTarget).get("note") });
+              }}>
+                <label>Release note<input name="note" required maxLength={120} /></label>
+                <button className="primary" disabled={busy || data.checklist.some((check: Values) => !check.ok)}>Sign off shipment release</button>
+              </form>}
+            </>
+          )}
+        </section>
+        <section className="card sheet stack">
           <h3>LC discrepancy check</h3>
           {data.discrepancies.length ? <ul>
             {data.discrepancies.map((issue: Values) => <li key={issue.code}>{issue.message}</li>)}
-          </ul> : <p>{data.pack.credit ? "No discrepancy found in the recorded terms checked." : "No export L/C selected for this shipment."}</p>}
+          </ul> : <p>{data.pack?.credit ? "No discrepancy found in the recorded terms checked." : "No export L/C selected for this shipment."}</p>}
           <p>Review the full credit and required documents with the bank before presentation.</p>
         </section>
-        {p.can && !data.cancelled && <PackingForm key={data.pack?.revision || "new"} {...{ data, busy, save }} today={p.d.today} />}
+        {(p.can || commercial) && !data.cancelled && <PackingForm key={data.pack?.revision || "new"} {...{ data, busy, save }} today={p.d.today} />}
         <section className="card sheet stack">
           <h3>UD reference history</h3>
           <p>Use the worksheet to prepare the application in the relevant portal.</p>

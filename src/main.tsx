@@ -52,6 +52,7 @@ import { Forms } from "./forms";
 import { Badge, Empty, Meter, tones, MailReview } from "./shared";
 import {
   companyQuery,
+  specialist,
   demoChoice,
   api,
   updates,
@@ -429,7 +430,7 @@ function App() {
       screen === "Orders" ? d?.orders.find((o) => o.id === +num) : undefined,
     l = current?.lines[+line];
   const role = id?.role || "",
-    can = role !== "manager" && !id?.masked,
+    can = role !== "manager" && !id?.masked && !specialist(id),
     review = role === "reviewer";
   const nextStatus = useRef("All");
   const go = (s: string, state = "All") => {

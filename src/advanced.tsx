@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, apiURL, companyQuery, factoryName, type Values } from "./data";
+import { api, apiURL, companyQuery, permits, factoryName, type Values } from "./data";
 import { CompanyWorkspace } from "./saas";
 import type { Panel } from "./work";
 import "./merch.css";
@@ -164,9 +164,9 @@ export function GeneralLedger(p: Panel) {
     ],
   };
   const [account, selectAccount] = useState("");
-  const canWrite = p.id.role === "reviewer" || p.id.role === "manager";
+  const canWrite = permits(p.id, "Finance") || p.id.role === "manager";
   const formTypes =
-    p.id.role === "reviewer"
+    permits(p.id, "Finance")
       ? ["Journal", "Reverse journal", "Account"]
       : ["Close period", "Account"];
   const posting = formTypes.includes(mode) ? mode : formTypes[0];
@@ -482,16 +482,16 @@ export function FinanceTools(p: Panel) {
   const [statement, setStatement] = useState("");
   const opts: string[] =
     tab === "FX"
-      ? p.id.role === "manager"
+      ? p.id.role === "manager" || p.id.department === "Finance"
         ? ["FX rate", "FX exchange"]
         : ["FX exchange"]
       : tab === "Tax filings"
-        ? p.id.role === "manager"
-          ? ["Tax rate", "Tax filing"]
+        ? p.id.role === "manager" || p.id.department === "Finance"
+          ? ["Tax rate", "Tax filing", ...(p.id.department === "Finance" ? ["Tax payment"] : [])]
           : ["Tax payment"]
         : ["Bank import", "Bank sync", "Bank match"];
   const kind = opts.includes(operation) ? operation : opts[0];
-  const can = p.id.role === "reviewer" || p.id.role === "manager";
+  const can = permits(p.id, "Finance") || p.id.role === "manager";
   const canPost = can;
   const [filters, setFilters] = useState({
     base: "BDT",
@@ -1208,9 +1208,12 @@ function Register(p: Panel) {
           </p>
         </section>
       )}
-      {kind === "Fabric roll QC" && p.id.role !== "reviewer" &&
+      {kind === "Fabric roll QC" && !permits(p.id, "QA") &&
         <p className="card pad">A merchandiser can sign off fabric roll inspections.</p>}
-      {p.can && (!useScope || ref) && (kind !== "Fabric roll QC" || p.id.role === "reviewer") && (
+      {(!useScope || ref) && (kind === "Fabric roll QC"
+        ? permits(p.id, "QA")
+        : ["Supplier bill", "Supplier credit note", "Supplier payment", "Stock adjustment"].includes(kind)
+          ? permits(p.id, "Finance") : p.can) && (
         <form
           key={kind + ref?.key + data.version}
           className="card sheet stack"

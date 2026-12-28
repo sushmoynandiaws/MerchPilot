@@ -132,6 +132,11 @@ export type Identity = {
   role: string | null;
   demo: boolean;
 };
+export const specialist = (id?: Identity) =>
+  !!id && ["QA", "Commercial", "Finance"].includes(id.department);
+export const permits = (id: Identity, department: string) =>
+  id.department === department || (id.department === "Workspace" && id.role === "reviewer");
+
 export const roles: Record<string, string> = {
   assistant: "Reporting assistant",
   reviewer: "Merchandiser",

@@ -55,6 +55,39 @@ test("PO-7801 splits into two independently tracked factory allocations", async 
   await put("orders/1", { action: "approve", line: 0, version: confirmed.version,
     fields: confirmed.lines[0].eligible, reason: "Factory terms confirmed" });
   const scope = { order: 1, line: 0 };
+  let sampling = (await readOrder()).order;
+  while (sampling.lines[0].sample !== "Approved") {
+    await put("orders/1", {
+      action: "sample", line: 0, stage: sampling.lines[0].nextStages[0],
+      reason: "QA sample check", version: sampling.version,
+    });
+    sampling = (await readOrder()).order;
+  }
+  for (const stage of ["Cutting", "Sewing", "Finishing", "Packing"]) {
+    await put("orders/1", { action: "production", line: 0, stage, count: 700, version: (await readOrder()).order.version });
+  }
+  await page.goto("/#Quality%20Control/1-0");
+  await page.reload();
+  const publish = page.locator("form").filter({has: page.getByRole("heading", { name: "Publish buyer QC template" })});
+  await publish.getByLabel("Template name").fill("PO-7801 final QA");
+  await publish.getByLabel("Inspection stage").selectOption("Final");
+  for (const [name, value] of Object.entries({ sample: "50", major_aql: "2.5", minor_aql: "4", accept_major: "3", accept_minor: "5" })) {
+    await publish.locator('input[name="' + name + '"]').fill(value);
+  }
+  await publish.getByLabel("Checklist items, one per line").fill("Labels match tech pack");
+  await publish.getByRole("button", {name: "Publish template"}).click();
+  await expect(page.getByText("Buyer QC template published", {exact: true})).toBeVisible();
+  const inspection = page.locator("form").filter({has: page.getByRole("heading", {name: "Inspection", exact: true})});
+  await inspection.locator('select[name="stage"]').selectOption("Final");
+  await expect(inspection.getByRole("option", { name: /PO-7801 final QA/ })).toHaveCount(1);
+  await inspection.getByLabel("Buyer QC template").selectOption("1");
+  await inspection.getByLabel("Labels match tech pack").selectOption("Pass");
+  await expect(inspection.locator('input[name="sample"]')).toHaveValue("50");
+  for (const [name, value] of Object.entries({rejected:"0", measurement:"Chest", target:"34", actual:"34", tolerance:"1"})) {
+    await inspection.locator('input[name="' + name + '"]').fill(value);
+  }
+  await inspection.getByRole("button", {name: "Save Inspection"}).click();
+  await expect(page.getByText("Inspection saved", {exact: true})).toBeVisible();
   const records = await put("merch/read", scope);
   await put("merch/save", { ...scope, version: records.version, revision: records.rows.length,
     data: { kind: "Booking", consignment: "PO-7801-A", quantity: 700, mode: "Sea",
@@ -64,6 +97,7 @@ test("PO-7801 splits into two independently tracked factory allocations", async 
   await page.reload();
   await page.getByRole("button", { name: "Export documents", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Export documents", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign off shipment release" })).toBeDisabled();
   for (const [label, value] of [
     ["Invoice number", "INV-7801-A"],
     ["Exporter name", "QA Exporter"],
@@ -98,6 +132,9 @@ test("PO-7801 splits into two independently tracked factory allocations", async 
   await page.getByLabel("Application reference").fill("UD-7801-APPLICATION");
   await page.getByLabel("Portal receipt or evidence reference").fill("Acknowledgement A");
   await page.getByRole("button", { name: "Save UD reference" }).click();
+  await page.getByLabel("Release note").fill("Checked QC and cartons");
+  await page.getByRole("button", { name: "Sign off shipment release" }).click();
+  await expect(page.getByText("Commercial release signed off", {exact: true})).toBeVisible();
   await expect(page.getByText("BGMEA · Submitted", { exact: true })).toBeVisible();
 
   await page.goto("/#T&A%20calendar/1/0");

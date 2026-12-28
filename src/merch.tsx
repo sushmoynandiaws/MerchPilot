@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, factoryName, timestamp, type Values } from "./data";
+import { permits } from "./data";
 import { ExportDocs } from "./export-docs";
 import type { Panel } from "./work";
 import { FinanceTools, GeneralLedger, Planning } from "./advanced";
@@ -167,6 +168,7 @@ function Workspace(p: Panel) {
           o.lines.map((l, i) => ({
             key: o.id + "-" + i,
             scope: { order: o.id, line: i },
+            buyer: o.buyer,
             name: [o.ref, o.buyer, l.style, l.color, factoryName(o, l), i + 1].join(" / "),
             info: { ...l.buyer, ...l.confirmed },
             line: l,
@@ -532,6 +534,10 @@ function Sheet({
         value: v[k] ?? f.default ?? "",
         onChange: (e: any) => update({ ...v, [k]: e.target.value }),
       };
+      if (kind === "Inspection" && ["template", "checks"].includes(k)) return null;
+      if (kind === "Inspection" && selectedPlan &&
+          ["plan", "sample", "major_aql", "minor_aql", "accept_major", "accept_minor"].includes(k))
+        return <label key={k}>{label(k)}<input readOnly name={k} value={k === "plan" ? selectedPlan.name : selectedPlan[k]} /></label>;
       return (
         <label key={k}>
           {label(k)}
@@ -608,22 +614,22 @@ function Sheet({
       )
       .reduce((n, k) => n + val(k), 0);
   const fob = (base * 100) / (100 - val("margin_pct") - val("commission_pct"));
-  const allowed =
-    can &&
-    s.info.stage !== "Converted" &&
-    (![
-      "Select quote",
-      "Cancel booking",
-      "Approve tech pack",
-      "Sample decision",
-      "Release production",
-      "Letter of credit",
-      "LC amendment",
-      "Settlement",
-      "Reverse settlement",
-      "Void invoice",
-    ].includes(kind) ||
-      id.role === "reviewer");
+  const qcStage = String(draft.stage || "");
+  const plans: Values[] = (data.qc_templates || []).filter((plan: Values) => plan.stage === qcStage);
+  const selectedPlan = plans.find(plan => String(plan.id) === String(draft.qc_template));
+  const qcAllowed = permits(id, "QA") || can;
+  const commercial = permits(id, "Commercial");
+  const allowed = s.info.stage !== "Converted" && (
+    kind === "Inspection" ? qcAllowed :
+    ["Financial invoice", "Settlement", "Reverse settlement", "Void invoice"].includes(kind)
+      ? permits(id, "Finance") :
+    ["Letter of credit", "LC amendment", "Dispatch", "Cancel booking"].includes(kind)
+      ? commercial :
+    ["Booking", "Tracking", "Document", "Delivery", "Proforma invoice"].includes(kind)
+      ? commercial || can :
+    can && (!["Select quote", "Approve tech pack", "Sample decision", "Release production"].includes(kind)
+      || id.role === "reviewer")
+  );
   const windows: Values[] = data.capacity || [];
   const ranked: Values[] = quotes
     .map((q) => {
@@ -1111,6 +1117,14 @@ function Sheet({
                   ...m,
                 }));
               if (kind === "Tech pack") payload.measurements = measurements;
+              if (kind === "Inspection" && selectedPlan) {
+                delete payload.qc_template;
+                payload.template = selectedPlan.id;
+                payload.checks = Object.fromEntries(
+                  selectedPlan.checklist.map((item: string, index: number) =>
+                    [item, form.get("qc-check-" + index) === "Pass"]),
+                );
+              }
               await api("merch/save", {
                 ...s.scope,
                 version: data.version,
@@ -1132,11 +1146,29 @@ function Sheet({
               selling price.
             </p>
           )}
+          {kind === "Inspection" && plans.length > 0 && (
+            <>
+              <label>Buyer QC template
+                <select required name="qc_template" value={draft.qc_template || ""}
+                  onChange={event => edit({ ...draft, qc_template: event.target.value })}>
+                  <option value="">Choose a template</option>
+                  {plans.map(plan => <option key={plan.id} value={plan.id}>{plan.name} · #{plan.id}</option>)}
+                </select>
+              </label>
+              {selectedPlan?.checklist.map((item: string, index: number) => (
+                <label key={item}>{item}
+                  <select name={"qc-check-" + index} required defaultValue="">
+                    <option value="">Record result</option><option>Pass</option><option>Fail</option>
+                  </select>
+                </label>
+              ))}
+            </>
+          )}
           {kind === "Inspection" && (
             <p>
               Use the buyer's sampling plan and acceptance numbers. Critical
               defects or measurements outside tolerance fail inspection. Only
-              reviewers can release a final pass.
+              QA can sign off a final inspection.
             </p>
           )}
           {kind === "Select quote" && (
@@ -1254,6 +1286,37 @@ function Sheet({
               Save {kind}
             </button>
           </div>
+        </form>
+      )}
+      {kind === "Inspection" && s.buyer && permits(id, "QA") && !id.public_demo && (
+        <form className="card sheet stack" onSubmit={event => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          const values = Object.fromEntries(new FormData(form));
+          const checklist = String(values.checklist || "").split(/\r?\n/).map(item => item.trim()).filter(Boolean);
+          run(async () => {
+            await api("qc-templates", { ...values, buyer: s.buyer, checklist });
+            form.reset();
+            edit({});
+            bump(refresh + 1);
+            notify("Buyer QC template published");
+          });
+        }}>
+          <h3>Publish buyer QC template</h3>
+          <p>{s.buyer}. Use the same name and stage to publish a new revision.</p>
+          <div className="inputs">
+            <label>Template name<input name="name" required maxLength={120} /></label>
+            <label>Inspection stage<select name="stage"><option>Inline</option><option>Final</option></select></label>
+            {[
+              ["sample", "Sample size", "1"], ["major_aql", "Major AQL", "0.1"],
+              ["minor_aql", "Minor AQL", "0.1"], ["accept_major", "Accept major", "1"],
+              ["accept_minor", "Accept minor", "1"],
+            ].map(([key, caption, step]) => (
+              <label key={key}>{caption}<input name={key} type="number" required min={key === "sample" ? 1 : 0} step={step} /></label>
+            ))}
+          </div>
+          <label>Checklist items, one per line<textarea name="checklist" rows={3} /></label>
+          <button className="primary" disabled={busy}>Publish template</button>
         </form>
       )}
       <section className="card sheet stack">

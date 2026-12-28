@@ -335,9 +335,9 @@ def import_bank(v):
 
 
 def save(c, user, v, imported=None):
-    user.allow(user.full and user in ("reviewer", "manager"))
+    user.allow(user.full and (user == "manager" or user.permits("Finance")))
     if isinstance(v, (Filing, FXRate, TaxRate)):
-        user.allow(user == "manager")
+        user.allow(user == "manager" or user.department == "Finance")
     _, closed = ledger.lock(c)
     rows = ledger.manual_rows(c)
     record = v.model_dump(mode="json", exclude={"csv"})
@@ -417,7 +417,7 @@ def save(c, user, v, imported=None):
             ],
         )
     elif isinstance(v, TaxPayment):
-        user.allow(user == "reviewer")
+        user.allow(user.permits("Finance"))
         ledger.check_day(v.date, closed)
         filing = next(
             (r for r in rows if r["kind"] == "Tax filing" and r["id"] == v.filing), None

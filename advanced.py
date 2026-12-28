@@ -552,7 +552,7 @@ def warehouse_action(c, user, v, rows, warehouse):
             "Only unreserved stock can be transferred",
         )
     else:
-        user.allow(user == "reviewer")
+        user.allow(user.permits("Finance"))
     if isinstance(v, Adjustment):
         require(
             v.receipt in warehouse.lots and v.bin in warehouse.bins and v.quantity > 0,
@@ -732,8 +732,13 @@ def supplier_balances(rows):
 
 
 def save(c, u, body):
-    u.edit()
     v = body.data
+    if isinstance(v, FabricQC):
+        u.allow(u.permits("QA"))
+    elif isinstance(v, (SupplierBill, SupplierCredit, SupplierPayment, Adjustment)):
+        u.allow(u.permits("Finance"))
+    else:
+        u.edit()
     posted = (
         isinstance(
             v,
@@ -833,7 +838,6 @@ def save(c, u, body):
                 "required": str(need),
             }
         elif isinstance(v, FabricQC):
-            u.allow(u == "reviewer")
             extra = inspect_roll(v, warehouse)
         elif isinstance(v, Receipt):
             purchase = by_id(rows, v.purchase, "Purchase order")

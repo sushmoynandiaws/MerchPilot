@@ -45,6 +45,9 @@ roles = {
     "Reporting": "assistant",
     "Merchandising": "reviewer",
     "Production": "assistant",
+    "QA": "assistant",
+    "Commercial": "assistant",
+    "Finance": "assistant",
 }
 login_limits = Table(
     "login_limits",
@@ -219,8 +222,17 @@ class User(str):
         if not condition:
             raise PermissionError("Access restricted by role or buyer assignment")
 
+    @property
+    def specialist(self):
+        return self.department in ("QA", "Commercial", "Finance")
+
+    def permits(self, department):
+        return self.department == department or (
+            self.department == "Workspace" and self == "reviewer"
+        )
+
     def edit(self):
-        self.allow(self != "manager" and not self.masked)
+        self.allow(self != "manager" and not self.masked and not self.specialist)
 
     def order(self, c, oid):
         row = db.read(c, oid)
@@ -269,7 +281,7 @@ class User(str):
 class Employee(Model):
     login: str = Field(pattern=r"^[a-z][a-z0-9._-]{2,39}$")
     name: Short
-    department: Literal["Reporting", "Merchandising", "Production"]
+    department: Literal["Reporting", "Merchandising", "Production", "QA", "Commercial", "Finance"]
     buyers: list[Short] = Field(max_length=300)
     active: bool = True
     password: SecretStr | None = None

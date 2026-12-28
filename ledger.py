@@ -150,7 +150,7 @@ def chart(rows):
 
 
 def save(c, user, v):
-    user.allow(user.full and user in ("reviewer", "manager"))
+    user.allow(user.full and (user == "manager" or user.permits("Finance")))
     _, closed = lock(c)
     rows = manual_rows(c)
     if isinstance(v, Close):
@@ -162,7 +162,7 @@ def save(c, user, v):
         require(v.code not in chart(rows), "Account code already exists")
         record = v.model_dump(mode="json")
     else:
-        user.allow(user == "reviewer")
+        user.allow(user.permits("Finance"))
         check_day(v.date, closed)
         require(
             not any(

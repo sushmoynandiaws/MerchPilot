@@ -32,6 +32,7 @@ import {
 import {
   api,
   apiURL,
+  specialist,
   factoryName,
   day,
   timestamp,
@@ -425,7 +426,7 @@ export function Work(props: Props) {
     });
   const Component = pages[screen],
     manager = id.role === "manager",
-    can = !manager && !id.masked && (
+    can = !manager && !id.masked && !specialist(id) && (
       !id.public_demo || screen === "Quality Control" || screen === "Mobile QC"
     );
   const warning = err ? <p role="alert">{err}</p> : null;
@@ -3218,6 +3219,9 @@ function Security(p: Panel) {
                   <option>Reporting</option>
                   <option>Merchandising</option>
                   <option>Production</option>
+                  <option>QA</option>
+                  <option>Commercial</option>
+                  <option>Finance</option>
                 </select>
               </label>
               <label>
@@ -3232,7 +3236,7 @@ function Security(p: Panel) {
               </label>
             </div>
             <p>
-              Reporting enters records. Merchandising can also approve.
+              QA signs off inspections, Commercial releases shipments, and Finance posts accounting records. Reporting enters evidence and Merchandising approves PO changes.
               Production can update counts and sees masked order data. Selecting
               individual buyers restricts access and hides the shared mailbox.
             </p>

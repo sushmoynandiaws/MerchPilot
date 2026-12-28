@@ -3,7 +3,7 @@ import httpx
 from domain import today
 from test_advanced import write
 from test_automation import login
-from test_merch import post
+from test_merch import post, release_docs
 
 pytest_plugins = ("test_automation",)
 
@@ -259,12 +259,16 @@ def test_fx_tax_bank_credit_and_dispatch_cost(c):
             "version": fresh["version"],
         },
     )
-    assert r.is_success, r.text
+    assert r.status_code == 422 and "shipment release checklist" in r.text
+    post(c, {"kind": "Inspection", "stage": "Final", "plan": "Accounting shipment QA",
+        "sample": 50, "rejected": 0, "major_aql": "2.5", "minor_aql": "4",
+        "accept_major": 3, "accept_minor": 5, "measurement": "Chest",
+        "target": 34, "actual": 34, "tolerance": 1}, **scope)
     post(
         c,
         {
             "kind": "Booking",
-            "quantity": 100,
+            "quantity": 200,
             "consignment": "GL-COST",
             "booking": "GL-COST",
             "forwarder": "Test carrier",
@@ -275,6 +279,7 @@ def test_fx_tax_bank_credit_and_dispatch_cost(c):
         },
         **scope,
     )
+    release_docs(c, oid, 0, "GL-COST")
     post(
         c,
         {"kind": "Dispatch", "consignment": "GL-COST", "departed": current_day},
@@ -313,6 +318,7 @@ def test_fx_tax_bank_credit_and_dispatch_cost(c):
         },
         **scope,
     )
+    release_docs(c, oid, 0, "GL-FINAL")
     post(
         c,
         {"kind": "Dispatch", "consignment": "GL-FINAL", "departed": current_day},

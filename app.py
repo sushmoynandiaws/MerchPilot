@@ -238,6 +238,19 @@ def role(request: Request):
     u = getattr(request.state, "user", None)
     if not u:
         raise HTTPException(401, "Please sign in again")
+    if u.specialist and request.method == "POST":
+        path = request.url.path
+        allowed = {
+            "/api/otp", "/api/sessions/revoke", "/api/report", "/api/merch/read",
+            "/api/merch/save", "/api/export-docs/read", "/api/export-docs/download",
+            "/api/carrier/read", "/api/copilot", "/api/assistant",
+        }
+        department_paths = {
+            "QA": {"/api/qc-templates", "/api/advanced"},
+            "Commercial": {"/api/export-docs/save", "/api/shipment-policy"},
+            "Finance": {"/api/finance-ops", "/api/ledger", "/api/merch/print", "/api/advanced"},
+        }
+        u.allow(path in allowed or path in department_paths[u.department])
     return u
 
 
@@ -1106,6 +1119,14 @@ def dismiss(mid: int, decision: Literal["dismiss", "restore"], user=current_user
     return {"ok": True}
 
 
+@app.post("/api/qc-templates")
+def qc_template(body: merch.QCPlan, request: Request, user=current_user):
+    with db.workspace_engine().begin() as c:
+        saved = merch.save_qc_plan(c, user, body)
+    request.state.event = "Buyer QC template " + str(saved["id"])
+    return saved
+
+
 @app.post("/api/merch/read")
 def merch_read(body: merch.Scope, user=current_user):
     with db.workspace_engine().connect() as c:
@@ -1160,6 +1181,7 @@ def merch_read(body: merch.Scope, user=current_user):
             "carrier": carrier_status,
             "finance_by_currency": merch.finance_summaries(rows, info.get("currency")),
             "forms": merch.forms,
+            "qc_templates": merch.buyer_qc_plans(c, user.order(c, body.order)["buyer"]) if body.order else [],
             "version": version,
             "rows": [file_store.links(r) for r in rows],
             "finance": merch.finance_summary(rows, info.get("currency")),
@@ -1169,6 +1191,14 @@ def merch_read(body: merch.Scope, user=current_user):
             "capacity": capacity.get("windows", []),
             "factory_aliases": capacity.get("aliases", {}),
         }
+
+
+@app.post("/api/shipment-policy")
+def shipment_policy(body: export_docs.Policy, request: Request, user=current_user):
+    with db.workspace_engine().begin() as c:
+        saved = export_docs.save_policy(c, user, body)
+    request.state.event = "Shipment policy / " + body.buyer
+    return saved
 
 
 @app.post("/api/export-docs/read")
@@ -1272,7 +1302,7 @@ def advanced_write(body: advanced.Write, request: Request, user=current_user):
 
 @app.get("/api/ledger")
 def ledger_read(user=current_user, end: date | None = None, start: date | None = None):
-    user.allow(user.full)
+    user.allow(user.full and (not user.specialist or user.permits("Finance")))
     as_of = str(end) if end else today()
     require(
         as_of <= today() and (start is None or str(start) <= as_of),
@@ -1301,7 +1331,7 @@ def finance_tools(
     start: date | None = None,
     end: date | None = None,
 ):
-    user.allow(user.full)
+    user.allow(user.full and (not user.specialist or user.permits("Finance")))
     last = str(end) if end else today()
     first = str(start) if start else last[:8] + "01"
     require(first <= last <= today(), "Check financial report dates")
@@ -1311,7 +1341,7 @@ def finance_tools(
 
 @app.post("/api/finance-ops")
 def finance_action(body: finance_ops.Write, request: Request, user=current_user):
-    user.allow(user.full and user in ("reviewer", "manager"))
+    user.allow(user.full and (user == "manager" or user.permits("Finance")))
     data = body.data
     imported = (
         finance_ops.import_bank(data)

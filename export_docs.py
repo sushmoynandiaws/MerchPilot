@@ -6,7 +6,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Annotated, Literal
 
 from pydantic import Field
-from sqlalchemy import func, select
+from sqlalchemy import Boolean, Column, String, Table, func, select
 
 import ledger
 import merch
@@ -16,6 +16,41 @@ from domain import Model, Qty, Short, factory_for, now, require, today
 
 PACK = "Export document pack"
 UD = "UD reference"
+RELEASE = "Shipment release"
+policies = Table(
+    "buyer_shipment_policies", db.meta,
+    Column("buyer", String, primary_key=True),
+    Column("require_lc", Boolean, nullable=False),
+    Column("require_ud", Boolean, nullable=False),
+)
+
+
+class Policy(Model):
+    buyer: Short
+    require_lc: bool = False
+    require_ud: bool = False
+
+
+def policy(conn, buyer):
+    values = conn.execute(select(policies).where(policies.c.buyer == buyer)).mappings().first()
+    return dict(values) if values else Policy(buyer=buyer).model_dump()
+
+
+def save_policy(conn, user, body):
+    user.allow(user.permits("Commercial") and user.can_see(body.buyer))
+    db.require_partner(conn, "Buyer", body.buyer)
+    ledger.lock(conn)
+    values = body.model_dump()
+    updated = conn.execute(policies.update().where(policies.c.buyer == body.buyer).values(**values))
+    if not updated.rowcount:
+        conn.execute(policies.insert().values(**values))
+    return values
+
+
+class Release(Model):
+    kind: Literal["Shipment release"]
+    note: Short
+
 Weight = Annotated[Decimal, Field(gt=0, le=10000, decimal_places=3)]
 
 
@@ -65,7 +100,7 @@ class Scope(Model):
 class Entry(Scope):
     version: merch.Positive
     revision: merch.Positive
-    data: Annotated[Pack | UDReference, Field(discriminator="kind")]
+    data: Annotated[Pack | UDReference | Release, Field(discriminator="kind")]
 
 
 class Download(Scope):
@@ -161,7 +196,7 @@ def carton_totals(cartons):
     return sizes, end, str(net), str(gross)
 
 
-def check(pack, booking, group, lines, credit_options, line, line_index):
+def check(pack, booking, group, lines, credit_options, line, line_index, shipment_day=None):
     issues = []
     if merch.find_kind(group, "Cancel booking"):
         return [{"code": "cancelled", "message": "This consignment was cancelled."}]
@@ -173,7 +208,7 @@ def check(pack, booking, group, lines, credit_options, line, line_index):
             }
         ]
     dispatch = merch.find_kind(group, "Dispatch")
-    shipment_day = dispatch["departed"] if dispatch else booking["etd"]
+    shipment_day = shipment_day or (dispatch["departed"] if dispatch else booking["etd"])
     if not dispatch:
         terms = line["confirmed"]
         if pack["terms"] != {k: terms.get(k) for k in pack["terms"]} or any(
@@ -291,10 +326,66 @@ def check(pack, booking, group, lines, credit_options, line, line_index):
     return issues
 
 
+def release_state(conn, order, line_index, lines, booking, group, shipment_day=None):
+    line = order["lines"][line_index]
+    rows = lines[line_index]
+    rules = policy(conn, order["buyer"])
+    pack = merch.find_kind(group, PACK)
+    options = credits(lines)
+    credit = options.get(pack["credit"]) if pack else None
+    approval = merch.find_kind(group, UD)
+    final = next(
+        (row for row in reversed(rows) if row["kind"] == "Inspection" and row["stage"] == "Final"),
+        None,
+    )
+    qc_ok = bool(final and final["result"] == "Pass" and not line.get("qc_hold")
+                 and final.get("qc_terms", merch.qc_terms(line)) == merch.qc_terms(line))
+    if qc_ok:
+        plans = [plan for plan in merch.buyer_qc_plans(conn, order["buyer"]) if plan["stage"] == "Final"]
+        qc_ok = not plans or final.get("template") in {plan["id"] for plan in plans}
+    discrepancies = check(pack, booking, group, lines, options, line, line_index, shipment_day)
+    document_ok = bool(pack and not any(d["code"] in ("stale_pack", "missing", "cancelled") for d in discrepancies))
+    proforma = merch.find_kind(rows, "Proforma invoice")
+    terms = proforma["payment_terms"].casefold().replace("/", "") if proforma else ""
+    lc_required = rules["require_lc"] or bool(pack and pack["credit"]) or terms in (
+        "lc", "letter of credit",
+    )
+    ud_required = rules["require_ud"]
+    checks = [
+        {"label": "Final QC pass", "ok": qc_ok},
+        {"label": "Packing list and commercial invoice", "ok": document_ok},
+        {"label": "Approved sample and packed quantity", "ok": (
+            line["sample"] == "Approved"
+            and line["counts"]["Shipped"] + booking["quantity"]
+            <= min(line["counts"]["Packing"], line["confirmed"].get("qty", 0))
+        )},
+    ]
+    if lc_required:
+        checks.append({"label": "Export L/C discrepancy check", "ok": bool(credit and not discrepancies)})
+    if ud_required:
+        checks.append({"label": "Approved UD reference for this export pack", "ok": bool(
+            pack and approval and approval["state"] == "Approved"
+            and approval["pack_revision"] == pack["revision"]
+        )})
+    evidence = {
+        "pack": pack["revision"] if pack else None,
+        "qc": final["revision"] if final else None,
+        "credit": credit["revision"] if credit else None,
+        "ud": approval["revision"] if ud_required and approval else None,
+        "rules": rules,
+        "terms": line["confirmed"],
+        "requires_lc": lc_required,
+    }
+    signed = merch.find_kind(group, RELEASE)
+    return checks, evidence, signed
+
+
 def view(c, user, scope):
     order, line, lines, rows, booking, group = context(c, user, scope)
     pack = merch.find_kind(group, PACK)
     credit_options = credits(lines)
+    checklist, evidence, signed = release_state(c, order, scope.line, lines, booking, group)
+    dispatched = merch.find_kind(group, "Dispatch")
     return {
         "version": order["version"],
         "revision": len(rows),
@@ -305,7 +396,13 @@ def view(c, user, scope):
         "colour": line["color"],
         "sizes": line["confirmed"].get("sizes", {}),
         "booking": booking,
-        "dispatch": merch.find_kind(group, "Dispatch"),
+        "dispatch": dispatched,
+        "checklist": checklist,
+        "policy": evidence["rules"],
+        "release": signed,
+        "released": bool(dispatched and dispatched.get("release_revision")) or bool(
+            signed and signed["evidence"] == evidence and all(row["ok"] for row in checklist)
+        ),
         "cancelled": bool(merch.find_kind(group, "Cancel booking")),
         "pack": pack,
         "ud": merch.find_kind(group, UD),
@@ -326,7 +423,9 @@ def view(c, user, scope):
 
 
 def save(c, user, scope):
-    user.edit()
+    if not user.permits("Commercial"):
+        user.edit()
+        user.allow(isinstance(scope.data, Pack))
     user.order(c, scope.order)
     ledger.lock(c)
     db.read(c, scope.order, lock=True)
@@ -339,7 +438,12 @@ def save(c, user, scope):
     )
     data = scope.data
     extra = {}
-    if isinstance(data, Pack):
+    if isinstance(data, Release):
+        require(not merch.find_kind(group, "Dispatch"), "Shipment has already been dispatched")
+        checklist, evidence, _ = release_state(c, order, scope.line, lines, booking, group)
+        require(all(row["ok"] for row in checklist), incomplete_message(checklist))
+        extra = {"evidence": evidence}
+    elif isinstance(data, Pack):
         require(str(data.issued) <= today(), "Invoice date cannot be in the future")
         dispatch = merch.find_kind(group, "Dispatch")
         last_pack = merch.find_kind(group, PACK)
@@ -415,7 +519,6 @@ def save(c, user, scope):
             else [],
         }
     else:
-        user.allow(user == "reviewer")
         pack = merch.find_kind(group, PACK)
         require(
             pack and (pack["lc_reference"] or pack["contract_reference"]),
@@ -425,7 +528,7 @@ def save(c, user, scope):
             str(data.event_date) <= today(), "UD event date cannot be in the future"
         )
         previous = merch.find_kind(group, UD)
-        if previous and previous["state"] == "Submitted":
+        if previous and previous["state"] == "Submitted" and previous["pack_revision"] == pack["revision"]:
             require(
                 data.state in ("Approved", "Returned")
                 and (data.authority, data.application)
@@ -437,7 +540,7 @@ def save(c, user, scope):
         else:
             require(
                 data.state == "Submitted"
-                and (not previous or previous["state"] == "Returned"),
+                and (not previous or previous["state"] == "Returned" or previous["pack_revision"] != pack["revision"]),
                 "Record submission first. An approved UD reference is retained.",
             )
             require(
@@ -469,24 +572,29 @@ def save(c, user, scope):
     return record
 
 
-def ensure_dispatch(rows, line, consignment):
-    group = [r for r in rows if r.get("consignment") == consignment]
-    pack = merch.find_kind(group, PACK)
-    if pack:
-        require(
-            pack["terms"] == approved_terms(line),
-            "Refresh the export documents against the approved PO before dispatch",
-        )
-        totals = Counter()
-        for current in active_packs(rows).values():
-            totals.update(current["sizes"])
-        require(
-            all(
-                q <= line["confirmed"]["sizes"].get(size, 0)
-                for size, q in totals.items()
-            ),
-            "Resolve carton quantities against the approved sizes before dispatch",
-        )
+def incomplete_message(checklist):
+    pending = ", ".join(row["label"] for row in checklist if not row["ok"])
+    return "Complete shipment release checklist: " + pending
+
+
+def ensure_dispatch(conn, order, oid, line_index, dispatch):
+    lines = line_rows(conn, oid, len(order["lines"]))
+    rows = lines[line_index]
+    group = [row for row in rows if row.get("consignment") == dispatch.consignment]
+    booking = merch.find_kind(group, "Booking")
+    checks, evidence, signed = release_state(
+        conn, order, line_index, lines, booking, group, str(dispatch.departed)
+    )
+    require(all(row["ok"] for row in checks), incomplete_message(checks))
+    require(signed and signed["evidence"] == evidence,
+            "Commercial must sign off the current shipment release checklist")
+    sizes = order["lines"][line_index]["confirmed"]["sizes"]
+    totals = Counter()
+    for pack in active_packs(rows).values():
+        totals.update(pack["sizes"])
+    require(all(qty <= sizes.get(size, 0) for size, qty in totals.items()),
+            "Resolve carton quantities against the approved sizes before dispatch")
+    return signed["revision"]
 
 
 def download(c, user, scope):
