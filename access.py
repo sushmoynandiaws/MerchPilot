@@ -320,12 +320,21 @@ def save_employee(body):
             )
 
 
+def shared_staff_logins(conn):
+    return not db.company_slug.get() and conn.scalar(
+        select(employees.c.login).limit(1)
+    ) is None
+
+
+def sign_in_roles():
+    with db.workspace_engine().connect() as conn:
+        return list(ROLES) if shared_staff_logins(conn) else ["manager"]
+
+
 def profile(login):
-    if db.company_slug.get() and login in ("assistant", "reviewer"):
-        return None
     with db.workspace_engine().connect() as c:
         if login in ROLES:
-            if login != "manager" and c.scalar(select(employees.c.login).limit(1)):
+            if login != "manager" and not shared_staff_logins(c):
                 return None
             info = {"name": "Company Manager"} if db.company_slug.get() else None
             return User(login, info), 0, None

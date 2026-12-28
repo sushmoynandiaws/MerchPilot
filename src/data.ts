@@ -118,6 +118,7 @@ export const apiURL = (path: string) =>
 export type Identity = {
   company?: CompanyInfo;
   company_admin?: boolean;
+  sign_in_roles?: string[];
   full: boolean;
   masked: boolean;
   department: string;

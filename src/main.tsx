@@ -651,41 +651,31 @@ function App() {
               </button>
             </div>
           ) : id?.demo && signInPage ? (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const choice = new FormData(e.currentTarget).get("role");
-                attempt(() => login(String(choice)));
-              }}
-            >
+            <div className="stack">
               <h1>Sign in</h1>
-              <p>
-                Choose a role to explore the demo workspace with sample orders.
-              </p>
-              <label htmlFor="demo-role">Demo role</label>
-              <select id="demo-role" name="role">
-                {Object.entries(roles).map(([r, v]) => (
-                  <option key={r} value={r}>
-                    {v}
-                  </option>
+              <p>Try a role in the demo workspace.</p>
+              <div className="login-shortcuts" role="group" aria-label="Demo roles">
+                {Object.entries(roles).map(([role, label]) => (
+                  <button key={role} className="btn" disabled={busy} onClick={() => attempt(() => login(role))}>
+                    Demo as {label}
+                  </button>
                 ))}
-              </select>
-              <button className="primary" disabled={busy}>
-                Sign in to demo
-              </button>
-            </form>
+              </div>
+            </div>
           ) : id && !id.demo ? (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                let f = new FormData(e.currentTarget);
-                attempt(() =>
-                  login(
-                    String(f.get("username") || f.get("role")),
-                    String(f.get("password")),
-                    String(f.get("code") || ""),
-                  ),
-                );
+                const inputs = new FormData(e.currentTarget);
+                const submitter = (e.nativeEvent as SubmitEvent).submitter;
+                const shortcut = submitter instanceof HTMLButtonElement ? submitter.value : "";
+                const username = shortcut || String(inputs.get("username") || "").trim().toLowerCase();
+                if (!username) {
+                  fail("Enter your employee login or choose a role below.");
+                  e.currentTarget.querySelector<HTMLInputElement>('[name="username"]')?.focus();
+                  return;
+                }
+                attempt(() => login(username, String(inputs.get("password")), String(inputs.get("code") || "")));
               }}
             >
               <h1>{id.company ? "Sign in to " + id.company.name : "Sign in"}</h1>
@@ -695,17 +685,12 @@ function App() {
                 aria-label="Employee login"
                 placeholder={id.company ? "Manager or employee login" : "Employee login (if assigned)"}
               />
-              <select name="role" aria-label="Role">
-                {Object.entries(roles).filter(([r]) => !id.company || r === "manager").map(([r, v]) => (
-                  <option value={r} key={r}>
-                    {v}
-                  </option>
-                ))}
-              </select>
               <input
                 required
                 type="password"
                 name="password"
+                autoComplete="current-password"
+                aria-label="Password"
                 placeholder="Password"
               />
               <input
@@ -719,6 +704,16 @@ function App() {
               <button className="primary" disabled={busy}>
                 Sign in
               </button>
+              <div className="login-shortcuts" role="group" aria-label="Quick sign-in">
+                {(id.sign_in_roles || (id.company ? ["manager"] : Object.keys(roles))).map((role) => (
+                  <button key={role} type="submit" className="btn" value={role} disabled={busy}>
+                    Sign in as {roles[role]}
+                  </button>
+                ))}
+              </div>
+              <a className="partner-sign-in" href={companyQuery ? companyQuery + "&portal=1" : "?portal=1"}>
+                Buyer or factory sign-in
+              </a>
             </form>
           ) : (
             <button onClick={() => attempt(start)}>

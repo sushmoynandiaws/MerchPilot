@@ -107,12 +107,12 @@ test("manager protects the test workspace, signs back in and opens both connecti
   await page.goto("/about/");
   await page.locator("header .login").click();
   await expect(page.getByLabel("Employee login")).toBeVisible();
-  await expect(page.getByLabel("Demo role")).toHaveCount(0);
-  await page
-    .getByRole("combobox", { name: "Role", exact: true })
-    .selectOption("manager");
+  await expect(button("Demo as Manager")).toHaveCount(0);
+  await expect(button("Sign in as Reporting assistant")).toBeVisible();
+  await expect(button("Sign in as Merchandiser")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Buyer or factory sign-in" })).toHaveAttribute("href", "?portal=1");
   await page.getByPlaceholder("Password").fill("test-only-password-manager");
-  await button("Sign in").click();
+  await button("Sign in as Manager").click();
   await ready(
     page.getByRole("heading", { name: "Order overview" }),
   ).toBeVisible();
@@ -147,6 +147,8 @@ test("manager protects the test workspace, signs back in and opens both connecti
   await ready(page.getByText("floor-test")).toBeVisible();
   await button("Account and roles").click();
   await button("Sign out").click();
+  await expect(button("Sign in as Reporting assistant")).toHaveCount(0);
+  await expect(button("Sign in as Merchandiser")).toHaveCount(0);
   await page.getByLabel("Employee login").fill("floor-test");
   await page.getByPlaceholder("Password").fill("production-test-only");
   await button("Sign in").click();

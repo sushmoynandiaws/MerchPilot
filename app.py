@@ -288,6 +288,8 @@ def session(request: Request):
                     otp=bool(otp.get("active")),
                 )
                 result["users"][str(u)] = u.name
+    if request.url.path == "/api/session" and not result["role"] and not result["demo"]:
+        result["sign_in_roles"] = access.sign_in_roles()
     return result
 
 

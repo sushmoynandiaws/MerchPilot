@@ -1124,7 +1124,8 @@ legend {
 .login {
   display: grid;
   place-items: center;
-  height: 100dvh;
+  min-height: 100dvh;
+  padding: 20px 0;
 }
 .login section {
   width: min(94vw, 370px);
@@ -1144,9 +1145,18 @@ legend {
   color: var(--teal);
   text-underline-offset: 3px;
 }
-.login label[for="demo-role"] {
-  margin-bottom: -10px;
-  font-weight: 600;
+.login-shortcuts {
+  display: grid;
+  gap: 8px;
+}
+.login-shortcuts .btn {
+  width: 100%;
+  justify-content: center;
+}
+.login .partner-sign-in {
+  justify-self: center;
+  color: var(--teal);
+  text-underline-offset: 3px;
 }
 @media (max-width: 1180px) {
   :root {

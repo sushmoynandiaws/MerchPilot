@@ -70,8 +70,9 @@ test("login requires an explicit choice and preserves existing sessions", async 
   await page.goto("/about/");
   await page.locator(".hero .login").click();
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
-  await page.getByLabel("Demo role").selectOption("reviewer");
-  await page.getByRole("button", { name: "Sign in to demo" }).click();
+  await expect(page.getByRole("button", { name: "Demo as Reporting assistant" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Demo as Manager" })).toBeVisible();
+  await page.getByRole("button", { name: "Demo as Merchandiser" }).click();
   await expect(
     page.getByRole("heading", { name: "Order overview" }),
   ).toBeVisible();
