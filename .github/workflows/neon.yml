@@ -3,6 +3,8 @@ name: Test and deploy MerchPilot
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -55,7 +57,7 @@ jobs:
   deploy:
     name: Deploy Neon backend
     needs: [backend-tests, browser-tests]
-    if: github.ref == 'refs/heads/main' && github.repository == 'sushmoynandiaws/MerchPilot'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'sushmoynandiaws/MerchPilot'
     concurrency:
       group: merchpilot-neon-production
       cancel-in-progress: false
