@@ -595,6 +595,8 @@ def split_order(c, oid, data, actor):
                 "follow": {},
                 "tasks": [],
             }
+            if template := source.get("plan", {}).get("template"):
+                line["plan"] = {"template": deepcopy(template)}
             lines.append(line)
         old = line.get("allocation")
         changed = not old or (old["qty"], old["sizes"]) != (a.qty, a.sizes)

@@ -6,7 +6,7 @@ from datetime import date, datetime
 from typing import Literal
 
 from pydantic import Field
-from sqlalchemy import JSON, Column, Integer, Table, select
+from sqlalchemy import JSON, Column, Integer, String, Table, UniqueConstraint, select
 
 import gateway
 import mail_sync
@@ -181,6 +181,117 @@ STEPS = {
 }
 
 
+templates = Table(
+    "ta_templates",
+    db.meta,
+    Column("id", Integer, primary_key=True),
+    Column("buyer", String, nullable=False, index=True),
+    Column("name_key", String, nullable=False),
+    Column("version", Integer, nullable=False),
+    Column("body", JSON, nullable=False),
+    UniqueConstraint("buyer", "name_key"),
+)
+
+
+class Template(Model):
+    id: int = Field(default=0, ge=0)
+    version: int = Field(default=0, ge=0)
+    buyer: Short
+    name: Short
+    offsets: dict[str, int]
+
+
+class TemplateApply(Model):
+    oid: int = Field(gt=0)
+    line: int = Field(ge=0)
+    version: int = Field(gt=0)
+    template: int = Field(ge=0)
+    template_version: int = Field(default=0, ge=0)
+    all_allocations: bool = True
+
+
+def template_list(c, user):
+    user.allow(not user.masked)
+    return [
+        {"id": row.id, "buyer": row.buyer, "version": row.version, **row.body}
+        for row in c.execute(select(templates).order_by(templates.c.buyer, templates.c.name_key))
+        if user.can_see(row.buyer)
+    ]
+
+
+def save_template(c, user, v):
+    user.allow(user == "reviewer" and user.can_see(v.buyer))
+    db.require_partner(c, "Buyer", v.buyer)
+    require(set(v.offsets) == set(STEPS), "Enter an offset for every milestone")
+    offsets = [v.offsets[stage] for stage in STEPS]
+    require(
+        365 >= offsets[0] and offsets == sorted(offsets, reverse=True) and offsets[-1] == 0,
+        "Offsets must be within 365 calendar days, in sequence, with shipment at zero",
+    )
+    body = {"name": v.name, "offsets": v.offsets, "by": user.actor, "at": now()}
+    values = {"name_key": v.name.casefold(), "version": v.version + 1, "body": body}
+    require(not c.scalar(
+        select(templates.c.id).where(
+            templates.c.buyer == v.buyer, templates.c.name_key == values["name_key"],
+            templates.c.id != v.id,
+        )
+    ), "This buyer already has a template with that name")
+    if v.id:
+        result = c.execute(templates.update().where(
+            templates.c.id == v.id, templates.c.version == v.version,
+            templates.c.buyer == v.buyer,
+        ).values(**values))
+        if result.rowcount != 1:
+            raise RuntimeError("Template changed. Refresh before editing.")
+        return v.id
+    require(v.version == 0, "Choose a current template")
+    return c.execute(templates.insert().values(buyer=v.buyer, **values)).inserted_primary_key[0]
+
+
+def apply_template(c, user, v):
+    user.edit()
+    order = user.order(c, v.oid)
+    require(v.line < len(order["lines"]), "Unknown PO line")
+    snapshot = None
+    if v.template:
+        template = c.execute(select(templates).where(templates.c.id == v.template)).first()
+        require(template and template.buyer == order["buyer"], "Select a template for this buyer")
+        if template.version != v.template_version:
+            raise RuntimeError("Template changed. Refresh before applying.")
+        snapshot = {
+            "id": template.id, "version": template.version,
+            "name": template.body["name"], "offsets": template.body["offsets"],
+        }
+    row = db.read(c, v.oid, lock=True)
+    if row.version != v.version:
+        raise RuntimeError("Order changed. Refresh before applying.")
+    line = row.body["lines"][v.line]
+    group = line.get("allocation", {}).get("source_line")
+    changes = []
+    for i, item in enumerate(row.body["lines"]):
+        if i != v.line and not (
+            v.all_allocations and group is not None and
+            item.get("allocation", {}).get("source_line") == group
+        ):
+            continue
+        previous = item.get("plan", {})
+        current = {k: val for k, val in previous.items() if k not in ("dates", "template")}
+        if snapshot:
+            current["template"] = snapshot
+        if previous != current:
+            changes.append((i, previous, current))
+            item["plan"] = current
+    if changes:
+        c.execute(db.orders.update().where(
+            db.orders.c.id == v.oid, db.orders.c.version == v.version,
+        ).values(body=row.body, version=v.version + 1))
+        # One order version records a single multi-factory template application.
+        db.log(c, v.oid, v.version + 1, user.actor, "calendar",
+               "Buyer T&A template applied" if snapshot else "Default T&A applied",
+               {"plans": {str(i): old for i, old, _ in changes}},
+               {"plans": {str(i): new for i, _, new in changes}}, v.line)
+
+
 class Plan(Model):
     oid: int
     line: int = Field(ge=0)
@@ -214,6 +325,8 @@ def plan(c, u, v):
     saved = v.model_dump(mode="json", include={"owner", "dates", "inspected", "note"})
     if v.reset:
         saved.pop("dates")
+    if previous.get("template"):
+        saved["template"] = previous["template"]
     l["plan"] = saved
     if (
         c.execute(
@@ -245,20 +358,26 @@ def calendar(orders):
             plan = l.get("plan", {})
             owner = plan.get("owner", o["owner"])
             sent = l["sample"] in ["Sent", "Received", "Approved"]
+            approved = l["sample"] == "Approved" and (
+                not (l.get("latestTech") or l.get("managedPP"))
+                or l.get("releasedTech") == l.get("latestTech", 0)
+            )
+            if "ppStatus" in l:
+                sent = l["ppStatus"] in ("Sent", "Received", "Approved", "Changes needed")
+                approved = l["ppStatus"] == "Approved"
+            template = plan.get("template", {})
+            offsets = template.get("offsets", STEPS)
             done = [
                 l["sample"] != "Awaiting fabric",
                 sent,
-                l["sample"] == "Approved"
-                and (
-                    not (l.get("latestTech") or l.get("managedPP"))
-                    or l.get("releasedTech") == l.get("latestTech", 0)
-                ),
+                approved,
                 l["counts"]["Cutting"] > 0,
                 not l["qc_hold"] if "qc_hold" in l else plan.get("inspected", False),
                 l["counts"]["Shipped"] > 0
                 and l["counts"]["Shipped"] >= l["confirmed"].get("qty", 10**10),
             ]
-            for (stage, days), finished in zip(STEPS.items(), done, strict=True):
+            for stage, finished in zip(STEPS, done, strict=True):
+                days = offsets[stage]
                 due = (
                     plan.get("dates", {}).get(stage)
                     or date.fromordinal(max(1, deadline.toordinal() - days)).isoformat()
@@ -272,6 +391,7 @@ def calendar(orders):
                         "due": due,
                         "owner": owner,
                         "manual": bool(plan.get("dates")),
+                        "template": template.get("name", ""),
                         "note": plan.get("note", ""),
                         "latePlan": due > deadline.isoformat(),
                         "target": deadline.isoformat(),
@@ -281,8 +401,8 @@ def calendar(orders):
     return result
 
 
-def worklist(orders, inquiries=(), milestones=()):
-    entries = []
+def worklist(orders, inquiries=(), milestones=(), pending=()):
+    entries = list(pending)
     for o in orders:
         for i, l in enumerate(o["lines"]):
             if "mailReview" in l:

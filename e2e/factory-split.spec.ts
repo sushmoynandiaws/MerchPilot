@@ -99,4 +99,24 @@ test("PO-7801 splits into two independently tracked factory allocations", async 
   await page.getByLabel("Portal receipt or evidence reference").fill("Acknowledgement A");
   await page.getByRole("button", { name: "Save UD reference" }).click();
   await expect(page.getByText("BGMEA · Submitted", { exact: true })).toBeVisible();
+
+  await page.goto("/#T&A%20calendar/1/0");
+  await page.reload();
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("Buyer T&A templates").click();
+  await page.getByLabel("Template buyer", { exact: true }).selectOption(order.buyer);
+  await page.getByLabel("Template name").fill("Standard Polo");
+  await page.getByLabel("Inspection", { exact: true }).fill("2");
+  await button("Save buyer template").click();
+  await expect(page.getByRole("option", { name: /Standard Polo/ })).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  const edit = page.getByRole("row").filter({ hasText: "Shipment" }).getByRole("button", { name: "Edit plan" });
+  await edit.click();
+  await button("Use buyer template").click();
+  await page.getByLabel("T&A template", { exact: true }).selectOption({ label: "Standard Polo" });
+  await button("Apply template").click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const applied = (await readOrder()).order;
+  expect(applied.lines.map((line: { plan: { template: { name: string } } }) =>
+    line.plan.template.name)).toEqual(["Standard Polo", "Standard Polo"]);
 });

@@ -211,6 +211,7 @@ def dataset(view, orders, events, start, end, checks=(), milestones=()):
                     "Status": "Complete" if m["done"] else m.get("status", "Open"),
                     "Outside target": "Yes" if m["latePlan"] else "No",
                     "Delivery target": m["target"],
+                    "Buyer template": m.get("template") or "—",
                 }
             )
             links.append((o["id"], m["line"]))

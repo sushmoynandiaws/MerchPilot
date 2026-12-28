@@ -23,6 +23,7 @@ import advanced
 import mail_sync as mail
 import gateway
 import office
+import portal
 import reports
 import store as db
 import vault
@@ -143,7 +144,8 @@ def issue(c, u, key):
     u.allow(not u.masked)
     orders = u.orders(c)
     items = worklist(
-        orders, milestones=advanced.milestone_calendar(orders, advanced.all_rows(c))
+        orders, milestones=advanced.milestone_calendar(orders, advanced.all_rows(c)),
+        pending=portal.pending_actions(c, orders),
     )
     item = next((e for e in items if e["id"] == key), None)
     require(item, "This item has changed or was resolved. Refresh the list.")
@@ -540,7 +542,7 @@ def decide(u, rid, v):
 
 
 def followups(c, u, orders, inquiries, milestones):
-    tasks = worklist(orders, inquiries, milestones)
+    tasks = worklist(orders, inquiries, milestones, portal.pending_actions(c, orders))
     letters = listing(c, u, "mail")
     track_replies(c, u, letters, tasks)
     return tasks, letters

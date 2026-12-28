@@ -1516,6 +1516,28 @@ def conversion(i: int, body: ops.Conversion, user=current_user):
         return {"id": ops.convert(c, user, i, body)}
 
 
+@app.get("/api/ta-templates")
+def ta_templates(user=current_user):
+    with db.engine.connect() as c:
+        return {"templates": ops.template_list(c, user), "defaults": ops.STEPS}
+
+
+@app.post("/api/ta-templates")
+def save_ta_template(body: ops.Template, request: Request, user=current_user):
+    with db.engine.begin() as c:
+        template = ops.save_template(c, user, body)
+    request.state.event = f"Saved buyer T&A template {template}"
+    return {"id": template}
+
+
+@app.post("/api/ta-templates/apply")
+def apply_ta_template(body: ops.TemplateApply, request: Request, user=current_user):
+    with db.engine.begin() as c:
+        ops.apply_template(c, user, body)
+    request.state.event = f"Applied buyer T&A template / PO {body.oid} / line {body.line + 1}"
+    return {"ok": True}
+
+
 @app.post("/api/plan")
 def save_plan(body: ops.Plan, request: Request, user=current_user):
     with db.engine.begin() as c:

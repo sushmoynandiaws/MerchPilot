@@ -2297,7 +2297,7 @@ function PartnerAdmin(p: Panel) {
               #{r.id} {r.kind} / {r.ref} / {r.partner} / {r.status}
             </summary>
             <p>
-              {r.notes} | {r.stage || r.decision || ""} {r.count || ""} ·{" "}
+              {r.notes} | {r.stage || r.decision || r.requested_delivery || ""} {r.count || ""} ·{" "}
               {r.event_date}
             </p>
             {r.photo && (

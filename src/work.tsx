@@ -1,3 +1,4 @@
+import { TATemplates } from "./ta-templates";
 import {
   useState,
   useEffect,
@@ -881,6 +882,7 @@ function Calendar(p: Panel) {
     dialog("Milestone plan");
   };
   const todo = items.filter((x) => !x.done);
+  const current = orderOf(d, v);
   return (
     <>
       <Metrics
@@ -908,6 +910,9 @@ function Calendar(p: Panel) {
           </div>
         )}
         <Tabs options={["Agenda", "Week"]} value={mode} change={view} />
+        {p.id.role === "reviewer" && <div className="heading">
+          <button onClick={() => dialog("Buyer T&A templates")}>Buyer T&A templates</button>
+        </div>}
         <div className="heading">
           <div className="row">
             <Query value={q} set={set} placeholder="PO, milestone or owner" />
@@ -965,9 +970,8 @@ function Calendar(p: Panel) {
                       ? "Advanced T&A · " + r.status
                       : r.manual
                         ? "Custom dates"
-                        : r.confirmed
-                          ? "Approved date"
-                          : "Buyer target"}
+                        : r.template ||
+                          (r.confirmed ? "Approved date" : "Buyer target")}
                     {r.latePlan ? " · Past target" : ""}
                   </small>
                 </td>
@@ -1036,7 +1040,7 @@ function Calendar(p: Panel) {
           delivery. Edit each line to fit your factory.
         </footer>
       </section>
-      {title && (
+      {title === "Milestone plan" && (
         <Modal title={title} close={dialog}>
           <form
             onSubmit={(e) => {
@@ -1110,7 +1114,17 @@ function Calendar(p: Panel) {
               Save plan
             </button>
           </form>
+          {can && current && <div className="pad">
+            {v.template && <p>Current buyer template: {v.template}</p>}
+            <button onClick={() => dialog("Apply buyer template")}>Use buyer template</button>
+          </div>}
         </Modal>
+      )}
+      {title === "Buyer T&A templates" && (
+        <Modal title={title} close={dialog}><TATemplates p={p} /></Modal>
+      )}
+      {title === "Apply buyer template" && current && (
+        <Modal title={title} close={dialog}><TATemplates p={p} order={current} line={v.line} /></Modal>
       )}
     </>
   );
@@ -2099,6 +2113,7 @@ function Follow(p: Panel) {
                   <div className="row">
                     <button
                       onClick={() => {
+                        if (x.category === "Portal review") return p.go("Partner Portals/" + x.key.slice(7));
                         if (x.mail) return p.go("Mailbox/" + x.mail);
                         if (x.inquiry)
                           return p.go("Inquiries/record/" + x.inquiry);

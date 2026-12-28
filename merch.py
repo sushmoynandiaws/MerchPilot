@@ -879,7 +879,7 @@ def scope_record(c, u, s, v, rows, info, line):
                 "PP sample approval required",
             )
             require(
-                req["factory"] == u.order(c, s.order)["factory"],
+                req["factory"] == factory_for(u.order(c, s.order), line),
                 "PP sample must match the order factory",
             )
             if find_kind(rows, "Tech pack"):
@@ -1509,22 +1509,25 @@ def save(c, u, s):
                 target["counts"],
                 s.line,
             )
-    if line and (
-        isinstance(v, TechPack)
-        or isinstance(v, SampleRequest)
-        and v.sample_type == "PP"
-    ):
+    pp_event = isinstance(v, (SampleUpdate, SampleDecision)) and (
+        (find_kind(rows, "Sample request", v.sample_request) or {}).get("sample_type") == "PP"
+    )
+    if line and (isinstance(v, TechPack) or isinstance(v, SampleRequest) and v.sample_type == "PP" or pp_event):
         row = db.read(c, s.order)
         target = row.body["lines"][s.line]
         previous = {
-            k: target.get(k) for k in ("latestTech", "managedPP", "releasedTech")
+            k: target.get(k) for k in ("latestTech", "managedPP", "releasedTech", "ppStatus")
         }
-        target["ppOpened"] = today()
-        if isinstance(v, TechPack):
-            target["latestTech"] = len(rows) + 1
+        if pp_event:
+            target["ppStatus"] = v.decision if isinstance(v, SampleDecision) else v.status
         else:
-            target["managedPP"] = True
-            target.pop("releasedTech", None)
+            target["ppOpened"] = today()
+            target["ppStatus"] = "Requested"
+            if isinstance(v, TechPack):
+                target["latestTech"] = len(rows) + 1
+            else:
+                target["managedPP"] = True
+                target.pop("releasedTech", None)
         if (
             c.execute(
                 db.orders.update()
@@ -1540,7 +1543,7 @@ def save(c, u, s):
             version + 1,
             u.actor,
             v.kind,
-            "PP release requires current specification",
+            "PP sample workflow updated",
             previous,
             {k: target.get(k) for k in previous},
             s.line,
