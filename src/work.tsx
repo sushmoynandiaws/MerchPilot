@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  apiURL,
   factoryName,
   day,
   timestamp,
@@ -1319,7 +1320,7 @@ function Excel(p: Panel) {
             <FileSpreadsheet />
             Workbook review
           </h2>
-          <a className="dl" href="/api/excel/template">
+          <a className="dl" href={apiURL("excel/template")}>
             <Download />
             Download template
           </a>
@@ -1799,7 +1800,7 @@ function Outbox({ p, rows }: { p: Panel; rows: Values[] }) {
               <td>
                 <div className="row">
                   {x.kind !== "Follow-up" && (
-                    <a className="dl" href={"/api/brief/" + x.id + "/download"}>
+                    <a className="dl" href={apiURL("brief/" + x.id + "/download")}>
                       <Download />
                       XLSX
                     </a>
@@ -1836,7 +1837,7 @@ function Outbox({ p, rows }: { p: Panel; rows: Values[] }) {
           )}
           <pre>{v.text}</pre>
           {v.kind !== "Follow-up" && (
-            <a className="dl" href={"/api/brief/" + v.id + "/download"}>
+            <a className="dl" href={apiURL("brief/" + v.id + "/download")}>
               <Download />
               Review attached workbook
             </a>
@@ -2472,7 +2473,7 @@ function Briefing(p: Panel) {
         <div className="between">
           <h2>{day(data.date, true)} · Dhaka</h2>
           <div className="row wrap-row">
-            <a className="btn" href="/api/briefing?format=xlsx">
+            <a className="btn" href={apiURL("briefing?format=xlsx")}>
               Download briefing
             </a>
             {p.id.full && (

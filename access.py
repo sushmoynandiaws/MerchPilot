@@ -58,7 +58,7 @@ login_limits = Table(
 def reserve_login(request, login, realm):
     host = request.client.host if request.client else "local"
     key = vault.fingerprint(f"{realm}|{host}|{login}")
-    with vault.mutex, db.engine.begin() as c:
+    with vault.mutex, db.workspace_engine().begin() as c:
         stamp = int(time.time())
         expired = login_limits.c.expires <= stamp
         insert = pg_insert if c.dialect.name == "postgresql" else sqlite_insert
@@ -83,13 +83,13 @@ def reserve_login(request, login, realm):
 
 
 def clear_login(key):
-    with vault.mutex, db.engine.begin() as c:
+    with vault.mutex, db.workspace_engine().begin() as c:
         c.execute(login_limits.delete().where(login_limits.c.key == key))
 
 
 def login_review():
     start = (datetime.now(UTC) - timedelta(hours=24)).isoformat()
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         rows = (
             c.execute(
                 select(
@@ -116,7 +116,7 @@ def login_review():
 def start_session(user, previous=None):
     token = secrets.token_urlsafe(32)
     stamp = int(time.time())
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         c.execute(sessions.delete().where(sessions.c.expires <= stamp))
         if previous:
             c.execute(
@@ -136,7 +136,7 @@ def start_session(user, previous=None):
 def session_valid(login, token):
     if not token:
         return False
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         return bool(
             c.scalar(
                 select(sessions.c.key).where(
@@ -149,7 +149,7 @@ def session_valid(login, token):
 
 
 def active_sessions(user, token):
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         rows = c.execute(
             select(sessions)
             .where(
@@ -163,7 +163,7 @@ def active_sessions(user, token):
 
 
 def revoke_session(user, key):
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         return c.execute(
             sessions.delete().where(
                 sessions.c.key == key, sessions.c.login == user.login
@@ -172,7 +172,7 @@ def revoke_session(user, key):
 
 
 def audit(actor, event, status=200):
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         c.execute(
             journal.insert().values(
                 at=now(), actor=actor, event=event[:300], status=status
@@ -181,7 +181,7 @@ def audit(actor, event, status=200):
 
 
 def history(q, offset):
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         stmt = select(journal)
         if q:
             stmt = stmt.where(
@@ -277,13 +277,13 @@ class Employee(Model):
 
 
 def staff():
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         return list(c.scalars(select(employees.c.info).order_by(employees.c.login)))
 
 
 def save_employee(body):
     require(body.login not in ROLES, "Choose an individual login")
-    with vault.mutex, db.engine.begin() as c:
+    with vault.mutex, db.workspace_engine().begin() as c:
         row = c.execute(
             select(employees).where(employees.c.login == body.login)
         ).first()
@@ -304,8 +304,7 @@ def save_employee(body):
                 pw == pw.strip() and 12 <= len(pw) <= 160,
                 "Use 12–160 characters without surrounding spaces",
             )
-            salt = secrets.token_hex(16)
-            cred = {"salt": salt, "hash": vault.digest(pw, salt)}
+            cred = vault.password_record(pw)
         else:
             require(row, "A new employee needs a password")
             cred = row.credential
@@ -322,11 +321,14 @@ def save_employee(body):
 
 
 def profile(login):
-    with db.engine.connect() as c:
+    if db.company_slug.get() and login in ("assistant", "reviewer"):
+        return None
+    with db.workspace_engine().connect() as c:
         if login in ROLES:
             if login != "manager" and c.scalar(select(employees.c.login).limit(1)):
                 return None
-            return User(login), 0, None
+            info = {"name": "Company Manager"} if db.company_slug.get() else None
+            return User(login, info), 0, None
         r = c.execute(select(employees).where(employees.c.login == login)).first()
         if r and r.info["active"]:
             return (

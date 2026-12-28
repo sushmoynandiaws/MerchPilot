@@ -239,6 +239,10 @@ def bank_candidates(entries):
 
 
 def providers():
+    from store import company_slug
+
+    if company_slug.get():
+        return {}
     try:
         value = json.loads(os.getenv("MERCH_BANK_FEEDS", "{}"))
         require(isinstance(value, dict), "Invalid bank feed configuration")

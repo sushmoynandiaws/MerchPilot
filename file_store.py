@@ -6,6 +6,14 @@ import os
 import secrets
 from functools import lru_cache
 
+from store import company_slug
+
+
+def object_prefix(folder):
+    slug = company_slug.get()
+    return f"companies/{slug}/{folder}/" if slug else f"{folder}/"
+
+
 TYPES = {"attachment": ("application/pdf", "pdf"), "photo": ("image/jpeg", "jpg")}
 
 
@@ -41,7 +49,7 @@ def store(body):
         if not isinstance(value, str) or not value.startswith(prefix):
             raise ValueError("Invalid attachment")
         raw = base64.b64decode(value[len(prefix) :], validate=True)
-        key = f"records/{hashlib.sha256(raw).hexdigest()}.{suffix}"
+        key = object_prefix("records") + f"{hashlib.sha256(raw).hexdigest()}.{suffix}"
         try:
             client().put_object(
                 Bucket=bucket,
@@ -60,6 +68,9 @@ def links(body):
     row = dict(body)
     for field in TYPES:
         if isinstance(ref := row.get(field), dict) and "object" in ref:
+            key = ref["object"]
+            if not key.startswith((object_prefix("records"), object_prefix("checks"))):
+                raise PermissionError("Attachment outside this workspace")
             row[field] = client().generate_presigned_url(
                 "get_object",
                 Params={"Bucket": os.environ["ERP_BUCKET"], "Key": ref["object"]},
@@ -72,7 +83,7 @@ def check():
     import httpx
 
     bucket = os.environ["ERP_BUCKET"]
-    key = "checks/" + secrets.token_hex(16)
+    key = object_prefix("checks") + secrets.token_hex(16)
     sample = secrets.token_bytes(32)
     s3 = client()
     s3.put_object(Bucket=bucket, Key=key, Body=sample)

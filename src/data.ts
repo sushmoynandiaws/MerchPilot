@@ -102,7 +102,22 @@ export type Data = {
   role: string;
   labels: Record<string, string>;
 };
+export type CompanyInfo = {
+  name: string;
+  slug: string;
+  plan: string;
+  status: string;
+  active_until: string | null;
+};
+export const companySlug = new URLSearchParams(location.search).get("company");
+export const companyQuery = companySlug ? "?company=" + encodeURIComponent(companySlug) : "";
+export const apiURL = (path: string) =>
+  "/api/" + (companySlug && path !== "saas/activate"
+    ? "company/" + encodeURIComponent(companySlug) + "/" : "") + path;
+
 export type Identity = {
+  company?: CompanyInfo;
+  company_admin?: boolean;
   full: boolean;
   masked: boolean;
   department: string;
@@ -147,12 +162,12 @@ export function display(v: any, k: string, obj: Values = {}) {
 }
 export const updates =
   typeof BroadcastChannel !== "undefined"
-    ? new BroadcastChannel("merchpilot-workspace")
+    ? new BroadcastChannel("merchpilot-workspace" + companyQuery)
     : null;
 
 export async function api(path: string, body?: unknown, blob = false) {
   let res = await fetch(
-    "/api/" + path,
+    apiURL(path),
     body === undefined
       ? {}
       : {
@@ -166,6 +181,10 @@ export async function api(path: string, body?: unknown, blob = false) {
   );
   if (!res.ok) {
     if (res.status === 401) location.reload();
+    if (res.status === 402 && companySlug && !location.hash.startsWith("#Company%20Workspace")) {
+      location.hash = "Company Workspace";
+      location.reload();
+    }
     throw Error(
       (await res.json().catch(() => null))?.detail ||
         "Service unavailable. Please retry.",

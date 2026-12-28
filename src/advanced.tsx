@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, factoryName, type Values } from "./data";
+import { api, apiURL, companyQuery, factoryName, type Values } from "./data";
+import { CompanyWorkspace } from "./saas";
 import type { Panel } from "./work";
 import "./merch.css";
 import "./advanced.css";
@@ -900,7 +901,7 @@ export function Advanced(p: Panel) {
   if (p.screen === "BI Dashboard") return <Analytics {...p} />;
   if (p.screen === "Partner Portals") return <PartnerAdmin {...p} />;
   if (p.screen === "Carrier Tracking") return <Carrier {...p} />;
-  if (p.screen === "Company Workspace") return <Company />;
+  if (p.screen === "Company Workspace") return <CompanyWorkspace id={p.id} />;
   return <Register key={p.screen} {...p} />;
 }
 function Register(p: Panel) {
@@ -1131,7 +1132,7 @@ function Register(p: Panel) {
                 <input type="search" value={rollQuery} onChange={(event) => searchRoll(event.target.value)} />
               </label>
               {labelRolls.map((lot: Values) => (
-                <a key={lot.receipt} className="btn" href={"/api/warehouse/roll-label/" + lot.receipt}>
+                <a key={lot.receipt} className="btn" href={apiURL("warehouse/roll-label/" + lot.receipt)}>
                   Download label / {lot.roll_id}
                 </a>
               ))}
@@ -1506,7 +1507,7 @@ export function Planning({
             </label>
           )}
           {(view === "suppliers" ? data.evidence : rows).length > 0 && (
-            <a className="btn" href={"/api/" + path + "&format=xlsx"}>
+            <a className="btn" href={apiURL(path + "&format=xlsx")}>
               Export register
             </a>
           )}
@@ -1922,7 +1923,7 @@ function Trends(p: Panel) {
                   <a
                     className="btn"
                     key={ext}
-                    href={"/api/" + path + "&format=" + ext}
+                    href={apiURL(path + "&format=" + ext)}
                   >
                     Export {ext.toUpperCase()}
                   </a>
@@ -2198,7 +2199,7 @@ function PartnerAdmin(p: Panel) {
           Buyer approval and factory progress submissions are queued for
           internal review.
         </p>
-        <a href="?portal=1" target="_blank" rel="noreferrer">
+        <a href={companyQuery ? companyQuery + "&portal=1" : "?portal=1"} target="_blank" rel="noreferrer">
           Open partner sign-in
         </a>
         <small>
@@ -2505,39 +2506,6 @@ function Carrier(p: Panel) {
           />
         </>
       )}
-    </section>
-  );
-}
-function Company() {
-  const { data, error } = useLoad("company");
-  return (
-    <section className="card sheet stack">
-      <h3>Company workspace</h3>
-      {error && <p>{error}</p>}
-      {data && (
-        <div className="facts">
-          <b>{data.name}</b>
-          <span>{data.slug}</span>
-          <span>
-            {data.isolated_company
-              ? "Dedicated protected instance"
-              : "Original default workspace"}
-          </span>
-        </div>
-      )}
-      <p>
-        For a separate company, provision an isolated instance with the local
-        tenants.py command. Each gets its own database, vault keys and session
-        cookie. Do not share a database across companies.
-      </p>
-      <pre>
-        python tenants.py create acme --name "Acme Buying House"{"\n"}python
-        tenants.py serve acme --port 8129
-      </pre>
-      <p>
-        Use distinct ports locally and distinct HTTPS origins behind a secured
-        reverse proxy in production. No public hosting has been provisioned.
-      </p>
     </section>
   );
 }

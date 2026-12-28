@@ -1,5 +1,8 @@
 import os
+from contextvars import ContextVar
 from copy import deepcopy
+from functools import lru_cache
+from pathlib import Path
 
 from sqlalchemy import (
     JSON,
@@ -60,6 +63,26 @@ def database_engine(url):
 
 engine = database_engine(os.getenv("DATABASE_URL", "sqlite:///merchtrack.db"))
 meta = MetaData()
+company_slug = ContextVar("company_slug", default="")
+
+
+def company_schema(slug):
+    return "mp_" + slug.replace("-", "_")
+
+
+@lru_cache(maxsize=128)
+def company_engine(base, slug):
+    if base.dialect.name == "postgresql":
+        return base.execution_options(schema_translate_map={None: company_schema(slug)})
+    folder = Path(os.environ["MERCH_COMPANY_DIR"]).resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    return database_engine("sqlite:///" + (folder / (slug + ".db")).as_posix())
+
+
+def workspace_engine():
+    slug = company_slug.get()
+    return company_engine(engine, slug) if slug else engine
+
 partners = Table(
     "partners",
     meta,

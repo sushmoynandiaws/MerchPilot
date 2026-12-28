@@ -31,6 +31,10 @@ class Request(Model):
 
 
 def configuration(booking):
+    from store import company_slug
+
+    if company_slug.get():
+        return None
     config = os.getenv("MERCH_CARRIER_PROVIDERS", "")
     if config:
         providers = json.loads(config)

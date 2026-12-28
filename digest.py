@@ -97,7 +97,9 @@ def sender():
         and not account.get("paused")
     ):
         return ("smtp.gmail.com", 465, account["email"], vault.unlock(account["auth"]))
-    if all(os.getenv("ERP_SMTP_" + k) for k in ("HOST", "USER", "PASSWORD")):
+    if not db.company_slug.get() and all(
+        os.getenv("ERP_SMTP_" + k) for k in ("HOST", "USER", "PASSWORD")
+    ):
         return (
             os.environ["ERP_SMTP_HOST"],
             int(os.getenv("ERP_SMTP_PORT", "465")),
@@ -457,7 +459,7 @@ def decide(u, rid, v):
         "confirm delivered": "Sent",
         "confirm undelivered": "Dismissed",
     }[v.action]
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         row = c.execute(select(outbox).where(outbox.c.id == rid)).first()
         require(row, "Unknown draft")
         if v.action == "send":
@@ -528,7 +530,7 @@ def decide(u, rid, v):
             state = "Check delivery"
         else:
             state = "Sent"
-        with db.engine.begin() as c:
+        with db.workspace_engine().begin() as c:
             c.execute(
                 outbox.update()
                 .where(outbox.c.id == rid, outbox.c.status == "Sending")
@@ -720,7 +722,7 @@ def generate(days, u, slot=None):
     end = datetime.now(DHAKA).date()
     kind = "Daily" if days == 1 else "Weekly"
     config = vault.read("schedule", default_schedule)
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         if slot and c.scalar(select(outbox.c.id).where(outbox.c.slot == slot)):
             return
         orders = u.orders(c)
@@ -748,7 +750,7 @@ def generate(days, u, slot=None):
 def schedule_state():
     cfg = vault.read("schedule", default_schedule)
     checked = vault.read("reportCheck", {})
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         latest = c.execute(
             select(outbox.c.slot, outbox.c.info)
             .where(outbox.c.slot.is_not(None), outbox.c.kind.in_(("Daily", "Weekly")))
@@ -840,7 +842,7 @@ def system_health():
         if account.get("last")
         else "Waiting for first sync"
     )
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         delivery_review = c.scalar(
             select(func.count())
             .select_from(outbox)

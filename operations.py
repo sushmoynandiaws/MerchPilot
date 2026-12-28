@@ -667,7 +667,7 @@ def assist(u, v):
         require(
             gateway.config()["documents"], "Cloud analysis is disabled in AI gateway."
         )
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         orders = u.orders(c)
         saved = (
             mail_sync.get_item(c, v.mail_id, refresh=True)

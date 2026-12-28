@@ -51,6 +51,7 @@ import { Detail } from "./detail";
 import { Forms } from "./forms";
 import { Badge, Empty, Meter, tones, MailReview } from "./shared";
 import {
+  companyQuery,
   api,
   updates,
   fmt,
@@ -370,6 +371,8 @@ function Trend({ orders, data }: { orders: Order[]; data: Data }) {
     </section>
   );
 }
+import { ActivateCompany, CompanyWorkspace } from "./saas";
+
 function App() {
   const signInPage = new URLSearchParams(location.search).has("login");
   const [id, identity] = useState<Identity>(),
@@ -464,7 +467,7 @@ function App() {
       location.reload();
       return fresh;
     }
-    if (signInPage) history.replaceState(null, "", "/" + location.hash);
+    if (signInPage) history.replaceState(null, "", "/" + companyQuery + location.hash);
     setSyncError(false);
     setD(fresh);
     setAlerts({
@@ -479,12 +482,12 @@ function App() {
     identity(s);
     setUser(false);
     setMobile(false);
-    await reload();
+    if (s.company?.status !== "Expired") await reload();
   };
   const start = async () => {
     let s = await api("session");
     identity(s);
-    if (signInPage) return;
+    if (signInPage || s.company?.status === "Expired") return;
     if (s.role) await reload();
     else if (s.demo) await login("assistant");
   };
@@ -617,6 +620,16 @@ function App() {
       };
     }
   }, [d, screen, filters, period, end, first, reportView]);
+  if (id?.role && id.company?.status === "Expired")
+    return <main className="company-expired">
+      <div className="toolbar">
+        <Brand />
+        <button onClick={() => attempt(async () => { await api("logout", {}); location.reload(); })}>
+          Sign out
+        </button>
+      </div>
+      <CompanyWorkspace id={id} />
+    </main>;
   if (!d || !id?.role)
     return (
       <div className="login">
@@ -675,15 +688,15 @@ function App() {
                 );
               }}
             >
-              <h1>Sign in</h1>
+              <h1>{id.company ? "Sign in to " + id.company.name : "Sign in"}</h1>
               <input
                 name="username"
                 autoComplete="username"
                 aria-label="Employee login"
-                placeholder="Employee login (if assigned)"
+                placeholder={id.company ? "Manager or employee login" : "Employee login (if assigned)"}
               />
               <select name="role" aria-label="Role">
-                {Object.entries(roles).map(([r, v]) => (
+                {Object.entries(roles).filter(([r]) => !id.company || r === "manager").map(([r, v]) => (
                   <option value={r} key={r}>
                     {v}
                   </option>
@@ -1207,7 +1220,7 @@ function App() {
             <Layers3 />
           </span>
           <div>
-            {id.demo ? "Gulshan Studio" : "MerchPilot"}
+            {id.company?.name || (id.demo ? "Gulshan Studio" : "MerchPilot")}
             <small>Buying house</small>
           </div>
         </div>
@@ -2569,6 +2582,8 @@ if (pending && !query.has("login") && !query.has("portal")) {
           </a>
         </section>
       </div>
+    ) : query.has("activate") ? (
+      <ActivateCompany />
     ) : query.has("portal") ? (
       <Portal />
     ) : (

@@ -141,4 +141,4 @@ Use Reviewer/Merchandiser for tech-pack sign-off, sample decisions and productio
 .\.venv\Scripts\python.exe tenants.py serve beta --port 8130
 ```
 
-Each company listens on loopback by design. A commercial hosted SaaS should put each instance behind a separately configured TLS origin/reverse proxy, set secure session cookies and approved hostnames, use managed database and encrypted backups, and pass an independent tenant isolation/security review. Billing/subscription management, public hosting, single sign-on and carrier-specific API certification are separate deployment work, not yet enabled.
+The standalone instances listen on loopback. The hosted deployment offers invite-led onboarding, company-scoped database schemas and subscription billing through manual bank transfer verification. See [hosted customer workspaces](DEPLOY.md#hosted-customer-workspaces-and-billing) for setup.

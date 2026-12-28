@@ -350,7 +350,7 @@ def ingest(raw, account, source_id, demo=False, gmail_thread=None):
         if refs
         else uid
     )
-    with store.engine.connect() as c:
+    with store.workspace_engine().connect() as c:
         if c.scalar(select(messages.c.id).where(messages.c.uid == uid)):
             return False
         if refs:
@@ -412,7 +412,7 @@ def ingest(raw, account, source_id, demo=False, gmail_thread=None):
         "references": refs[-12:],
     }
     try:
-        with store.engine.begin() as c:
+        with store.workspace_engine().begin() as c:
             inserted = c.execute(
                 messages.insert().values(
                     uid=uid,
@@ -478,7 +478,7 @@ def get_item(c, mid, refresh=False):
 
 
 def read_scan(mid, part):
-    with store.engine.connect() as c:
+    with store.workspace_engine().connect() as c:
         row = c.execute(select(messages).where(messages.c.id == mid)).first()
         source = c.scalar(
             select(scans.c.sealed).where(scans.c.mail == mid, scans.c.part == part)
@@ -510,7 +510,7 @@ def read_scan(mid, part):
         mode=result["mode"],
         warnings=list(dict.fromkeys(info["warnings"])),
     )
-    with store.engine.begin() as c:
+    with store.workspace_engine().begin() as c:
         info.update(
             source_match(
                 info.get("threadRef", "") + "\n" + text,

@@ -25,7 +25,6 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
-from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import access
@@ -43,6 +42,7 @@ import office
 import operations as ops
 import portal
 import reports
+import saas
 import store as db
 import vault
 from domain import (
@@ -80,6 +80,7 @@ async def life(app):
             raise RuntimeError("Incomplete production environment")
         vault.cipher()
     db.init()
+    saas.init()
     if (
         not passwords
         and not vault.read("access")
@@ -119,14 +120,6 @@ if not isinstance(passwords, dict) or (
     )
 ):
     raise RuntimeError("Set one password of at least 12 characters for each role")
-app.add_middleware(
-    SessionMiddleware,
-    secret_key=os.getenv("SESSION_SECRET") or secrets.token_hex(32),
-    session_cookie=os.getenv("ERP_SESSION_COOKIE", "session"),
-    same_site="lax",
-    max_age=28800,
-    https_only=os.getenv("HTTPS_ONLY") == "1",
-)
 app.add_middleware(
     TrustedHostMiddleware,
     allowed_hosts=os.getenv("ERP_HOSTS", "localhost,127.0.0.1,testserver").split(","),
@@ -210,9 +203,14 @@ async def invalid(req, e):
 
 @app.exception_handler(IntegrityError)
 async def duplicate(req, e):
-    return JSONResponse(
-        {"detail": "Duplicate PO reference for this buyer or duplicate partner"}, 409
+    path = req.url.path
+    detail = (
+        "This company URL is already registered" if path == "/api/saas/admin/invite"
+        else "This transaction reference is already assigned to an invoice"
+        if path.startswith("/api/saas/billing/invoices/")
+        else "Duplicate PO reference for this buyer or duplicate partner"
     )
+    return JSONResponse({"detail": detail}, 409)
 
 
 @app.exception_handler(ValueError)
@@ -260,9 +258,14 @@ def health(response: Response):
 
 @app.get("/api/session")
 def session(request: Request):
+    company = request.scope.get("mp_company")
     access_data = vault.read("access", {})
     epoch = access_data.get("epoch", "env" if passwords else "demo")
     result = {"role": None, "users": role_names(), "demo": epoch == "demo"}
+    if company:
+        result["company"] = company
+    elif saas.enabled():
+        result["company_admin"] = epoch != "demo"
     request.state.user = None
     if request.session.get("epoch") == epoch and access.session_valid(
         request.session.get("login", ""), request.session.get("sid")
@@ -491,7 +494,7 @@ def workspace(c, user, orders, masters=None):
 
 @app.get("/api/data")
 def data(user=current_user):
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         orders = user.orders(c)
         ids = [o["id"] for o in orders]
         masters = [] if user.masked else db.partner_rows(c)
@@ -551,7 +554,7 @@ def data(user=current_user):
 
 @app.get("/api/orders/{oid}/events")
 def history(oid: int, user=current_user):
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         user.allow(not user.masked)
         user.order(c, oid)
         return db.history(c, oid)
@@ -560,7 +563,7 @@ def history(oid: int, user=current_user):
 @app.get("/api/orders/{oid}/revisions/{line}")
 def revisions(oid: int, line: int, quantity: int | None = None, user=current_user):
     user.allow(not user.masked)
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         return advanced.change_impact(c, user, user.order(c, oid), line, quantity)
 
 
@@ -569,7 +572,7 @@ def add(body: Partner, request: Request, user=current_user):
     if user == "manager":
         raise PermissionError("Read only")
     user.allow(user.full)
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         partner = db.save_partner(c, body, user.actor)
     request.state.event = f"Created {partner['kind']} partner #{partner['id']}"
     return partner
@@ -578,7 +581,7 @@ def add(body: Partner, request: Request, user=current_user):
 @app.post("/api/partners/{pid}")
 def update_partner(pid: int, body: PartnerUpdate, request: Request, user=current_user):
     user.allow(user.full and user in ("reviewer", "manager"))
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         partner = db.save_partner(c, body, user.actor, pid)
     request.state.event = f"Partner #{pid} revised"
     return partner
@@ -593,7 +596,7 @@ def merge_partner(
     user=current_user,
 ):
     user.allow(user.full and user in ("reviewer", "manager"))
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         result = db.merge_partner(c, pid, body, user.actor, commit=action == "commit")
     if action == "commit":
         request.state.event = f"Partner merged into #{body.target} from #{pid}"
@@ -603,7 +606,7 @@ def merge_partner(
 @app.get("/api/partners/{pid}/history")
 def partner_history(pid: int, user=current_user):
     user.allow(user.full)
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         return list(
             c.scalars(
                 select(db.partner_events.c.body)
@@ -626,7 +629,7 @@ def create(body: NewOrder, user=current_user):
     user.allow(
         not user.masked and user.can_see(body.buyer) and (not body.mail_id or user.full)
     )
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         if body.mail_id:
             body.text = mail.claim(c, body.mail_id, user.actor)
         oid = db.create(c, body, user.actor)
@@ -643,7 +646,7 @@ def create(body: NewOrder, user=current_user):
 def factory_split(oid: int, body: FactorySplit, request: Request, user=current_user):
     user.allow(user == "reviewer" and not user.masked)
     request.state.event = f"Order {oid} factory split"
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         user.order(c, oid)
         db.split_order(c, oid, body, user.actor)
     return {"ok": True}
@@ -656,7 +659,7 @@ def change(oid: int, body: Action, request: Request, user=current_user):
         (not user.masked or body.action == "production")
         and (not body.mail_id or user.full)
     )
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         user.order(c, oid)
         if body.mail_id:
             require(body.action == "document", "Only link mail as evidence")
@@ -710,7 +713,7 @@ def report(q: Report, request: Request, user=current_user):
     )
     start = first.isoformat()
     end = q.end.isoformat()
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         orders = user.orders(
             c,
             select(db.orders).where(db.orders.c.id.in_(q.ids)),
@@ -875,7 +878,7 @@ def test_route(body: Trial, request: Request, user=current_user):
 def pending(user=current_user):
     if not user.full:
         return 0
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         return c.scalar(
             select(func.count())
             .select_from(mail.messages)
@@ -885,7 +888,7 @@ def pending(user=current_user):
 
 @app.get("/api/alerts")
 def alerts(user=current_user):
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         orders = user.orders(c)
         result, _, _ = workspace(c, user, orders)
     return {**result, "pending": pending(user)}
@@ -908,7 +911,7 @@ def inbox(
             table.c.info["subject"].as_string().icontains(term, autoescape=True)
             | table.c.info["sender"].as_string().icontains(term, autoescape=True)
         )
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         matches = (
             c.scalar(select(func.count()).select_from(query.subquery()))
             if term
@@ -982,7 +985,8 @@ logging.getLogger("uvicorn.access").addFilter(CallbackFilter())
 
 @app.post("/api/google/start")
 def google_start(request: Request, body: mail.Folder, authorized=manager):
-    state = secrets.token_urlsafe()
+    slug = db.company_slug.get()
+    state = (slug + "." if slug else "") + secrets.token_urlsafe()
     public = os.getenv("ERP_PUBLIC_ORIGIN", "").rstrip("/")
     callback = (
         public + "/api/google/callback"
@@ -1011,13 +1015,15 @@ def google_return(
             success = True
         except ValueError:
             pass
-    return RedirectResponse("/#Mailbox/" + ("connected" if success else "failed"), 303)
+    slug = db.company_slug.get()
+    home = "/?company=" + slug if slug else "/"
+    return RedirectResponse(home + "#Mailbox/" + ("connected" if success else "failed"), 303)
 
 
 @app.get("/api/mail/{mid}")
 def message(mid: int, user=current_user):
     user.allow(user.full)
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         item = mail.get_item(c, mid, refresh=True)
         item["conversation"] = ops.conversation(mail.thread_items(c, item))
         item["inquiry"] = c.scalar(
@@ -1031,7 +1037,7 @@ def message(mid: int, user=current_user):
 @app.post("/api/mail/{mid}/analyse-thread")
 def analyse_thread(mid: int, user=current_user):
     user.allow(user.full)
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         items = mail.thread_items(c, mail.get_item(c, mid))
     require(items, "No active messages")
     return ops.conversation(items, True)
@@ -1052,7 +1058,7 @@ def dismiss(mid: int, decision: Literal["dismiss", "restore"], user=current_user
         raise PermissionError("Read only")
     user.allow(user.full)
     t = mail.messages
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         if decision == "dismiss":
             mail.claim(c, mid, user.actor, status="Dismissed")
         elif (
@@ -1069,7 +1075,7 @@ def dismiss(mid: int, decision: Literal["dismiss", "restore"], user=current_user
 
 @app.post("/api/merch/read")
 def merch_read(body: merch.Scope, user=current_user):
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         key, version, info, _line = merch.context(c, user, body)
         rows = merch.history(c, key)
         bom = merch.current_bom(rows, info.get("qty"), info.get("currency"))
@@ -1134,13 +1140,13 @@ def merch_read(body: merch.Scope, user=current_user):
 
 @app.post("/api/export-docs/read")
 def export_docs_read(body: export_docs.Scope, user=current_user):
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         return export_docs.view(c, user, body)
 
 
 @app.post("/api/export-docs/save")
 def export_docs_save(body: export_docs.Entry, request: Request, user=current_user):
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         record = export_docs.save(c, user, body)
     request.state.event = f"{body.data.kind} / PO {body.order} / booking {body.booking}"
     return record
@@ -1148,7 +1154,7 @@ def export_docs_save(body: export_docs.Entry, request: Request, user=current_use
 
 @app.post("/api/export-docs/download")
 def export_docs_download(body: export_docs.Download, request: Request, user=current_user):
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         content, extension = export_docs.download(c, user, body)
     request.state.event = f"{body.document} download / PO {body.order} / booking {body.booking}"
     mime = "application/pdf" if extension == "pdf" else office.MIME
@@ -1161,13 +1167,13 @@ def export_docs_download(body: export_docs.Download, request: Request, user=curr
 
 @app.post("/api/merch/simulate")
 def profit_scenario(body: merch.ProfitScenario, user=current_user):
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         return merch.simulate_profit(c, user, body)
 
 
 @app.post("/api/merch/save")
 def merch_save(body: merch.Entry, request: Request, user=current_user):
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         result = file_store.links(merch.save(c, user, body))
         request.state.event = f"{body.data.kind} / PO {body.order} / IN {body.inquiry} / line {body.line + 1}"
         return result
@@ -1175,7 +1181,7 @@ def merch_save(body: merch.Entry, request: Request, user=current_user):
 
 @app.post("/api/merch/print")
 def merch_print(body: merch.PrintRecord, user=current_user):
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         key, _, info, _line = merch.context(c, user, body)
         row = next(
             (
@@ -1206,7 +1212,7 @@ def merch_print(body: merch.PrintRecord, user=current_user):
 @app.get("/api/warehouse/roll-label/{receipt}")
 def warehouse_roll_label(receipt: int, user=current_user):
     user.allow(user.full and not user.masked)
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         lot = Warehouse(advanced.all_rows(c)).lots.get(receipt)
     require(lot and lot.get("roll_id"), "Choose a registered fabric roll")
     return Response(
@@ -1217,13 +1223,13 @@ def warehouse_roll_label(receipt: int, user=current_user):
 
 @app.get("/api/advanced")
 def advanced_read(user=current_user):
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         return advanced.read(c, user)
 
 
 @app.post("/api/advanced")
 def advanced_write(body: advanced.Write, request: Request, user=current_user):
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         row = advanced.save(c, user, body)
         request.state.event = "Advanced / " + row["kind"]
         return row
@@ -1237,7 +1243,7 @@ def ledger_read(user=current_user, end: date | None = None, start: date | None =
         as_of <= today() and (start is None or str(start) <= as_of),
         "Check report date range",
     )
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         rows = advanced.all_rows(c)
         return ledger.report(
             c, rows, Warehouse(rows), as_of, str(start) if start else None
@@ -1246,7 +1252,7 @@ def ledger_read(user=current_user, end: date | None = None, start: date | None =
 
 @app.post("/api/ledger")
 def ledger_write(body: ledger.Write, request: Request, user=current_user):
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         posted = ledger.save(c, user, body.data)
         request.state.event = f"Ledger / {posted['kind']} / #{posted['id']}"
         return posted
@@ -1264,7 +1270,7 @@ def finance_tools(
     last = str(end) if end else today()
     first = str(start) if start else last[:8] + "01"
     require(first <= last <= today(), "Check financial report dates")
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         return finance_ops.view(c, base, first, last, currency)
 
 
@@ -1277,7 +1283,7 @@ def finance_action(body: finance_ops.Write, request: Request, user=current_user)
         if isinstance(data, (finance_ops.BankImport, finance_ops.BankSync))
         else None
     )
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         result = finance_ops.save(c, user, data, imported)
     request.state.event = f"Finance / {data.kind}"
     return result
@@ -1285,7 +1291,7 @@ def finance_action(body: finance_ops.Write, request: Request, user=current_user)
 
 @app.get("/api/bi")
 def bi_read(user=current_user):
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         return advanced.bi(c, user)
 
 
@@ -1314,7 +1320,7 @@ def planning(
     user=current_user,
 ):
     user.allow(not user.masked and (view == "delivery" or user.full))
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         if view == "capacity":
             data = advanced.factory_capacity(c, user)
             rows = [
@@ -1352,7 +1358,7 @@ def bi_trends(
     user=current_user,
 ):
     user.allow(not user.masked)
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         result = advanced.analytics(c, user, period, factory, buyer, owner)
     if format != "json":
         return evidence_file(result[view], f"MerchPilot-{view}-{result['end']}", format)
@@ -1361,7 +1367,7 @@ def bi_trends(
 
 @app.post("/api/copilot")
 def copilot_query(body: advanced.Query, user=current_user):
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         result = advanced.copilot(c, user, body)
     if body.format != "json":
         return evidence_file(result["rows"], "MerchPilot-Copilot", body.format)
@@ -1369,7 +1375,9 @@ def copilot_query(body: advanced.Query, user=current_user):
 
 
 @app.get("/api/company")
-def company_info(user=current_user):
+def company_info(request: Request, user=current_user):
+    if company := request.scope.get("mp_company"):
+        return company | {"isolated_company": True}
     return {
         "slug": os.getenv("MERCH_COMPANY_SLUG", "default"),
         "name": os.getenv("MERCH_COMPANY_NAME", "MerchPilot"),
@@ -1377,17 +1385,91 @@ def company_info(user=current_user):
     }
 
 
+def platform_admin(request: Request):
+    if db.company_slug.get() or not saas.enabled():
+        raise HTTPException(403, "Open the platform workspace as Manager")
+    admin(request)
+    return request.state.user
+
+
+def company_billing(request: Request):
+    if not db.company_slug.get():
+        raise HTTPException(403, "Open your company workspace")
+    admin(request)
+    return request.state.user
+
+
+@app.get("/api/saas/admin")
+def saas_admin(_=Depends(platform_admin)):
+    return saas.admin_view()
+
+
+@app.post("/api/saas/admin/invite")
+def saas_invite(body: saas.Invite, _=Depends(platform_admin)):
+    return saas.invite(body)
+
+
+@app.post("/api/saas/admin/reissue/{slug}")
+def saas_reissue(slug: str, _=Depends(platform_admin)):
+    return saas.reissue(slug)
+
+
+@app.post("/api/saas/admin/settings")
+def saas_settings(body: saas.Settings, _=Depends(platform_admin)):
+    saas.configure(body)
+    return {"ok": True}
+
+
+@app.post("/api/saas/admin/invoices/{ident}")
+def saas_payment_decision(ident: int, body: saas.PaymentDecision, user=Depends(platform_admin)):
+    saas.decide(ident, body, user.actor)
+    return {"ok": True}
+
+
+@app.post("/api/saas/activate")
+def saas_activate(body: saas.Activate, request: Request):
+    if db.company_slug.get() or not saas.enabled():
+        raise HTTPException(404, "Company activation unavailable")
+    return saas.activate(body)
+
+
+@app.get("/api/saas/billing")
+def saas_billing(_=Depends(company_billing)):
+    return saas.customer_view(db.company_slug.get())
+
+
+@app.post("/api/saas/billing/invoices")
+def saas_invoice(_=Depends(company_billing)):
+    return saas.issue(db.company_slug.get())
+
+
+@app.get("/api/saas/billing/invoices/{ident}/pdf")
+def saas_invoice_pdf(ident: int, _=Depends(company_billing)):
+    number, pdf = saas.invoice_pdf(db.company_slug.get(), ident)
+    return Response(
+        pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename={number}.pdf"},
+    )
+
+
+@app.post("/api/saas/billing/invoices/{ident}")
+def saas_submit(ident: int, body: saas.Payment, user=Depends(company_billing)):
+    saas.submit(db.company_slug.get(), ident, body, user.actor)
+    return {"ok": True}
+
+
 @app.get("/api/portal/admin")
 def portal_admin(request: Request, user=current_user):
     admin(request)
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         return portal.account_list(c)
 
 
 @app.post("/api/portal/admin")
 def portal_account(body: portal.Account, request: Request, user=current_user):
     admin(request)
-    with vault.mutex, db.engine.begin() as c:
+    with vault.mutex, db.workspace_engine().begin() as c:
         result = portal.save_account(c, body)
     request.state.event = "Portal account " + body.login
     return result
@@ -1420,26 +1502,26 @@ portal_user = Depends(external_user)
 
 @app.get("/api/portal/data")
 def portal_data(info=portal_user):
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         return portal.data(c, info)
 
 
 @app.post("/api/portal/submit")
 def portal_submit(body: portal.Submission, info=portal_user):
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         return {"id": portal.submit(c, info, body)}
 
 
 @app.get("/api/portal/review")
 def portal_queue(user=current_user):
     user.allow(not user.masked)
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         return portal.queue(c, user)
 
 
 @app.post("/api/portal/review")
 def portal_review(body: portal.Review, request: Request, user=current_user):
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         result = portal.review(c, user, body)
     request.state.event = f"Portal {body.decision} #{body.id}"
     return result
@@ -1447,13 +1529,13 @@ def portal_review(body: portal.Review, request: Request, user=current_user):
 
 @app.post("/api/carrier/read")
 def carrier_read(body: carrier.Request, user=current_user):
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         return carrier.read(c, user, body)
 
 
 @app.post("/api/carrier/sync")
 def carrier_sync(body: carrier.Request, request: Request, user=current_user):
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         result = carrier.sync(c, user, body)
     request.state.event = f"Carrier sync PO {body.order} line {body.line + 1}"
     return result
@@ -1461,7 +1543,7 @@ def carrier_sync(body: carrier.Request, request: Request, user=current_user):
 
 @app.get("/api/work")
 def work(user=current_user):
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         orders = user.orders(c)
         masters = [] if user.masked else db.partner_rows(c)
         if user.full:
@@ -1490,7 +1572,7 @@ def work(user=current_user):
 
 @app.post("/api/inquiries")
 def intake(body: ops.Inquiry, request: Request, user=current_user):
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         i = ops.save_inquiry(c, user, body)
         request.state.event = f"Inquiry {i} • {body.stage}"
         return {"id": i}
@@ -1498,19 +1580,19 @@ def intake(body: ops.Inquiry, request: Request, user=current_user):
 
 @app.post("/api/inquiries/{i}/convert")
 def conversion(i: int, body: ops.Conversion, user=current_user):
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         return {"id": ops.convert(c, user, i, body)}
 
 
 @app.get("/api/ta-templates")
 def ta_templates(user=current_user):
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         return {"templates": ops.template_list(c, user), "defaults": ops.STEPS}
 
 
 @app.post("/api/ta-templates")
 def save_ta_template(body: ops.Template, request: Request, user=current_user):
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         template = ops.save_template(c, user, body)
     request.state.event = f"Saved buyer T&A template {template}"
     return {"id": template}
@@ -1518,7 +1600,7 @@ def save_ta_template(body: ops.Template, request: Request, user=current_user):
 
 @app.post("/api/ta-templates/apply")
 def apply_ta_template(body: ops.TemplateApply, request: Request, user=current_user):
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         ops.apply_template(c, user, body)
     request.state.event = f"Applied buyer T&A template / PO {body.oid} / line {body.line + 1}"
     return {"ok": True}
@@ -1526,7 +1608,7 @@ def apply_ta_template(body: ops.TemplateApply, request: Request, user=current_us
 
 @app.post("/api/plan")
 def save_plan(body: ops.Plan, request: Request, user=current_user):
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         ops.plan(c, user, body)
     request.state.event = f"T&A • order {body.oid} • line {body.line + 1}"
     return {"ok": True}
@@ -1539,13 +1621,13 @@ def analyze(body: ops.Message, user=current_user):
 
 @app.post("/api/draft")
 def draft(body: digest.Draft, user=current_user):
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         return digest.draft(c, user, body)
 
 
 @app.post("/api/letters")
 def letter(body: digest.Letter, user=current_user):
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         digest.queue(c, user, body)
     return {"ok": True}
 
@@ -1578,7 +1660,7 @@ def schedule(body: digest.Schedule, user=current_user):
 @app.get("/api/briefing")
 def daily_briefing(format: Literal["json", "xlsx"] = "json", user=current_user):
     user.allow(not user.masked)
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         orders = user.orders(c)
         if user.full:
             mail.review_mail(c, orders)
@@ -1613,7 +1695,7 @@ def brief(days: int, user=current_user):
 
 @app.get("/api/brief/{rid}/download")
 def brief_download(rid: int, user=current_user):
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         return office.download(
             digest.book(c, user, rid), f"MerchPilot-monitoring-{rid}"
         )
@@ -1638,7 +1720,7 @@ def excel(
     filename = (
         (file.filename or "Workbook.xlsx").replace("\\", "/").rsplit("/", 1)[-1][:160]
     )
-    with db.engine.begin() as c:
+    with db.workspace_engine().begin() as c:
         result = office.inspect(
             c, user, raw, action == "import", preview, strict, filename
         )
@@ -1657,6 +1739,15 @@ def excel(
         )
     return result
 
+
+app.add_middleware(
+    saas.CompanyScope,
+    secret_key=os.getenv("SESSION_SECRET") or secrets.token_hex(32),
+    session_cookie=os.getenv("ERP_SESSION_COOKIE", "session"),
+    same_site="lax",
+    max_age=28800,
+    https_only=os.getenv("HTTPS_ONLY") == "1",
+)
 
 if os.path.isdir("dist"):
     app.mount("/", StaticFiles(directory="dist", html=True))

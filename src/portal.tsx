@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { fmt, type Values } from "./data";
+import { apiURL, fmt, type Values } from "./data";
 import "./advanced.css";
 async function call(path: string, body?: unknown) {
   const r = await fetch(
-    "/api/portal/" + path,
+    apiURL("portal/" + path),
     body === undefined
       ? {}
       : {

@@ -90,7 +90,7 @@ def config():
 def persist(cfg):
     previous = cfg.get("revision")
     cfg["revision"] = secrets.token_hex(8)
-    with store.engine.begin() as c:
+    with store.workspace_engine().begin() as c:
         if c.dialect.name == "postgresql":
             c.execute(
                 text_sql("select pg_advisory_xact_lock(hashtext('merchpilot-gateway'))")
@@ -138,7 +138,7 @@ def latest(c, item):
 
 def public(days=1, manager=False):
     conf = config()
-    with store.engine.connect() as c:
+    with store.workspace_engine().connect() as c:
         charged_attempts = c.scalar(
             select(func.count())
             .select_from(activity)
@@ -217,7 +217,7 @@ def start_call(item, purpose, trace, probe):
         "purpose": purpose,
         "result": running,
     }
-    with store.engine.begin() as c:
+    with store.workspace_engine().begin() as c:
         limit = item.get("daily_attempts", 0)
         if not probe:
             if c.dialect.name == "postgresql" and limit:
@@ -290,7 +290,7 @@ def finish_call(record, attempt, trace, status, start, usage, retry, reported):
         outputTokens=out,
         retry=retry,
     )
-    with store.engine.begin() as c:
+    with store.workspace_engine().begin() as c:
         c.execute(activity.update().where(activity.c.id == record).values(info=attempt))
     trace.append(attempt)
 
@@ -634,7 +634,7 @@ def set_policy(p):
 
 
 def monitoring(days):
-    with store.engine.connect() as c:
+    with store.workspace_engine().connect() as c:
         rows = (
             c.execute(
                 select(requests)
@@ -736,7 +736,7 @@ def route(text, purpose="documents", skip=False, trace=None, images=None):
             else "unavailable"
         )
         try:
-            with store.engine.begin() as c:
+            with store.workspace_engine().begin() as c:
                 row = c.execute(
                     requests.insert().values(
                         at=now(),

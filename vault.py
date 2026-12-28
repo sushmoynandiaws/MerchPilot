@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -38,7 +39,7 @@ mutex = RLock()
 def exclusive_job(name, required=True):
     owner = secrets.token_hex(16)
     start = int(time.time())
-    with store.engine.begin() as c:
+    with store.workspace_engine().begin() as c:
         insert = pg_insert if c.dialect.name == "postgresql" else sqlite_insert
         c.execute(
             insert(leases).values(name=name, owner="", until=0).on_conflict_do_nothing()
@@ -57,7 +58,7 @@ def exclusive_job(name, required=True):
         yield claimed
     finally:
         if claimed:
-            with store.engine.begin() as c:
+            with store.workspace_engine().begin() as c:
                 c.execute(
                     leases.update()
                     .where(leases.c.name == name, leases.c.owner == owner)
@@ -66,13 +67,13 @@ def exclusive_job(name, required=True):
 
 
 def read(name, default=None):
-    with store.engine.connect() as c:
+    with store.workspace_engine().connect() as c:
         v = c.scalar(select(config.c.value).where(config.c.name == name))
     return default if v is None else v
 
 
 def save(name, value):
-    with mutex, store.engine.begin() as c:
+    with mutex, store.workspace_engine().begin() as c:
         insert = pg_insert if c.dialect.name == "postgresql" else sqlite_insert
         stmt = insert(config).values(name=name, value=value)
         c.execute(
@@ -84,7 +85,7 @@ def save(name, value):
 
 @contextmanager
 def locked_setting(name):
-    with mutex, store.engine.begin() as conn:
+    with mutex, store.workspace_engine().begin() as conn:
         insert = pg_insert if conn.dialect.name == "postgresql" else sqlite_insert
         conn.execute(
             insert(config).values(name=name, value={}).on_conflict_do_nothing()
@@ -108,6 +109,11 @@ def cipher():
             ) as f:
                 f.write(Fernet.generate_key())
         key = path.read_bytes().strip()
+    if slug := store.company_slug.get():
+        raw = key.encode() if isinstance(key, str) else key
+        key = base64.urlsafe_b64encode(hmac.digest(
+            raw, ("merchpilot/vault/" + slug).encode(), "sha256"
+        ))
     try:
         return Fernet(key)
     except ValueError:
@@ -137,6 +143,11 @@ def digest(password, salt):
     ).hex()
 
 
+def password_record(password):
+    salt = secrets.token_hex(16)
+    return {"salt": salt, "hash": digest(password, salt)}
+
+
 def protect(values):
     require(
         set(values) == set(ROLES)
@@ -150,8 +161,7 @@ def protect(values):
         cipher()
         data = {"epoch": secrets.token_hex(16)}
         for name, pw in values.items():
-            salt = secrets.token_hex(16)
-            data[name] = {"salt": salt, "hash": digest(pw, salt)}
+            data[name] = password_record(pw)
         save("access", data)
 
 

@@ -114,7 +114,7 @@ def save_account(c, v):
 
 def authenticate(request, body):
     key = access.reserve_login(request, body.login, "portal")
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         row = c.execute(select(accounts).where(accounts.c.login == body.login)).first()
     pw = body.password.get_secret_value()
     if (
@@ -132,7 +132,7 @@ def signed_in(request):
     p = request.session.get("portal")
     if not p:
         return None
-    with db.engine.connect() as c:
+    with db.workspace_engine().connect() as c:
         row = c.execute(
             select(accounts).where(accounts.c.login == p.get("login"))
         ).first()
