@@ -429,8 +429,8 @@ function App() {
       screen === "Orders" ? d?.orders.find((o) => o.id === +num) : undefined,
     l = current?.lines[+line];
   const role = id?.role || "",
-    can = role !== "manager" && !id?.masked && !id?.public_demo,
-    review = role === "reviewer" && !id?.public_demo;
+    can = role !== "manager" && !id?.masked,
+    review = role === "reviewer";
   const nextStatus = useRef("All");
   const go = (s: string, state = "All") => {
     if (s === "Reports/Data exceptions") {
@@ -731,7 +731,7 @@ function App() {
           {id?.public_demo_available && !id.demo && (
             <div className="login-public-demo">
               <h2>Try the demo</h2>
-              <p>One click to explore sample orders.</p>
+              <p>Practice with your own temporary sample workspace.</p>
               <div className="login-shortcuts" role="group" aria-label="Demo roles">
                 {["manager", "reviewer", "assistant"].map((role) => (
                   <a key={role} className="btn" href={"/?demo=" + role}>Demo as {roles[role]}</a>
@@ -1270,7 +1270,7 @@ function App() {
           {id.demo && (
             <div className="demo">
               <span />
-              {id.public_demo ? "Demo workspace · read-only" : "Demo workspace"}
+              Demo workspace
             </div>
           )}
           {userMenu && (
@@ -1281,7 +1281,16 @@ function App() {
               {id.demo ? (
                 <>
                   {id.public_demo && (
-                    <a className="about-menu" href="/?login">Exit to workspace sign-in</a>
+                    <>
+                      <button disabled={busy} onClick={() => attempt(async () => {
+                        await api("logout", {});
+                        location.replace("/?demo=" + role);
+                      })}>Reset demo data</button>
+                      <button disabled={busy} onClick={() => attempt(async () => {
+                        await api("logout", {});
+                        location.replace("/?login");
+                      })}>End demo session</button>
+                    </>
                   )}
                   <h4>Switch demo role</h4>
                   {Object.entries(id.users).map(([k, name]) => (

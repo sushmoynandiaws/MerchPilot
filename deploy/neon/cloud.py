@@ -24,12 +24,14 @@ env.update(
 )
 from sqlalchemy import text
 
+import demo
 import file_store
 from app import app, db, digest, mail, manager, now, saas, vault
 
 
 @app.post("/internal/scheduled")
 def scheduled():
+    demo.cleanup()
     primary = scheduled_workspace()
     for slug in saas.open_companies():
         token = db.company_slug.set(slug)

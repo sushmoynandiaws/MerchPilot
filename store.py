@@ -69,6 +69,13 @@ meta = MetaData()
 company_slug = ContextVar("company_slug", default="")
 PUBLIC_DEMO = "_public_demo"
 demo_engine = None
+demo_request_engine = ContextVar("demo_request_engine", default=None)
+
+
+def read_only(engine):
+    @event.listens_for(engine, "connect")
+    def restrict(connection, _):
+        connection.execute("PRAGMA query_only = ON")
 
 
 @contextmanager
@@ -91,10 +98,7 @@ def public_demo(load_mail):
                 company_slug.reset(token)
             demo_engine.dispose()
 
-            @event.listens_for(demo_engine, "connect")
-            def read_only(connection, _):
-                connection.execute("PRAGMA query_only = ON")
-
+            read_only(demo_engine)
             yield
         finally:
             demo_engine.dispose()
@@ -119,7 +123,7 @@ def workspace_engine():
     if slug == PUBLIC_DEMO:
         if demo_engine is None:
             raise RuntimeError("The public demo is unavailable")
-        return demo_engine
+        return demo_request_engine.get() or demo_engine
     return company_engine(engine, slug) if slug else engine
 
 partners = Table(

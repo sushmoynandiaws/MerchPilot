@@ -23,6 +23,7 @@ from sqlalchemy.schema import CreateSchema
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import JSONResponse
 
+import demo
 import store as db
 import vault
 from domain import Model, Short, now, require, today
@@ -508,7 +509,7 @@ class CompanyScope:
         self.options = options
         self.default = SessionMiddleware(app, **options)
 
-    def session(self, slug):
+    def session(self, slug, app=None, **overrides):
         options = self.options | {
             "session_cookie": self.options["session_cookie"] + "-" + slug,
             "secret_key": hmac.digest(
@@ -517,22 +518,30 @@ class CompanyScope:
                 "sha256",
             ).hex(),
         }
-        return SessionMiddleware(self.app, **options)
+        return SessionMiddleware(app or self.app, **(options | overrides))
+
+    async def demo_app(self, scope, receive, send):
+        await demo.route(self.app, scope, receive, send)
 
     async def public_demo(self, scope, receive, send):
         path = "/api/" + scope["path"].removeprefix("/api/demo/")
         if db.demo_engine is None:
             return await JSONResponse({"detail": "Public demo unavailable"}, 404)(scope, receive, send)
-        if scope["method"] not in ("GET", "HEAD") and path not in {
-            "/api/login", "/api/logout", "/api/report",
-            "/api/merch/read", "/api/merch/print", "/api/export-docs/read",
-            "/api/export-docs/download", "/api/carrier/read", "/api/copilot",
-        }:
-            return await JSONResponse({"detail": "Demo data is read-only"}, 403)(scope, receive, send)
+        async def auth_cookie(message):
+            # A late response from the previous session must not undo logout.
+            if message["type"] == "http.response.start" and path not in ("/api/login", "/api/logout"):
+                message = message | {"headers": [
+                    (key, value) for key, value in message.get("headers", ())
+                    if key.lower() != b"set-cookie"
+                ]}
+            await send(message)
+
         token = db.company_slug.set(db.PUBLIC_DEMO)
         try:
-            demo = scope | {"path": path, "mp_demo": True}
-            await self.session(db.PUBLIC_DEMO)(demo, receive, send)
+            scoped = scope | {"path": path, "mp_demo": True}
+            await self.session(db.PUBLIC_DEMO, self.demo_app, max_age=None)(
+                scoped, receive, auth_cookie
+            )
         finally:
             db.company_slug.reset(token)
 

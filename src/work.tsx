@@ -425,7 +425,9 @@ export function Work(props: Props) {
     });
   const Component = pages[screen],
     manager = id.role === "manager",
-    can = !manager && !id.masked && !id.public_demo;
+    can = !manager && !id.masked && (
+      !id.public_demo || screen === "Quality Control" || screen === "Mobile QC"
+    );
   const warning = err ? <p role="alert">{err}</p> : null;
   return (
     <DialogContext.Provider value={{ Modal, title, busy, dialog, warning }}>

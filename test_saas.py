@@ -217,9 +217,11 @@ def test_company_onboarding_billing_and_isolation(tmp_path, monkeypatch):
                 db.company_slug.reset(token)
 
 
-def test_public_demo_roles_are_read_only_and_keep_protected_sessions_separate(
+def test_public_demo_can_practice_and_resets_without_touching_protected_data(
     tmp_path, monkeypatch
 ):
+    import demo as public_demo
+
     monkeypatch.setattr(
         db, "engine", db.database_engine("sqlite:///" + str(tmp_path / "private.db"))
     )
@@ -229,47 +231,159 @@ def test_public_demo_roles_are_read_only_and_keep_protected_sessions_separate(
     monkeypatch.setenv("ERP_VAULT_KEY", Fernet.generate_key().decode())
     monkeypatch.setenv("ERP_RUN_JOBS", "0")
 
+    public = "/api/demo/"
+    private = "/api/"
+
+    def check(response, expected=200):
+        assert response.status_code == expected, response.text[:400]
+        return response.json()
+
+    def order_payload():
+        return {
+            "ref": "PO-DEMO-SESSION",
+            "buyer": "Northline",
+            "factory": "Delta Knits",
+            "owner": "Noor Rahman",
+            "date": today(),
+            "text": "Session-only purchase order",
+            "lines": [
+                {
+                    "style": "Polo",
+                    "color": "Navy",
+                    "qty": 12,
+                    "price": "4.65",
+                    "currency": "USD",
+                    "delivery": today(15),
+                    "sizes": {"M": 12},
+                }
+            ],
+        }
+
     with TestClient(app.app, headers=HEADERS) as client:
-        public = "/api/demo/"
-        private = "/api/"
-        assert client.get(private + "session").json()["public_demo_available"]
-        assert client.get(public + "data").status_code == 401
-        assert (
-            client.post(private + "login", json={"role": "manager"}).status_code == 403
-        )
-        enrolled = client.post(
-            private + "login", json={"role": "manager", "password": creds["manager"]}
-        )
-        assert enrolled.is_success
-        assert not client.get(private + "data").json()["orders"]
-        for role in ("manager", "reviewer", "assistant"):
-            demo = client.post(public + "login", json={"role": role})
-            assert demo.is_success, demo.text
-            assert demo.json()["role"] == role
-            assert demo.json()["public_demo"]
-            assert client.get(private + "session").json()["role"] == "manager"
-            data = client.get(public + "data")
-            assert data.is_success, data.text
-            assert {order["ref"] for order in data.json()["orders"]} >= {"PO-7801"}
-        assert client.get(public + "mail").json()["items"]
-        assert (
-            client.post(public + "login", json={"role": "employee"}).status_code == 403
-        )
-        for endpoint in (
-            "secure",
-            "orders",
-            "mail/connect",
-            "saas/admin/invite",
-            "staff",
-        ):
-            denied = client.post(public + endpoint, json={})
-            assert (
-                denied.status_code == 403
-                and denied.json()["detail"] == "Demo data is read-only"
+        assert check(client.get(private + "session"))["public_demo_available"]
+        check(client.get(public + "data"), 401)
+        check(client.post(private + "login", json={"role": "manager"}), 403)
+        check(
+            client.post(
+                private + "login",
+                json={"role": "manager", "password": creds["manager"]},
             )
-        assert not client.get(private + "data").json()["orders"]
-        client.post(private + "logout", json={})
-        assert client.get(private + "data").status_code == 401
-        assert client.get(public + "data").is_success
-        client.post(public + "logout", json={})
-        assert client.get(public + "data").status_code == 401
+        )
+        for role in ("manager", "assistant"):
+            session = check(client.post(public + "login", json={"role": role}))
+            assert session["role"] == role and session["public_demo"]
+        assert check(client.get(private + "data"))["orders"] == []
+
+        created = check(client.post(public + "orders", json=order_payload()))["id"]
+        state = check(client.get(public + "data"))["orders"]
+        assert any(o["id"] == created and o["ref"] == "PO-DEMO-SESSION" for o in state)
+
+        review = check(client.get(public + "mail"))["items"][0]
+        o = next(o for o in state if o["id"] == review["matched"])
+        check(
+            client.post(
+                public + "orders/" + str(o["id"]),
+                json={
+                    "action": "document",
+                    "line": 0,
+                    "version": o["version"],
+                    "kind": "Supplier",
+                    "mail_id": review["id"],
+                    "values": {"qty": 1200},
+                    "text": "Review supplier email quantity",
+                },
+            )
+        )
+        assert (
+            check(client.get(public + "mail?status=Linked"))["items"][0]["id"]
+            == review["id"]
+        )
+
+        check(client.post(public + "login", json={"role": "reviewer"}))
+        scope = {"order": 2, "line": 0}
+        before = check(client.post(public + "merch/read", json=scope))
+        qc = check(
+            client.post(
+                public + "merch/save",
+                json={
+                    **scope,
+                    "version": before["version"],
+                    "revision": len(before["rows"]),
+                    "data": {
+                        "kind": "Inspection",
+                        "stage": "Final",
+                        "plan": "Demo plan",
+                        "sample": 50,
+                        "rejected": 1,
+                        "critical": 1,
+                        "major_aql": 2.5,
+                        "minor_aql": 4,
+                        "accept_major": 3,
+                        "accept_minor": 5,
+                        "measurement": "Chest",
+                        "target": 34,
+                        "actual": 34,
+                        "tolerance": 1,
+                        "defects": "Hole",
+                        "corrective_action": "Replace",
+                        "responsible": "Lia",
+                        "due": today(),
+                    },
+                },
+            )
+        )
+        assert qc["result"] == "Fail"
+        pdf = client.post(
+            public + "report",
+            json={"ids": [1, 2, created], "end": today(), "format": "pdf"},
+        )
+        assert pdf.is_success and pdf.content.startswith(b"%PDF")
+        assert check(client.get(public + "data"))["orders"][1]["lines"][0]["qc_hold"]
+
+        for endpoint in ("secure", "mail/connect", "saas/admin/invite", "staff"):
+            check(client.post(public + endpoint, json={}), 403)
+
+        other = TestClient(client.app, headers=HEADERS)
+        try:
+            check(other.post(public + "login", json={"role": "reviewer"}))
+            assert not any(
+                o["ref"] == "PO-DEMO-SESSION"
+                for o in check(other.get(public + "data"))["orders"]
+            )
+            assert check(other.get(public + "mail"))["counts"]["Pending"] == 3
+            fresh_qc = check(other.post(public + "merch/read", json=scope))
+            assert not fresh_qc["rows"]
+        finally:
+            other.close()
+        assert check(client.get(private + "data"))["orders"] == []
+
+        with db.engine.connect() as conn:
+            edited = conn.scalar(
+                select(public_demo.sessions.c.id).where(
+                    public_demo.sessions.c.snapshot.is_not(None)
+                )
+            )
+        check(client.post(public + "logout", json={}))
+        assert public_demo.load(edited, True) is None
+        check(client.get(public + "data"), 401)
+        check(client.post(public + "login", json={"role": "assistant"}))
+        assert check(client.get(public + "mail"))["counts"]["Pending"] == 3
+
+        check(client.post(public + "orders", json=order_payload()))
+        with db.engine.begin() as conn:
+            conn.execute(
+                public_demo.sessions.update()
+                .where(
+                    public_demo.sessions.c.snapshot.is_not(None),
+                )
+                .values(expires=0)
+            )
+        assert check(client.get(public + "session"))["role"] is None
+        check(client.get(public + "data"), 401)
+        public_demo.cleanup()
+        with db.engine.connect() as conn:
+            assert not conn.scalar(
+                select(public_demo.sessions.c.id).where(
+                    public_demo.sessions.c.snapshot.is_not(None)
+                )
+            )

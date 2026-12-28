@@ -153,7 +153,7 @@ export function Automation(props: Props) {
             <strong>Demo workspace</strong>
             <small>
               {id.public_demo
-                ? "Explore fictional records in this read-only workspace."
+                ? "Review fictional email in your temporary demo workspace."
                 : id.role === "manager"
                 ? "Set passwords before adding live connections."
                 : "Switch to Manager from the profile menu to protect the workspace and connect live services."}

@@ -170,8 +170,12 @@ export const updates =
     ? new BroadcastChannel("merchpilot-workspace" + (demoChoice !== null ? "?demo=1" : companyQuery))
     : null;
 
+let endingDemo = false;
+
 export async function api(path: string, body?: unknown, blob = false) {
-  let res = await fetch(
+  const ending = demoChoice !== null && path === "logout";
+  if (ending) endingDemo = true;
+  const res = await fetch(
     apiURL(path),
     body === undefined
       ? {}
@@ -183,9 +187,13 @@ export async function api(path: string, body?: unknown, blob = false) {
               : { "x-merchpilot": "1", "Content-Type": "application/json" },
           body: body instanceof FormData ? body : JSON.stringify(body),
         },
-  );
+  ).catch((error) => {
+    if (ending) endingDemo = false;
+    throw error;
+  });
   if (!res.ok) {
-    if (res.status === 401) location.reload();
+    if (ending) endingDemo = false;
+    if (res.status === 401 && !endingDemo) location.reload();
     if (res.status === 402 && companySlug && !location.hash.startsWith("#Company%20Workspace")) {
       location.hash = "Company Workspace";
       location.reload();

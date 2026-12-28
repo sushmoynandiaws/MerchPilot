@@ -35,6 +35,7 @@ FILES = [
     "finance_ops",
     "warehouse",
     "saas",
+    "demo",
 ]
 
 

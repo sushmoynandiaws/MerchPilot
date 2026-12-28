@@ -493,7 +493,7 @@ export function Inbox({
                   <button onClick={() => go("AI assistant/" + item.id)}>
                     Analyse message
                   </button>
-                  {item.status === "Pending" && can && (
+                  {item.status === "Pending" && can && !id.public_demo && (
                     <button onClick={() => go("Inquiries/" + item.id)}>
                       Create inquiry
                     </button>

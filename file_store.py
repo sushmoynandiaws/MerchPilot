@@ -6,7 +6,7 @@ import os
 import secrets
 from functools import lru_cache
 
-from store import company_slug
+from store import PUBLIC_DEMO, company_slug
 
 
 def object_prefix(folder):
@@ -39,7 +39,7 @@ def client():
 
 
 def store(body):
-    if not (bucket := os.getenv("ERP_BUCKET")):
+    if company_slug.get() == PUBLIC_DEMO or not (bucket := os.getenv("ERP_BUCKET")):
         return body
     row = dict(body)
     for field, (mime, suffix) in TYPES.items():

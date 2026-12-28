@@ -30,6 +30,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 import access
 import advanced
 import carrier
+import demo
 import digest
 import export_docs
 import file_store
@@ -103,6 +104,7 @@ async def life(app):
         job.start()
     try:
         with db.public_demo(mail.demo_batch):
+            demo.init()
             yield
     finally:
         stop.set()
@@ -314,8 +316,11 @@ def login(request: Request, body: Login):
     if request.scope.get("mp_demo"):
         if body.role not in ROLES or body.password or body.code:
             raise HTTPException(403, "Choose a public demo role")
+        ident = demo.start(request.session.get("demo_id"))
+        if not ident:
+            raise HTTPException(503, "Public demo is at capacity. Try again shortly.")
         request.session.clear()
-        request.session["demo_role"] = body.role
+        request.session.update(demo_id=ident, demo_role=body.role)
         return demo_session(request)
     request.state.actor = body.role
     a = vault.read("access", {})
@@ -337,6 +342,7 @@ def login(request: Request, body: Login):
 @app.post("/api/logout")
 def logout(request: Request):
     if request.scope.get("mp_demo"):
+        demo.end(request.session.get("demo_id"))
         request.session.clear()
         return demo_session(request)
     session(request)
@@ -1200,6 +1206,8 @@ def profit_scenario(body: merch.ProfitScenario, user=current_user):
 
 @app.post("/api/merch/save")
 def merch_save(body: merch.Entry, request: Request, user=current_user):
+    if request.scope.get("mp_demo") and body.data.kind != "Inspection":
+        raise HTTPException(403, "The public demo supports garment QC inspections.")
     with db.workspace_engine().begin() as c:
         result = file_store.links(merch.save(c, user, body))
         request.state.event = f"{body.data.kind} / PO {body.order} / IN {body.inquiry} / line {body.line + 1}"
