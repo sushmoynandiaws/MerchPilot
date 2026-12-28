@@ -6,9 +6,9 @@
     <title>MerchPilot · Apparel merchandising ERP</title>
     <meta
       name="description"
-      content="MerchPilot helps garment buying houses verify orders against emails and Excel sheets, follow production and prepare daily and weekly reports."
+      content="MerchPilot helps garment buying houses reconcile buyer POs, factory replies, screenshots and scanned PDFs, track production and QC, and run commercial finance."
     />
-    <meta name="theme-color" content="#08775f" />
+    <meta name="theme-color" content="#05765c" />
     <link rel="icon" href="media/mark.svg" />
     <link rel="stylesheet" href="site.css" />
     <script defer src="site.js"></script>
@@ -22,10 +22,10 @@
       aria-hidden="true"
     >
       <symbol id="i-arrow" viewBox="0 0 24 24">
-        <path d="M4 12h16m-7-7 7 7-7 7" />
+        <path d="M5 12h14m-6-6 6 6-6 6" />
       </symbol>
       <symbol id="i-up" viewBox="0 0 24 24">
-        <path d="M6 18 18 6M6 6h12v12" />
+        <path d="M7 17 17 7M8 7h9v9" />
       </symbol>
       <symbol id="i-globe" viewBox="0 0 24 24">
         <circle cx="12" cy="12" r="9" />
@@ -33,69 +33,89 @@
         <path d="M3 12h18" />
       </symbol>
       <symbol id="i-menu" viewBox="0 0 24 24">
-        <path d="M3 8h18M3 16h18" />
+        <path d="M4 8h16M4 16h16" />
       </symbol>
       <symbol id="i-down" viewBox="0 0 24 24">
-        <path d="M12 4v16M5 13l7 7 7-7" />
+        <path d="M12 5v14m-6-6 6 6 6-6" />
       </symbol>
       <symbol id="i-warning" viewBox="0 0 24 24">
         <path
-          d="M10.4 4a1.8 1.8 0 0 1 3.2 0L22 18a1.8 1.8 0 0 1-1.6 2.6H3.6A1.8 1.8 0 0 1 2 18Z"
+          d="M10.4 4.4a1.8 1.8 0 0 1 3.2 0l8 14A1.8 1.8 0 0 1 20 21H4a1.8 1.8 0 0 1-1.6-2.6Z"
         />
-        <path d="M12 9v4m0 3h.01" />
+        <path d="M12 9.5v4m0 3.2h.01" />
       </symbol>
       <symbol id="i-mail" viewBox="0 0 24 24">
-        <rect x="2" y="5" width="20" height="14" rx="2" />
-        <path d="m3 6 9 7 9-7" />
+        <rect x="3" y="5" width="18" height="14" rx="2" />
+        <path d="m4 7 8 6 8-6" />
       </symbol>
       <symbol id="i-factory" viewBox="0 0 24 24">
-        <path d="M3 21V4h4l1 10 7-5v5l6-5v12zM7 18h1m4 0h1m4 0h1" />
+        <path d="M3 20V5h4l1 8 6-4v4l7-4v11zM7 17h1m4 0h1m4 0h1" />
       </symbol>
       <symbol id="i-screen" viewBox="0 0 24 24">
-        <rect x="2" y="4" width="20" height="16" rx="2" />
+        <rect x="3" y="4" width="18" height="16" rx="2" />
         <path d="M3 9h18M9 9v11" />
       </symbol>
       <symbol id="i-checklist" viewBox="0 0 24 24">
-        <rect x="5" y="5" width="14" height="16" rx="2" />
-        <rect x="9" y="2.5" width="6" height="5" rx="2" fill="white" />
-        <path d="m9 14 2 2 4-5" />
+        <rect x="5" y="4" width="14" height="16" rx="2" />
+        <path d="M9 4h6M9 12l2 2 4-4" />
       </symbol>
       <symbol id="i-clock" viewBox="0 0 24 24">
         <circle cx="12" cy="12" r="9" />
-        <path d="M12 6v6l4 2" />
+        <path d="M12 7v5l3.5 2" />
       </symbol>
       <symbol id="i-zoom" viewBox="0 0 24 24">
-        <circle cx="10" cy="10" r="7" />
-        <path d="m15 15 6 6M7 10h6m-3-3v6" />
+        <circle cx="10.5" cy="10.5" r="6.5" />
+        <path d="m15.5 15.5 5 5M8 10.5h5m-2.5-2.5v5" />
       </symbol>
       <symbol id="i-close" viewBox="0 0 24 24">
-        <path d="M5 5l14 14M5 19 19 5" />
+        <path d="M6 6l12 12M6 18 18 6" />
       </symbol>
       <symbol id="i-plus" viewBox="0 0 24 24">
-        <path d="M12 4v16M4 12h16" />
+        <path d="M12 5v14M5 12h14" />
       </symbol>
       <symbol id="i-download" viewBox="0 0 24 24">
-        <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />
+        <path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M4 17v3h16v-3" />
       </symbol>
       <symbol id="i-check" viewBox="0 0 24 24">
-        <path d="m5 12 5 5 10-11" />
+        <path d="m5 12.5 4.5 4.5L19 7.5" />
+      </symbol>
+      <symbol id="i-scan" viewBox="0 0 24 24">
+        <path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M7 12h10" />
+      </symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24">
+        <rect x="5" y="11" width="14" height="9" rx="2" />
+        <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+      </symbol>
+      <symbol id="i-chat" viewBox="0 0 24 24">
+        <path d="M5 19l1.2-3.6A7.5 7.5 0 1 1 12 19.5a7.5 7.5 0 0 1-3.4-.8z" />
+      </symbol>
+      <symbol id="i-layers" viewBox="0 0 24 24">
+        <path d="m12 4 8 4.5-8 4.5-8-4.5zM4 13l8 4.5 8-4.5M4 17l8 4.5 8-4.5" />
+      </symbol>
+      <symbol id="i-truck" viewBox="0 0 24 24">
+        <path d="M3 7h11v9H3zM14 10h4l3 3v3h-7z" />
+        <circle cx="7.5" cy="17.5" r="1.5" />
+        <circle cx="17.5" cy="17.5" r="1.5" />
       </symbol>
     </svg>
+
     <a href="#main" class="skip" data-bn="মূল অংশে যান">Skip to content</a>
+
     <header>
       <div class="wrap bar">
         <a class="logo" href="#top"
           ><img
-            width="36"
-            height="36"
+            width="32"
+            height="32"
             alt=""
             src="media/mark.svg"
           />MerchPilot</a
         >
-        <nav id="nav">
-          <a href="#tour" data-bn="সফটওয়্যারটি দেখুন">Product tour</a>
-          <a href="#example" data-bn="কাজের ধরন">How it works</a>
+        <nav id="nav" aria-label="Primary">
+          <a href="#tour" data-bn="সফটওয়্যার দেখুন">Product tour</a>
           <a href="#features" data-bn="ফিচার">Features</a>
+          <a href="#example" data-bn="কাজের ধরন">How it works</a>
+          <a href="#pricing" data-bn="মূল্য তালিকা">Pricing</a>
           <a href="#faq" data-bn="প্রশ্নোত্তর">FAQ</a>
         </nav>
         <div class="tools">
@@ -121,30 +141,44 @@
         </div>
       </div>
     </header>
+
     <main id="main">
       <section class="wrap hero">
         <div class="pitch">
           <h1>
             <span data-bn="প্রতিটি পোশাকের">Keep every</span
             ><span data-bn="অর্ডার রাখুন">garment order</span
-            ><em data-bn="নিয়ন্ত্রণে।">on track.</em>
+            ><em data-bn="নিয়ন্ত্রণে">on track</em>
           </h1>
           <p
-            data-bn="MerchPilot দিয়ে বায়ারের ইমেইল ও ফ্যাক্টরির উত্তর মিলিয়ে দেখুন। অর্ডারের ভুল ধরুন আর উৎপাদন থেকে শিপমেন্ট পর্যন্ত প্রতিটি ধাপের খবর রাখুন।"
+            data-bn="বায়ারের ইমেইল, স্ক্রিনশট বা স্ক্যান করা পিডিএফের সঙ্গে ফ্যাক্টরির উত্তর মিলিয়ে দেখুন। মার্চেন্ডাইজারের অনুমোদন ছাড়া কোনো অর্ডার বদলাবে না — স্যাম্পল, উৎপাদন, কিউসি ও এলসি সব এক জায়গায়।"
           >
-            MerchPilot helps buying houses check buyer emails against factory
-            replies, catch order errors and track production through shipment.
+            Reconcile buyer emails, screenshots and scanned PDFs against factory
+            replies. Catch mismatches before production starts and track
+            samples, QC, shipments and L/Cs under merchandiser approval.
           </p>
           <div class="buttons">
             <a class="action login" href="/?login"
               ><span data-bn="MerchPilot-এ লগইন করুন">Log in to MerchPilot</span
               ><svg aria-hidden="true" class="icon">
                 <use href="#i-arrow" /></svg></a
-            ><a href="#tour" class="text-action"
+            ><a href="#tour" class="secondary-action"
               ><span data-bn="ঘুরে দেখুন">Take a tour</span
               ><svg aria-hidden="true" class="icon"><use href="#i-down" /></svg
             ></a>
           </div>
+          <ul class="assurances">
+            <li>
+              <svg aria-hidden="true" class="icon"><use href="#i-check" /></svg
+              ><span data-bn="English ও বাংলা সাপোর্ট">English &amp; বাংলা</span>
+            </li>
+            <li>
+              <svg aria-hidden="true" class="icon"><use href="#i-check" /></svg
+              ><span data-bn="প্রতিটি পরিবর্তনে মার্চেন্ডাইজার অনুমোদন"
+                >Merchandiser approval on every change</span
+              >
+            </li>
+          </ul>
         </div>
         <div class="photo">
           <img
@@ -158,15 +192,15 @@
           />
           <a class="ticket" href="#example">
             <div class="ticket-title">
-              <strong>PO-7801</strong
+              <strong class="mono">PO-7801</strong
               ><span data-bn="অর্ডার যাচাই">Order check</span>
             </div>
-            <div>
+            <div class="ticket-row">
               <svg aria-hidden="true" class="icon"><use href="#i-mail" /></svg
               ><span data-bn="বায়ারের চাহিদা">Buyer request</span
               ><b data-bn="১,২০০ পিস">1,200 pcs</b>
             </div>
-            <div>
+            <div class="ticket-row">
               <svg aria-hidden="true" class="icon">
                 <use href="#i-factory" /></svg
               ><span data-bn="ফ্যাক্টরির উত্তর">Factory reply</span
@@ -183,13 +217,46 @@
           </a>
         </div>
       </section>
-      <section id="tour">
+
+      <section class="facts-band" aria-label="Workspace scope">
+        <div class="wrap facts">
+          <div class="fact">
+            <strong class="mono" data-bn="৪ রোল">4 roles</strong>
+            <span data-bn="অ্যাসিস্ট্যান্ট, মার্চেন্ডাইজার, ম্যানেজার ও প্রোডাকশন"
+              >Assistant, merchandiser, manager and production permissions</span
+            >
+          </div>
+          <div class="fact">
+            <strong class="mono" data-bn="২৯ মডিউল">29 modules</strong>
+            <span data-bn="ইনকোয়ারি থেকে টেক প্যাক, কিউসি, শিপমেন্ট ও ফাইন্যান্স"
+              >Inquiry through tech pack, BOM, QC, shipment and finance</span
+            >
+          </div>
+          <div class="fact">
+            <strong class="mono" data-bn="OCR + মেইল">OCR + Mail</strong>
+            <span data-bn="স্ক্রিনশট, স্ক্যানড পিডিএফ ও রিড-অনলি Gmail/IMAP"
+              >Screenshots, scanned PDFs and read-only Gmail or IMAP sync</span
+            >
+          </div>
+          <div class="fact">
+            <strong class="mono" data-bn="WhatsApp + XLSX">WhatsApp + XLSX</strong>
+            <span data-bn="এক ক্লিকে ফলোআপ ও দৈনিক/সাপ্তাহিক রিপোর্ট এক্সপোর্ট"
+              >One-click factory follow-ups and daily or weekly reports</span
+            >
+          </div>
+        </div>
+      </section>
+
+      <section id="tour" class="band-soft">
         <div class="wrap">
-          <div class="tour-header">
-            <h2 data-bn="MerchPilot-এর ভেতরে">Inside MerchPilot</h2>
-            <p data-bn="নমুনা অর্ডার দিয়ে কাজের স্ক্রিনগুলো ঘুরে দেখুন।">
-              Explore the workspace with sample orders.
-            </p>
+          <div class="section-head">
+            <div>
+              <h2 data-bn="MerchPilot-এর ভেতরে">Inside MerchPilot</h2>
+              <p data-bn="নমুনা অর্ডার দিয়ে মূল কাজের স্ক্রিনগুলো ঘুরে দেখুন।">
+                Explore the workspace with sample orders. Click any preview to
+                enlarge.
+              </p>
+            </div>
           </div>
           <div class="walkthrough">
             <div class="views">
@@ -204,7 +271,7 @@
                 ><strong data-bn="অর্ডারের সারসংক্ষেপ">Order overview</strong
                 ><span
                   data-bn="উৎপাদন ও প্যাকিং কতদূর এগিয়েছে এবং কোন অর্ডারে সমস্যা আছে একসঙ্গে দেখুন।"
-                  >Check what’s in production, how many pieces are packed and
+                  >Check what is in production, how many pieces are packed and
                   which orders need attention.</span
                 ></button
               ><button
@@ -215,11 +282,12 @@
               >
                 <svg aria-hidden="true" class="icon">
                   <use href="#i-checklist" /></svg
-                ><strong data-bn="অর্ডার যাচাই">Order verification</strong
+                ><strong data-bn="অর্ডার যাচাই ও লক গাইড"
+                  >Order verification</strong
                 ><span
-                  data-bn="মূল অর্ডারের সঙ্গে বায়ার ও ফ্যাক্টরির মেসেজ মিলিয়ে সাইজ, দাম ও ডেলিভারির তারিখ যাচাই করুন।"
-                  >Compare the purchase order with buyer and factory messages,
-                  down to each size, price and delivery date.</span
+                  data-bn="মূল অর্ডারের সঙ্গে বায়ার ও ফ্যাক্টরির মেসেজ মিলিয়ে দেখুন। অনুমোদন আটকে থাকলে ঠিক কী বাকি আছে এক নজরে বুঝুন।"
+                  >Compare the original PO with buyer and factory replies, with
+                  a live checklist of anything blocking production approval.</span
                 ></button
               ><button
                 type="button"
@@ -228,11 +296,12 @@
                 aria-controls="screens"
               >
                 <svg aria-hidden="true" class="icon"><use href="#i-mail" /></svg
-                ><strong data-bn="অর্ডারের ইমেইল">Order mailbox</strong
+                ><strong data-bn="মেইলবক্স ও সাইড-বাই-সাইড ডিফ"
+                  >Order mailbox</strong
                 ><span
-                  data-bn="কোন অর্ডারে পরিবর্তন এসেছে তা দেখে ইমেইলটি সঠিক অর্ডারের সঙ্গে যুক্ত করুন।"
-                  >Review a revised quantity in the original email before
-                  linking it to the right order.</span
+                  data-bn="ইমেইলের প্রস্তাবিত মান বর্তমান ইআরপি-র পাশে মিলিয়ে দেখে তারপর সঠিক অর্ডারে যুক্ত করুন।"
+                  >Inspect side-by-side diffs against current ERP values before
+                  linking a buyer or supplier email to an order.</span
                 ></button
               ><button
                 type="button"
@@ -242,11 +311,11 @@
               >
                 <svg aria-hidden="true" class="icon">
                   <use href="#i-clock" /></svg
-                ><strong data-bn="ফলোআপ">Follow-ups</strong
+                ><strong data-bn="ফলোআপ ও WhatsApp">Follow-ups</strong
                 ><span
-                  data-bn="কোন স্যাম্পল বা অনুমোদনে দেরি হচ্ছে দেখুন। দায়িত্বে থাকা ব্যক্তির জন্য রিমাইন্ডার লিখুন।"
-                  >Find overdue samples and approvals, see who owns the next
-                  step and draft a reminder.</span
+                  data-bn="বাকি স্যাম্পল ও অনুমোদনের তালিকা দেখুন, ইমেইল ড্রাফট অনুমোদন করুন বা সরাসরি WhatsApp-এ ফলোআপ পাঠান।"
+                  >Track overdue samples and approvals, queue manager-approved
+                  email drafts or open a pre-filled WhatsApp reminder.</span
                 >
               </button>
             </div>
@@ -290,14 +359,219 @@
           </div>
         </div>
       </section>
-      <section id="example">
+
+      <section id="features" class="wrap section">
+        <div class="section-head">
+          <div>
+            <h2 data-bn="দৈনন্দিন মার্চেন্ডাইজিংয়ের প্রতিটি ধাপ এক জায়গায়">
+              Built for everyday buying-house work
+            </h2>
+            <p
+              data-bn="অর্ডার যাচাই, ছবি/পিডিএফ OCR, ফলোআপ, কস্টিং, কিউসি ও ফাইন্যান্স — প্রতিটি মডিউল একই প্রমাণভিত্তিক অর্ডার ইতিহাসে যুক্ত।"
+            >
+              Every check, attachment, cost sheet and inspection stays tied to
+              the same append-only PO history.
+            </p>
+          </div>
+          <a
+            download="MerchPilot-practice.xlsx"
+            class="text-action"
+            href="media/MerchPilot-practice.xlsx"
+            ><svg aria-hidden="true" class="icon">
+              <use href="#i-download" /></svg
+            ><span data-bn="নমুনা এক্সেল ফাইল নিন"
+              >Download sample Excel file</span
+            ></a
+          >
+        </div>
+
+        <div class="feature-grid">
+          <article class="fcard">
+            <div class="micro" aria-hidden="true">
+              <div class="micro-head">
+                <span class="mono">PO-7801</span>
+                <span class="tag-amber" data-bn="অনুমোদন লক">Locked</span>
+              </div>
+              <div class="micro-line">
+                <svg class="icon"><use href="#i-lock" /></svg>
+                <span data-bn="কোয়ান্টিটি অনুমোদন বাকি"
+                  >Quantity approval required</span
+                >
+              </div>
+              <div class="micro-meta">
+                <span data-bn="✗ ফ্যাক্টরির উত্তর · ✗ সাইজ ব্রেকডাউন"
+                  >Supplier qty · Size breakdown</span
+                >
+                <strong data-bn="মার্চেন্ডাইজার">Merchandiser</strong>
+              </div>
+            </div>
+            <h3 data-bn="প্রমাণভিত্তিক যাচাই ও লক গাইড">
+              PO verification &amp; approval lock guide
+            </h3>
+            <p
+              data-bn="মূল পিও, বায়ারের অনুরোধ ও ফ্যাক্টরির উত্তর পাশাপাশি মিলিয়ে দেখুন। অনুমোদন আটকে থাকলে ঠিক কী বাকি আছে এবং সরাসরি এভিডেন্স যোগ করার শর্টকাট সামনেই থাকে।"
+            >
+              Compare the original PO against buyer requests and supplier
+              replies. See every missing blocker with one-click evidence
+              shortcuts and mistake-proof PO reference checks.
+            </p>
+          </article>
+
+          <article class="fcard">
+            <div class="micro" aria-hidden="true">
+              <div class="micro-head">
+                <span class="mono">PO-7801_scan.png</span>
+                <span class="tag-green">OCR + Rules</span>
+              </div>
+              <div class="micro-line">
+                <svg class="icon"><use href="#i-scan" /></svg>
+                <span class="mono">1,200 pcs · S:200 M:400 L:400 XL:200</span>
+              </div>
+              <div class="micro-meta">
+                <span data-bn="মূল উদ্ধৃতি যাচাইকৃত">Grounded quote check</span>
+                <strong class="mono">2027-03-25</strong>
+              </div>
+            </div>
+            <h3 data-bn="স্ক্রিনশট ও স্ক্যানড পিডিএফ OCR">
+              Screenshot &amp; scanned PDF OCR
+            </h3>
+            <p
+              data-bn="হোয়াটসঅ্যাপ স্ক্রিনশট, ছবি বা স্ক্যান করা পিও আপলোড করলে AI গেটওয়ের মাধ্যমে পরিমাণ, সাইজ, দাম ও তারিখ বের করে মূল উদ্ধৃতিসহ যাচাইয়ের জন্য দেখায়।"
+            >
+              Upload PNG, JPEG, WebP screenshots or scanned PDFs. Your
+              configured Gemini or OpenAI route extracts quantities, sizes and
+              dates grounded against the transcribed source text.
+            </p>
+          </article>
+
+          <article class="fcard">
+            <div class="micro" aria-hidden="true">
+              <div class="micro-head">
+                <span class="mono">Gmail · Orders</span>
+                <span class="tag-amber" data-bn="পরিবর্তন">Changed</span>
+              </div>
+              <div class="micro-diff">
+                <span data-bn="পরিমাণ">Quantity</span>
+                <span class="mono strike">1,000</span>
+                <strong class="mono accent-text">1,200</strong>
+              </div>
+              <div class="micro-diff">
+                <span data-bn="ডেলিভারি">Delivery</span>
+                <span class="mono strike">30 Mar</span>
+                <strong class="mono amber-text">25 Mar · Cond.</strong>
+              </div>
+            </div>
+            <h3 data-bn="মেইলবক্স সিঙ্ক ও সাইড-বাই-সাইড ডিফ">
+              Mailbox sync &amp; side-by-side diff
+            </h3>
+            <p
+              data-bn="রিড-অনলি Gmail বা IMAP ফোল্ডার থেকে আসা মেইল সরাসরি বর্তমান অর্ডারের পাশে তুলনা করে দেখায়। অনুমোদনের আগে আসল ইমেইল ও শর্ত আলাদা থাকে।"
+            >
+              Pull incoming mail from a dedicated Gmail label or IMAP folder.
+              Review Current ERP vs. This Email diffs before linking evidence
+              to a line.
+            </p>
+          </article>
+
+          <article class="fcard">
+            <div class="micro" aria-hidden="true">
+              <div class="micro-head">
+                <span class="mono">GC-001 · Delta Knits</span>
+                <span class="tag-green" data-bn="প্রস্তুত">Ready</span>
+              </div>
+              <div class="micro-line">
+                <svg class="icon"><use href="#i-chat" /></svg>
+                <span data-bn="PO-7801-এর বাড়তি ২০০ পিস নিশ্চিত করুন"
+                  >Confirm +200 pcs and size split on PO-7801</span
+                >
+              </div>
+              <div class="micro-meta">
+                <span data-bn="WhatsApp + ম্যানেজার অনুমোদিত ইমেইল"
+                  >WhatsApp link · Manager email gate</span
+                >
+                <strong class="mono">wa.me</strong>
+              </div>
+            </div>
+            <h3 data-bn="WhatsApp ও অনুমোদিত ইমেইল ফলোআপ">
+              WhatsApp &amp; approval-gated follow-ups
+            </h3>
+            <p
+              data-bn="প্রতিটি খোলা সমস্যা বা টাস্ক থেকে এক ক্লিকে ফ্যাক্টরির জন্য প্রি-ফিল্ড WhatsApp মেসেজ খুলুন, অথবা ম্যানেজার অনুমোদনের জন্য ইমেইল ড্রাফট তৈরি করুন।"
+            >
+              Open pre-filled WhatsApp reminders directly from open issues,
+              follow-ups or AI-rewritten drafts, while outbound email stays
+              behind manager approval.
+            </p>
+          </article>
+
+          <article class="fcard">
+            <div class="micro" aria-hidden="true">
+              <div class="micro-head">
+                <span class="mono">Tech Pack r2 · BOM</span>
+                <span class="tag-green" data-bn="অনুমোদিত">Approved</span>
+              </div>
+              <div class="micro-diff">
+                <span data-bn="ফ্যাব্রিক ও ট্রিম">Fabric + trims</span>
+                <span class="mono">$2.55</span>
+                <strong class="mono">CM $1.35</strong>
+              </div>
+              <div class="micro-meta">
+                <span data-bn="PP স্যাম্পল রিলিজ গেট">PP sample release gate</span>
+                <strong class="mono accent-text">FOB $4.65</strong>
+              </div>
+            </div>
+            <h3 data-bn="টেক প্যাক, BOM, কস্টিং ও স্যাম্পল">
+              Tech Pack, BOM, Costing &amp; Samples
+            </h3>
+            <p
+              data-bn="রিভিশনসহ টেক প্যাক, স্বয়ংক্রিয় BOM ঘাটতি হিসাব, FOB ও মার্জিন কস্টিং, ফ্যাক্টরি কোটেশন তুলনা এবং Proto থেকে PP স্যাম্পল অনুমোদন পরিচালনা করুন।"
+            >
+              Version style specifications, generate BOM material requirements,
+              calculate FOB and margins, compare factory quotes and gate bulk
+              production on approved PP rounds.
+            </p>
+          </article>
+
+          <article class="fcard">
+            <div class="micro" aria-hidden="true">
+              <div class="micro-head">
+                <span class="mono">AQL 2.5 · L/C Active</span>
+                <span class="tag-green" data-bn="পাস">Pass</span>
+              </div>
+              <div class="micro-diff">
+                <span data-bn="সেলাই ও প্যাকিং">Sewing / Packing</span>
+                <span class="mono">960 / 1,200</span>
+                <strong class="mono accent-text">80%</strong>
+              </div>
+              <div class="micro-meta">
+                <span data-bn="দৈনিক XLSX/PDF · PI ও শিপমেন্ট"
+                  >Consignments · PI &amp; L/C · XLSX/PDF</span
+                >
+                <strong class="mono">USD</strong>
+              </div>
+            </div>
+            <h3 data-bn="উৎপাদন, AQL কিউসি, শিপমেন্ট ও ফাইন্যান্স">
+              Production, QC, Shipments &amp; Finance
+            </h3>
+            <p
+              data-bn="কাটিং থেকে শিপমেন্ট পর্যন্ত ধাপভিত্তিক হিসাব, মোবাইল AQL কিউসি হোল্ড, কনসাইনমেন্ট ট্র্যাকিং, PI/L/C হিসাব এবং এক্সেল ও পিডিএফ রিপোর্ট একসাথে।"
+            >
+              Track cumulative production stages, inline and final AQL
+              inspections, consignments, proforma invoices, L/Cs and currency-wise
+              balances with one-click Excel and PDF exports.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <section id="example" class="band-deep">
         <div class="wrap story">
           <div>
             <h2 data-bn="ফ্যাক্টরি ২০০ পিস কম নিশ্চিত করলে কী করবেন?">
               What if the factory confirms 200 fewer pieces?
             </h2>
             <p
-              data-bn="বায়ার ১,০০০ থেকে বাড়িয়ে ১,২০০টি নেভি পোলো চেয়েছেন। ফ্যাক্টরি এখনও পুরোনো পরিমাণই জানিয়েছে। কীভাবে অমিলটি মেটাবেন ধাপে ধাপে দেখুন।"
+              data-bn="বায়ার ১,০০০ থেকে বাড়িয়ে ১,২০০টি নেভি পোলো চেয়েছেন। ফ্যাক্টরি এখনও পুরোনো পরিমাণই জানিয়েছে। প্রথম সতর্কতা থেকে অনুমোদন পর্যন্ত ধাপে ধাপে দেখুন।"
             >
               The buyer raised an order from 1,000 to 1,200 navy polos. The
               factory still has the old quantity. Follow the change from the
@@ -311,7 +585,7 @@
           </div>
           <div class="example-paper">
             <div class="reference">
-              <strong>PO-7801</strong
+              <strong class="mono">PO-7801</strong
               ><span data-bn="ক্লাসিক পোলো · নেভি">Classic Polo · Navy</span>
             </div>
             <div aria-live="polite" aria-atomic="true">
@@ -363,64 +637,599 @@
                   <use href="#i-arrow" />
                 </svg>
               </button>
-              <span class="position">1 / 4</span>
+              <span class="position mono">1 / 4</span>
             </div>
           </div>
         </div>
       </section>
-      <section class="wrap split" id="features">
-        <div>
-          <h2 data-bn="ইনকোয়ারি থেকে শিপমেন্ট">From inquiry to shipment</h2>
-          <p
-            data-bn="প্রতিটি স্টাইল ও রঙের তথ্যের সঙ্গে রাখুন পরের কাজ আর তার দায়িত্বে থাকা ব্যক্তির নাম।"
-          >
-            Keep the details of each style and colour with the people
-            responsible for the next step.
-          </p>
-          <a
-            download="MerchPilot-practice.xlsx"
-            class="text-action"
-            href="media/MerchPilot-practice.xlsx"
-            ><svg aria-hidden="true" class="icon">
-              <use href="#i-download" /></svg
-            ><span data-bn="নমুনা এক্সেল ফাইল নিন"
-              >Download sample Excel file</span
-            ></a
-          >
+
+      <section id="setup" class="wrap section">
+        <div class="section-head">
+          <div>
+            <h2 data-bn="তিন ধাপে আপনার বায়িং হাউস চালু করুন">
+              Get your workspace ready in three steps
+            </h2>
+            <p
+              data-bn="লোকাল বা ক্লাউড ওয়ার্কস্পেস — আলাদা রোল, নিরাপদ মেইল সিঙ্ক ও প্রমাণভিত্তিক অর্ডার দিয়ে শুরু করুন।"
+            >
+              Start with role-based accounts, optional mail and AI connections,
+              and your existing Excel sheets.
+            </p>
+          </div>
         </div>
-        <dl>
-          <dt data-bn="ইনকোয়ারি ও কোটেশন">Inquiries and quotations</dt>
-          <dd
-            data-bn="বায়ারের টার্গেট প্রাইস, ফ্যাক্টরির কোটেশন আর চূড়ান্ত দর একসঙ্গে রাখুন। নিশ্চিত ইনকোয়ারি থেকে পারচেজ অর্ডার তৈরি করুন।"
-          >
-            Keep buyer targets, supplier quotes and negotiated prices together.
-            Turn a confirmed inquiry into a purchase order.
-          </dd>
-          <dt data-bn="এক্সেল যাচাই">Excel checks</dt>
-          <dd
-            data-bn="ফাইল ইমপোর্টের আগে একই অর্ডার দুবার এসেছে কি না, খরচ বাদ পড়েছে কি না আর সাইজের যোগফল ঠিক আছে কি না দেখুন।"
-          >
-            Preview rows before importing. Flag duplicate orders, missing costs
-            and size totals that do not match the order quantity.
-          </dd>
-          <dt data-bn="স্যাম্পল ও উৎপাদন">Samples and production</dt>
-          <dd
-            data-bn="কাপড় ও স্যাম্পলের অনুমোদন, কাজের সময়সীমা, সেলাই, প্যাকিং ও শিপমেন্টের পরিমাণ লিখে রাখুন।"
-          >
-            Track fabric and sample approvals, plan deadlines and record sewing,
-            packing and shipment quantities.
-          </dd>
-          <dt data-bn="দৈনিক ও সাপ্তাহিক রিপোর্ট">Daily and weekly reports</dt>
-          <dd
-            data-bn="কাজের অগ্রগতি ও বাকি কাজের তালিকা এক্সেল বা পিডিএফে নিন। কে কখন পরিবর্তন অনুমোদন করেছেন দেখুন।"
-          >
-            Export progress and outstanding work to Excel or PDF. Check who
-            approved a change and when.
-          </dd>
-        </dl>
+        <ol class="steps-grid">
+          <li class="step-card">
+            <span class="step-num mono">01</span>
+            <h3 data-bn="টিম ও রোল সেট করুন">Set up roles and partners</h3>
+            <p
+              data-bn="রিপোর্টিং অ্যাসিস্ট্যান্ট, মার্চেন্ডাইজার, ম্যানেজার ও প্রোডাকশন টিমের আলাদা লগইন এবং বায়ার-ফ্যাক্টরি তালিকা যোগ করুন।"
+            >
+              Create staff logins with separate permissions for assistants,
+              merchandisers, managers and production staff, then add buyers and
+              factories.
+            </p>
+          </li>
+          <li class="step-card">
+            <span class="step-num mono">02</span>
+            <h3 data-bn="মেইল, এক্সেল ও AI গেটওয়ে যুক্ত করুন">
+              Import POs and connect tools
+            </h3>
+            <p
+              data-bn="এক্সেল শিট যাচাই করে ইমপোর্ট করুন। চাইলে রিড-অনলি Gmail/IMAP এবং ছবি-পিডিএফ OCR-এর জন্য Gemini/OpenAI রুট যুক্ত করুন।"
+            >
+              Check and import existing Excel orders, connect a read-only Gmail
+              or IMAP folder, and optionally enable Gemini or OpenAI for scan
+              OCR.
+            </p>
+          </li>
+          <li class="step-card">
+            <span class="step-num mono">03</span>
+            <h3 data-bn="যাচাই, ফলোআপ ও রিপোর্ট চালান">
+              Verify changes and ship on time
+            </h3>
+            <p
+              data-bn="অমিল ধরুন, হোয়াটসঅ্যাপ বা অনুমোদিত ইমেইলে ফলোআপ করুন এবং প্রতিদিনের অগ্রগতি এক্সেল বা পিডিএফে ম্যানেজারকে দিন।"
+            >
+              Approve reconciled changes as Merchandiser, send WhatsApp or
+              manager-approved follow-ups and export daily or weekly monitoring
+              workbooks.
+            </p>
+          </li>
+        </ol>
       </section>
-      <section class="wrap split" id="faq">
-        <h2 data-bn="সাধারণ প্রশ্ন">Common questions</h2>
+
+      <section id="pricing" class="band-soft">
+        <div class="wrap">
+          <div class="pricing-head">
+            <h2 data-bn="স্বচ্ছ মাসিক ও বার্ষিক প্ল্যান">
+              Buying-house plans built for order volume
+            </h2>
+            <p
+              data-bn="টিমের আকার ও ওয়ার্কস্পেস অনুযায়ী প্ল্যান বেছে নিন। বার্ষিক বিলিংয়ে ২ মাস ফ্রি (১৭% সাশ্রয়)।"
+            >
+              Pick the workspace seats and modules your desk needs. Save 17%
+              with annual billing.
+            </p>
+            <div
+              class="billing-switch"
+              role="group"
+              aria-label="Billing cycle"
+              data-label="বিলিং সময়কাল"
+            >
+              <button
+                type="button"
+                class="bill-btn"
+                data-cycle="monthly"
+                aria-pressed="true"
+                data-bn="মাসিক বিলিং"
+              >
+                Monthly billing
+              </button>
+              <button
+                type="button"
+                class="bill-btn"
+                data-cycle="annual"
+                aria-pressed="false"
+                data-bn="বার্ষিক বিলিং · ১৭% সাশ্রয়"
+              >
+                Annual billing · Save 17%
+              </button>
+            </div>
+          </div>
+
+          <div class="pricing-grid">
+            <article class="plan">
+              <div class="plan-top">
+                <span class="plan-tag" data-bn="ডেমো ও একক">Demo &amp; Solo</span>
+                <h3>Free</h3>
+              </div>
+              <div class="price-row">
+                <strong
+                  class="price mono"
+                  data-m-en="৳0"
+                  data-a-en="৳0"
+                  data-m-bn="৳০"
+                  data-a-bn="৳০"
+                  >৳0</strong
+                >
+                <span class="per" data-bn="চিরকাল ফ্রি">free forever</span>
+              </div>
+              <p
+                class="bill-note"
+                data-m-en="Local rules &amp; demo sandbox"
+                data-a-en="Local rules &amp; demo sandbox"
+                data-m-bn="লোকাল রুলস ও ডেমো ওয়ার্কস্পেস"
+                data-a-bn="লোকাল রুলস ও ডেমো ওয়ার্কস্পেস"
+              >
+                Local rules &amp; demo sandbox
+              </p>
+              <div class="quota-bar">
+                <div>
+                  <strong class="mono" data-bn="১">1</strong
+                  ><span data-bn="ওয়ার্কস্পেস">Workspace</span>
+                </div>
+                <div>
+                  <strong class="mono" data-bn="১">1</strong
+                  ><span data-bn="সদস্য">Seat</span>
+                </div>
+                <div>
+                  <strong class="mono" data-bn="২৫">25</strong
+                  ><span data-bn="সক্রিয় পিও">Active POs</span>
+                </div>
+              </div>
+              <p class="plan-for" data-bn="ব্যক্তিগত অনুশীলন ও নতুন মার্চেন্ডাইজারের জন্য">
+                For solo merchandisers and workflow evaluation
+              </p>
+              <a href="/?login" class="plan-cta login" data-bn="ফ্রি শুরু করুন"
+                >Start free</a
+              >
+              <ul class="plan-list">
+                <li>
+                  <svg aria-hidden="true" class="icon"><use href="#i-check" /></svg
+                  ><span data-bn="পিও যাচাই ও লক গাইড"
+                    >PO verification &amp; approval lock guide</span
+                  >
+                </li>
+                <li>
+                  <svg aria-hidden="true" class="icon"><use href="#i-check" /></svg
+                  ><span data-bn="লোকাল রুলস দিয়ে টেক্সট ও পিডিএফ এক্সট্র্যাকশন"
+                    >Local-rules text &amp; text-PDF extraction</span
+                  >
+                </li>
+                <li>
+                  <svg aria-hidden="true" class="icon"><use href="#i-check" /></svg
+                  ><span data-bn="স্যাম্পল ও ধাপভিত্তিক প্রোডাকশন ট্র্যাকিং"
+                    >Sample &amp; cumulative production tracking</span
+                  >
+                </li>
+                <li>
+                  <svg aria-hidden="true" class="icon"><use href="#i-check" /></svg
+                  ><span data-bn="এক্সেল ও পিডিএফ রিপোর্ট এক্সপোর্ট"
+                    >Excel &amp; PDF monitoring exports</span
+                  >
+                </li>
+              </ul>
+            </article>
+
+            <article class="plan">
+              <div class="plan-top">
+                <span class="plan-tag" data-bn="ছোট টিম">Small Desk</span>
+                <h3>Starter</h3>
+              </div>
+              <div class="price-row">
+                <strong
+                  class="price mono"
+                  data-m-en="৳2,499"
+                  data-a-en="৳2,083"
+                  data-m-bn="৳২,৪৯৯"
+                  data-a-bn="৳২,০৮৩"
+                  >৳2,499</strong
+                >
+                <span class="per" data-bn="/ মাস">/ month</span>
+              </div>
+              <p
+                class="bill-note"
+                data-m-en="Billed monthly · cancel anytime"
+                data-a-en="Billed ৳24,990/yr · Save ৳4,998"
+                data-m-bn="মাসিক বিল · যেকোনো সময় বাতিলযোগ্য"
+                data-a-bn="বার্ষিক ৳২৪,৯৯০ · সাশ্রয় ৳৪,৯৯৮"
+              >
+                Billed monthly · cancel anytime
+              </p>
+              <div class="quota-bar">
+                <div>
+                  <strong class="mono" data-bn="১">1</strong
+                  ><span data-bn="ওয়ার্কস্পেস">Workspace</span>
+                </div>
+                <div>
+                  <strong class="mono" data-bn="৪">4</strong
+                  ><span data-bn="সদস্য">Seats</span>
+                </div>
+                <div>
+                  <strong class="mono" data-bn="১৫০">150</strong
+                  ><span data-bn="সক্রিয় পিও">Active POs</span>
+                </div>
+              </div>
+              <p class="plan-for" data-bn="ছোট বায়িং ডেস্ক ও গ্রোয়িং মার্চেন্ডাইজিং টিমের জন্য">
+                For small buying desks managing active buyer POs
+              </p>
+              <a href="/?login" class="plan-cta login" data-bn="শুরু করুন"
+                >Get started</a
+              >
+              <ul class="plan-list">
+                <li>
+                  <svg aria-hidden="true" class="icon"><use href="#i-check" /></svg
+                  ><span data-bn="৪টি রোলভিত্তিক স্টাফ অ্যাকাউন্ট ও অডিট লগ"
+                    >4 role-based staff accounts &amp; audit trail</span
+                  >
+                </li>
+                <li>
+                  <svg aria-hidden="true" class="icon"><use href="#i-check" /></svg
+                  ><span data-bn="রিড-অনলি Gmail / IMAP মেইলবক্স ও ডিফ"
+                    >Read-only Gmail / IMAP sync &amp; side-by-side diff</span
+                  >
+                </li>
+                <li>
+                  <svg aria-hidden="true" class="icon"><use href="#i-check" /></svg
+                  ><span data-bn="এক-ক্লিক WhatsApp ও ম্যানেজার অনুমোদিত ইমেইল"
+                    >One-click WhatsApp &amp; manager-approved email</span
+                  >
+                </li>
+                <li>
+                  <svg aria-hidden="true" class="icon"><use href="#i-check" /></svg
+                  ><span data-bn="এক্সেল ইমপোর্ট যাচাই ও T&amp;A ক্যালেন্ডার"
+                    >Excel batch verification &amp; T&amp;A calendar</span
+                  >
+                </li>
+                <li>
+                  <svg aria-hidden="true" class="icon"><use href="#i-check" /></svg
+                  ><span data-bn="অটোমেটিক দৈনিক ও সাপ্তাহিক রিপোর্ট ড্রাফট"
+                    >Scheduled daily &amp; weekly report drafts</span
+                  >
+                </li>
+              </ul>
+            </article>
+
+            <article class="plan plan-featured">
+              <div class="plan-top">
+                <span class="plan-tag tag-solid" data-bn="সবচেয়ে জনপ্রিয়"
+                  >Most popular</span
+                >
+                <h3>Team</h3>
+              </div>
+              <div class="price-row">
+                <strong
+                  class="price mono"
+                  data-m-en="৳5,999"
+                  data-a-en="৳4,999"
+                  data-m-bn="৳৫,৯৯৯"
+                  data-a-bn="৳৪,৯৯৯"
+                  >৳5,999</strong
+                >
+                <span class="per" data-bn="/ মাস">/ month</span>
+              </div>
+              <p
+                class="bill-note"
+                data-m-en="Billed monthly · cancel anytime"
+                data-a-en="Billed ৳59,990/yr · Save ৳11,998"
+                data-m-bn="মাসিক বিল · যেকোনো সময় বাতিলযোগ্য"
+                data-a-bn="বার্ষিক ৳৫৯,৯৯০ · সাশ্রয় ৳১১,৯৯৮"
+              >
+                Billed monthly · cancel anytime
+              </p>
+              <div class="quota-bar">
+                <div>
+                  <strong class="mono" data-bn="১">1</strong
+                  ><span data-bn="ওয়ার্কস্পেস">Workspace</span>
+                </div>
+                <div>
+                  <strong class="mono" data-bn="১২">12</strong
+                  ><span data-bn="সদস্য">Seats</span>
+                </div>
+                <div>
+                  <strong class="mono" data-bn="আনলিমিটেড">Unlimited</strong
+                  ><span data-bn="সক্রিয় পিও">Active POs</span>
+                </div>
+              </div>
+              <p class="plan-for" data-bn="সক্রিয় গার্মেন্টস বায়িং হাউস ও মার্চেন্ডাইজিং টিমের জন্য">
+                For active buying houses running full merchandising ops
+              </p>
+              <a
+                href="/?login"
+                class="plan-cta action login"
+                data-bn="টিম প্ল্যান শুরু করুন"
+                >Get started</a
+              >
+              <ul class="plan-list">
+                <li>
+                  <svg aria-hidden="true" class="icon"><use href="#i-check" /></svg
+                  ><span data-bn="Starter-এর সব সুবিধাসহ আনলিমিটেড পিও"
+                    >Everything in Starter with unlimited POs</span
+                  >
+                </li>
+                <li>
+                  <svg aria-hidden="true" class="icon"><use href="#i-check" /></svg
+                  ><span data-bn="Gemini/OpenAI স্ক্রিনশট ও স্ক্যানড পিডিএফ OCR"
+                    >Vision OCR for screenshots &amp; scanned PDFs</span
+                  >
+                </li>
+                <li>
+                  <svg aria-hidden="true" class="icon"><use href="#i-check" /></svg
+                  ><span data-bn="টেক প্যাক, BOM, FOB কস্টিং ও স্যাম্পল রাউন্ড"
+                    >Tech Pack, BOM, FOB costing &amp; PP sample rounds</span
+                  >
+                </li>
+                <li>
+                  <svg aria-hidden="true" class="icon"><use href="#i-check" /></svg
+                  ><span data-bn="AQL কিউসি, মোবাইল কিউসি ও কনসাইনমেন্ট শিপমেন্ট"
+                    >AQL QC, Mobile QC &amp; shipment consignments</span
+                  >
+                </li>
+                <li>
+                  <svg aria-hidden="true" class="icon"><use href="#i-check" /></svg
+                  ><span data-bn="কমার্শিয়াল ও ফাইন্যান্স (PI, L/C ও বকেয়া হিসাব)"
+                    >Commercial &amp; Finance (PI, L/C &amp; aging)</span
+                  >
+                </li>
+              </ul>
+            </article>
+
+            <article class="plan">
+              <div class="plan-top">
+                <span class="plan-tag" data-bn="মাল্টি-ডেস্ক">Multi-Desk</span>
+                <h3>Buying House</h3>
+              </div>
+              <div class="price-row">
+                <strong
+                  class="price mono"
+                  data-m-en="৳11,999"
+                  data-a-en="৳9,999"
+                  data-m-bn="৳১১,৯৯৯"
+                  data-a-bn="৳৯,৯৯৯"
+                  >৳11,999</strong
+                >
+                <span class="per" data-bn="/ মাস">/ month</span>
+              </div>
+              <p
+                class="bill-note"
+                data-m-en="Billed monthly · priority onboarding"
+                data-a-en="Billed ৳119,990/yr · Save ৳23,998"
+                data-m-bn="মাসিক বিল · প্রায়োরিটি অনবোর্ডিং"
+                data-a-bn="বার্ষিক ৳১,১৯,৯৯০ · সাশ্রয় ৳২৩,৯৯৮"
+              >
+                Billed monthly · priority onboarding
+              </p>
+              <div class="quota-bar">
+                <div>
+                  <strong class="mono" data-bn="৩">3</strong
+                  ><span data-bn="ওয়ার্কস্পেস">Workspaces</span>
+                </div>
+                <div>
+                  <strong class="mono" data-bn="৩০">30</strong
+                  ><span data-bn="সদস্য">Seats</span>
+                </div>
+                <div>
+                  <strong class="mono" data-bn="আনলিমিটেড">Unlimited</strong
+                  ><span data-bn="সক্রিয় পিও">Active POs</span>
+                </div>
+              </div>
+              <p class="plan-for" data-bn="একাধিক বায়ার ইউনিট ও বড় বায়িং হাউসের জন্য">
+                For multi-division buying houses and partner portals
+              </p>
+              <a href="/?login" class="plan-cta login" data-bn="শুরু করুন"
+                >Get started</a
+              >
+              <ul class="plan-list">
+                <li>
+                  <svg aria-hidden="true" class="icon"><use href="#i-check" /></svg
+                  ><span data-bn="৩টি আলাদা ডেটাবেসসহ কোম্পানি ওয়ার্কস্পেস"
+                    >3 isolated company workspaces &amp; vaults</span
+                  >
+                </li>
+                <li>
+                  <svg aria-hidden="true" class="icon"><use href="#i-check" /></svg
+                  ><span data-bn="বায়ার ও ফ্যাক্টরি পার্টনার পোর্টাল"
+                    >Buyer &amp; factory Partner Portals</span
+                  >
+                </li>
+                <li>
+                  <svg aria-hidden="true" class="icon"><use href="#i-check" /></svg
+                  ><span data-bn="BI ড্যাশবোর্ড, AI কোপাইলট ও মাল্টি-প্রোভাইডার গেটওয়ে"
+                    >BI Dashboard, AI Copilot &amp; multi-route AI gateway</span
+                  >
+                </li>
+                <li>
+                  <svg aria-hidden="true" class="icon"><use href="#i-check" /></svg
+                  ><span data-bn="2FA নিরাপত্তা, সেশন কন্ট্রোল ও লেজার/ওয়্যারহাউস"
+                    >Authenticator 2FA, session revocation &amp; ledger</span
+                  >
+                </li>
+                <li>
+                  <svg aria-hidden="true" class="icon"><use href="#i-check" /></svg
+                  ><span data-bn="কাস্টম অনবোর্ডিং ও ডেডিকেটেড সাপোর্ট"
+                    >Guided setup &amp; priority onboarding support</span
+                  >
+                </li>
+              </ul>
+            </article>
+          </div>
+
+          <p
+            class="pricing-footnote"
+            data-bn="উপরের বিডিটি প্ল্যানগুলো হোস্টেড ওয়ার্কস্পেসের নমুনা মূল্য। লোকাল সেলফ-হোস্টেড ইনস্টলেশন মাসিক ফি ছাড়াই চালানো যায়।"
+          >
+            Illustrative BDT plans for hosted buying-house workspaces.
+            Self-hosted local installations run without a monthly subscription.
+          </p>
+
+          <div class="compare-card">
+            <div class="compare-head">
+              <h3 data-bn="প্ল্যান ও সুবিধার তুলনা">
+                Compare plans and capabilities
+              </h3>
+              <p data-bn="প্রতিটি প্ল্যানের সীমা ও মডিউল এক নজরে দেখুন।">
+                Workspace limits and included modules at a glance.
+              </p>
+            </div>
+            <div class="table-wrap">
+              <table class="compare-table">
+                <thead>
+                  <tr>
+                    <th data-bn="সুবিধা">Capability</th>
+                    <th>
+                      Free
+                      <span
+                        class="mono"
+                        data-m-en="৳0"
+                        data-a-en="৳0"
+                        data-m-bn="৳০"
+                        data-a-bn="৳০"
+                        >৳0</span
+                      >
+                    </th>
+                    <th>
+                      Starter
+                      <span
+                        class="mono"
+                        data-m-en="৳2,499/mo"
+                        data-a-en="৳2,083/mo"
+                        data-m-bn="৳২,৪৯৯/মাস"
+                        data-a-bn="৳২,০৮৩/মাস"
+                        >৳2,499/mo</span
+                      >
+                    </th>
+                    <th class="col-featured">
+                      Team
+                      <span
+                        class="mono"
+                        data-m-en="৳5,999/mo"
+                        data-a-en="৳4,999/mo"
+                        data-m-bn="৳৫,৯৯৯/মাস"
+                        data-a-bn="৳৪,৯৯৯/মাস"
+                        >৳5,999/mo</span
+                      >
+                    </th>
+                    <th>
+                      Buying House
+                      <span
+                        class="mono"
+                        data-m-en="৳11,999/mo"
+                        data-a-en="৳9,999/mo"
+                        data-m-bn="৳১১,৯৯৯/মাস"
+                        data-a-bn="৳৯,৯৯৯/মাস"
+                        >৳11,999/mo</span
+                      >
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td data-bn="ওয়ার্কস্পেস সংখ্যা">Company workspaces</td>
+                    <td class="mono">1</td>
+                    <td class="mono">1</td>
+                    <td class="mono col-featured">1</td>
+                    <td class="mono">3</td>
+                  </tr>
+                  <tr>
+                    <td data-bn="টিম সদস্য (সিট)">Team member seats</td>
+                    <td class="mono">1</td>
+                    <td class="mono">4</td>
+                    <td class="mono col-featured">12</td>
+                    <td class="mono">30</td>
+                  </tr>
+                  <tr>
+                    <td data-bn="সক্রিয় পারচেজ অর্ডার">Active purchase orders</td>
+                    <td class="mono">25</td>
+                    <td class="mono">150</td>
+                    <td class="col-featured" data-bn="আনলিমিটেড">Unlimited</td>
+                    <td data-bn="আনলিমিটেড">Unlimited</td>
+                  </tr>
+                  <tr>
+                    <td data-bn="স্ক্রিনশট ও স্ক্যানড পিডিএফ OCR">
+                      Screenshot &amp; scanned PDF OCR
+                    </td>
+                    <td data-bn="লোকাল রুলস">Local rules</td>
+                    <td data-bn="লোকাল রুলস">Local rules</td>
+                    <td class="col-featured" data-bn="অন্তর্ভুক্ত">Included</td>
+                    <td data-bn="অন্তর্ভুক্ত">Included</td>
+                  </tr>
+                  <tr>
+                    <td data-bn="Gmail/IMAP মেইলবক্স ও সাইড-বাই-সাইড ডিফ">
+                      Gmail/IMAP sync &amp; side-by-side diff
+                    </td>
+                    <td>—</td>
+                    <td data-bn="অন্তর্ভুক্ত">Included</td>
+                    <td class="col-featured" data-bn="অন্তর্ভুক্ত">Included</td>
+                    <td data-bn="অন্তর্ভুক্ত">Included</td>
+                  </tr>
+                  <tr>
+                    <td data-bn="WhatsApp ও অনুমোদিত ইমেইল ফলোআপ">
+                      WhatsApp &amp; manager-approved email
+                    </td>
+                    <td data-bn="WhatsApp">WhatsApp</td>
+                    <td data-bn="অন্তর্ভুক্ত">Included</td>
+                    <td class="col-featured" data-bn="অন্তর্ভুক্ত">Included</td>
+                    <td data-bn="অন্তর্ভুক্ত">Included</td>
+                  </tr>
+                  <tr>
+                    <td data-bn="টেক প্যাক, BOM, কস্টিং, কিউসি ও এলসি">
+                      Tech Pack, BOM, Costing, QC &amp; L/C
+                    </td>
+                    <td>—</td>
+                    <td>—</td>
+                    <td class="col-featured" data-bn="অন্তর্ভুক্ত">Included</td>
+                    <td data-bn="অন্তর্ভুক্ত">Included</td>
+                  </tr>
+                  <tr>
+                    <td data-bn="পার্টনার পোর্টাল, BI ও AI কোপাইলট">
+                      Partner Portals, BI &amp; AI Copilot
+                    </td>
+                    <td>—</td>
+                    <td>—</td>
+                    <td class="col-featured">—</td>
+                    <td data-bn="অন্তর্ভুক্ত">Included</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="custom-banner">
+            <div>
+              <h3 data-bn="আরও বড় টিম বা নিজস্ব সার্ভার সেটআপ দরকার?">
+                Need a custom buying-house or self-hosted setup?
+              </h3>
+              <p
+                data-bn="অন-প্রেমিস Docker/PostgreSQL ডিপ্লয়মেন্ট, আলাদা ব্র্যান্ডিং বা কাস্টম সিটের জন্য যোগাযোগ করুন।"
+              >
+                Talk to us about self-hosted Docker and PostgreSQL deployments,
+                extra workspaces or team onboarding.
+              </p>
+            </div>
+            <div class="buttons">
+              <a href="/?login" class="action login" data-bn="ডেমো ওয়ার্কস্পেস দেখুন"
+                >Open demo workspace</a
+              >
+              <a
+                href="mailto:hello@merchpilot.app?subject=MerchPilot%20Buying%20House%20Setup"
+                class="secondary-action"
+                data-bn="ইমেইলে যোগাযোগ"
+                >Contact via email</a
+              >
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap split section" id="faq">
+        <div>
+          <h2 data-bn="সাধারণ প্রশ্ন">Common questions</h2>
+          <p
+            data-bn="মার্চেন্ডাইজিং টিম ও ম্যানেজাররা সাধারণত যে প্রশ্নগুলো করেন।"
+          >
+            Straight answers on roles, email safety, OCR and workspace access.
+          </p>
+        </div>
         <div>
           <details>
             <summary>
@@ -430,9 +1239,9 @@
             <p
               data-bn="গার্মেন্টস বায়িং হাউসের রিপোর্টিং অ্যাসিস্ট্যান্ট, মার্চেন্ডাইজার, ম্যানেজার ও প্রোডাকশন টিমের জন্য। সবার কাজ অনুযায়ী আলাদা অনুমতি থাকে।"
             >
-              Garment buying houses can use it to coordinate reporting
-              assistants, merchandisers, managers and production staff. Each
-              role has its own permissions.
+              Garment buying houses use it to coordinate reporting assistants,
+              merchandisers, managers and production staff. Each role has its
+              own permissions.
             </p>
           </details>
           <details>
@@ -446,7 +1255,7 @@
             >
               Yes. A manager can connect a dedicated Gmail label or IMAP folder
               after protecting the workspace. Incoming mail is read-only.
-              Sending a follow-up requires separate setup and approval.
+              Sending a follow-up requires separate setup and manager approval.
             </p>
           </details>
           <details>
@@ -456,11 +1265,40 @@
               ><svg aria-hidden="true" class="icon"><use href="#i-plus" /></svg>
             </summary>
             <p
-              data-bn="না। AI মেসেজ থেকে অর্ডারের তথ্য প্রস্তাব করতে পারে। প্রমাণ মিলিয়ে পরিবর্তন অনুমোদন করেন মার্চেন্ডাইজার। বাইরের AI সেবা ছাড়াও সফটওয়্যারের নিজস্ব নিয়ম দিয়ে কাজ করা যায়।"
+              data-bn="না। AI মেসেজ, ছবি বা স্ক্যানড পিডিএফ থেকে শুধু তথ্য প্রস্তাব করতে পারে। প্রমাণ মিলিয়ে পরিবর্তন অনুমোদন করেন মার্চেন্ডাইজার। বাইরের AI ছাড়াও লোকাল নিয়ম দিয়ে কাজ করা যায়।"
             >
-              No. AI can suggest order details from a message. A merchandiser
-              checks the evidence and approves changes. You can also use the
-              built-in rules without an external AI provider.
+              No. AI can only suggest order details from a message, screenshot
+              or scanned PDF. A merchandiser checks the evidence and approves
+              every change. You can also run entirely on built-in local rules.
+            </p>
+          </details>
+          <details>
+            <summary>
+              <span data-bn="হোয়াটসঅ্যাপ স্ক্রিনশট বা স্ক্যানড পিডিএফ কাজ করবে?"
+                >Do WhatsApp screenshots and scanned PDFs work?</span
+              ><svg aria-hidden="true" class="icon"><use href="#i-plus" /></svg>
+            </summary>
+            <p
+              data-bn="হ্যাঁ। PNG, JPEG, WebP ছবি বা স্ক্যানড পিডিএফ আপলোড করলে AI গেটওয়েতে যুক্ত Gemini বা OpenAI মডেল লেখা পড়ে এবং মূল উদ্ধৃতির সঙ্গে মিলিয়ে ফিল্ড প্রস্তাব করে।"
+            >
+              Yes. Upload PNG, JPEG, WebP screenshots or scanned PDFs. When
+              Manual Cloud Analysis is enabled in AI gateway, Vision OCR
+              transcribes the document and grounds every suggested field against
+              the extracted text.
+            </p>
+          </details>
+          <details>
+            <summary>
+              <span data-bn="হোয়াটসঅ্যাপ ফলোআপ কীভাবে কাজ করে?"
+                >How do WhatsApp follow-ups work?</span
+              ><svg aria-hidden="true" class="icon"><use href="#i-plus" /></svg>
+            </summary>
+            <p
+              data-bn="অর্ডারের খোলা সমস্যা, ফলোআপ তালিকা বা ইমেইল ড্রাফট থেকে WhatsApp বাটনে চাপলেই পিও নম্বর, বাকি কাজ ও তারিখসহ মেসেজ রেডি হয়ে আপনার WhatsApp-এ খুলে যাবে — আপনি দেখে তারপর পাঠাবেন।"
+            >
+              Clicking WhatsApp on any open issue, follow-up action or draft
+              opens wa.me with the PO reference, pending detail and due date
+              pre-filled so your team reviews and sends it directly.
             </p>
           </details>
           <details>
@@ -473,31 +1311,98 @@
             >
               Choose Log in to open your team’s workspace. Use the account your
               manager provided. In a demo workspace, select a role to explore
-              sample orders. Use fictional data in demo mode.
+              sample orders with fictional data.
             </p>
           </details>
         </div>
       </section>
+
+      <section class="wrap section-cta">
+        <div class="final-cta">
+          <div>
+            <h2 data-bn="প্রতিটি পিও-র সঠিক হিসাব রাখুন প্রথম দিন থেকেই">
+              Keep every PO verified from inquiry to shipment
+            </h2>
+            <p
+              data-bn="নমুনা অর্ডার নিয়ে ডেমো ওয়ার্কস্পেস ঘুরে দেখুন অথবা আপনার টিমের ওয়ার্কস্পেসে সাইন ইন করুন।"
+            >
+              Open the demo workspace with sample orders or sign in to your
+              buying house.
+            </p>
+          </div>
+          <div class="buttons">
+            <a class="action login" href="/?login"
+              ><span data-bn="MerchPilot-এ লগইন করুন">Log in to MerchPilot</span
+              ><svg aria-hidden="true" class="icon"><use href="#i-arrow" /></svg
+            ></a>
+            <a class="secondary-action" href="#pricing" data-bn="প্ল্যান দেখুন"
+              >View plans</a
+            >
+          </div>
+        </div>
+      </section>
     </main>
+
     <footer>
-      <div class="wrap">
-        <div>
+      <div class="wrap footer-grid">
+        <div class="footer-brand">
           <a class="logo" href="#top"
             ><img
-              width="36"
-              height="36"
+              width="32"
+              height="32"
               alt=""
               src="media/mark.svg"
             />MerchPilot</a
           >
-          <p>Your AI-Powered Merchandising Partner.</p>
+          <p
+            data-bn="গার্মেন্টস বায়িং হাউসের জন্য প্রমাণভিত্তিক অর্ডার যাচাই, উৎপাদন ট্র্যাকিং ও মার্চেন্ডাইজিং ইআরপি।"
+          >
+            Evidence-based order verification, production tracking and
+            merchandising ERP for garment buying houses.
+          </p>
         </div>
-        <a class="action login" href="/?login"
-          ><span data-bn="MerchPilot-এ লগইন করুন">Log in to MerchPilot</span
-          ><svg aria-hidden="true" class="icon"><use href="#i-arrow" /></svg
-        ></a>
+        <div class="footer-col">
+          <h4 data-bn="প্রোডাক্ট">Product</h4>
+          <a href="#tour" data-bn="সফটওয়্যার দেখুন">Product tour</a>
+          <a href="#features" data-bn="ফিচার">Features</a>
+          <a href="#example" data-bn="PO-7801 উদাহরণ">PO-7801 example</a>
+          <a href="#pricing" data-bn="মূল্য তালিকা">Pricing</a>
+        </div>
+        <div class="footer-col">
+          <h4 data-bn="ওয়ার্কফ্লো">Workflows</h4>
+          <a href="#features" data-bn="স্ক্রিনশট ও পিডিএফ OCR">Screenshot OCR</a>
+          <a href="#features" data-bn="মেইলবক্স সাইড-বাই-সাইড ডিফ"
+            >Mailbox diff</a
+          >
+          <a href="#features" data-bn="টেক প্যাক, BOM ও কস্টিং"
+            >Tech Pack &amp; BOM</a
+          >
+          <a href="#features" data-bn="কিউসি, শিপমেন্ট ও ফাইন্যান্স"
+            >QC &amp; Commercial L/C</a
+          >
+        </div>
+        <div class="footer-col">
+          <h4 data-bn="অ্যাক্সেস ও যোগাযোগ">Access &amp; contact</h4>
+          <a class="login" href="/?login" data-bn="ওয়ার্কস্পেস লগইন"
+            >Workspace login</a
+          >
+          <a href="#faq" data-bn="প্রশ্নোত্তর">Common questions</a>
+          <a href="mailto:hello@merchpilot.app">hello@merchpilot.app</a>
+          <span class="footer-meta" data-bn="ঢাকা, বাংলাদেশ · Asia/Dhaka"
+            >Dhaka, Bangladesh · Asia/Dhaka</span
+          >
+        </div>
+      </div>
+      <div class="wrap footer-bottom">
+        <span data-bn="© ২০২৬ MerchPilot · গার্মেন্টস মার্চেন্ডাইজিং ইআরপি"
+          >© 2026 MerchPilot · Apparel merchandising ERP</span
+        >
+        <span data-bn="ডেমো ওয়ার্কস্পেসে কাল্পনিক অর্ডার ব্যবহৃত হয়েছে"
+          >Fictional sample orders used in the public tour</span
+        >
       </div>
     </footer>
+
     <dialog
       id="viewer"
       aria-label="Workspace screenshot"
@@ -512,6 +1417,7 @@
       </div>
       <div class="pan" tabindex="0"></div>
     </dialog>
+
     <dialog id="offline" aria-labelledby="access-title">
       <h3 id="access-title" data-bn="আপনার ওয়ার্কস্পেসে লগইন করুন">
         Log in to your workspace
@@ -529,7 +1435,9 @@
           href="http://127.0.0.1:8127/?login"
           data-bn="লোকাল লগইন খুলুন"
           >Open local login</a
-        ><button type="button" data-bn="বন্ধ করুন">Close</button>
+        ><button type="button" class="secondary-action" data-bn="বন্ধ করুন">
+          Close
+        </button>
       </div>
     </dialog>
   </body>

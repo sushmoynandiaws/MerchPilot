@@ -87,6 +87,28 @@ one("#next").onclick = () => {
   position();
 };
 
+// Monthly / Annual pricing switcher (works in both EN and বাংলা).
+const billButtons = all(".bill-btn");
+const priceNodes = all("[data-m-en]");
+let cycle = "monthly";
+function renderPrices() {
+  const lang = document.documentElement.lang === "bn" ? "bn" : "en";
+  const prefix = cycle === "annual" ? "a" : "m";
+  for (const el of priceNodes) {
+    const val = el.dataset[prefix + (lang === "bn" ? "Bn" : "En")];
+    if (val) el.textContent = val;
+  }
+  billButtons.forEach((btn) =>
+    btn.setAttribute("aria-pressed", btn.dataset.cycle === cycle),
+  );
+}
+billButtons.forEach((btn) => {
+  btn.onclick = () => {
+    cycle = btn.dataset.cycle;
+    renderPrices();
+  };
+});
+
 const translations = [
   ["[data-bn]", "textContent", "bn"],
   ["[data-label]", "ariaLabel", "label"],
@@ -110,6 +132,7 @@ function translate(lang) {
       ? "MerchPilot · পোশাক মার্চেন্ডাইজিং ইআরপি"
       : "MerchPilot · Apparel merchandising ERP";
   position();
+  renderPrices();
 }
 one(".language").onclick = () => {
   translate(language.lang);
