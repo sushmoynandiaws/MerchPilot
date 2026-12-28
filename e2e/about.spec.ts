@@ -44,10 +44,18 @@ test("public tour, example, workbook and language switch work without ERP data",
   );
   await page.locator("summary").first().click();
   await expect(page.locator("details p").first()).toBeVisible();
+  // Verify BDT monthly/annual pricing switcher in EN and বাংলা
+  await expect(page.locator(".plan-featured .price")).toHaveText("৳5,999");
+  await page.locator('.bill-btn[data-cycle="annual"]').click();
+  await expect(page.locator(".plan-featured .price")).toHaveText("৳4,999");
+  await expect(page.locator(".compare-table .col-featured").first()).toContainText("৳4,999/mo");
   await page.setViewportSize({ width: 360, height: 780 });
   await page.locator(".language").click();
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("lang", "bn");
+  await expect(page.locator(".plan-featured .price")).toHaveText("৳৫,৯৯৯");
+  await page.locator('.bill-btn[data-cycle="annual"]').click();
+  await expect(page.locator(".plan-featured .price")).toHaveText("৳৪,৯৯৯");
   await page.locator(".toggle").click();
   await page.locator('nav a[href="#tour"]').click();
   await expect(page.locator("nav")).toBeHidden();
