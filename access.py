@@ -73,11 +73,11 @@ def reserve_login(request, login, realm):
                     ),
                 },
                 where=expired | (login_limits.c.attempts < 8),
-            )
-        ).rowcount
+            ).returning(login_limits.c.key)
+        ).scalar_one_or_none()
         if secrets.randbelow(100) == 0:
             c.execute(login_limits.delete().where(expired))
-    if granted != 1:
+    if granted is None:
         raise HTTPException(429, "Too many attempts. Retry in five minutes.")
     return key
 
