@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, apiURL, factoryName, fmt, type Data, type Values } from "./data";
 import { CuttingLays, FabricImpact } from "./traceability";
+import { productionStages, ShiftPlanning } from "./shift-ops";
 
-const stages = ["Cutting", "Sewing", "Finishing", "Packing"];
 const number = (form: FormData, key: string) => Number(form.get(key));
 const text = (form: FormData, key: string) => String(form.get(key) ?? "");
 
@@ -49,6 +49,8 @@ export function FactoryFloor({ d, initial, reload, go }: {
       const saved = await api("factory-floor", { data: body });
       inform(saved.kind + " saved");
       setData(await api(route));
+      if (body.kind === "Plan shift" &&
+          (saved.start.slice(0, 7) > month || saved.end.slice(0, 7) < month)) setMonth(saved.start.slice(0, 7));
       await reload();
     } catch (err) {
       fail((err as Error).message);
@@ -104,6 +106,11 @@ export function FactoryFloor({ d, initial, reload, go }: {
     ...bundle, workLine: job.work_line, size: job.size,
   })));
   const current = bundles.find(bundle => bundle.barcode === barcode.trim().toUpperCase());
+  const shifts = (data.shifts || []) as Values[];
+  const scanShifts = ((data.scan_shifts || []) as Values[]).filter(shift => current &&
+    shift.work_line.toLowerCase() === current.workLine.toLowerCase() && shift.stage === current.next);
+  const shiftRequired = scanShifts.some(shift => shift.end.slice(0, 10) >= d.today);
+  const ticket = current?.rework;
   const operator = (id: number) => {
     const worker = workers.find(row => row.id === id);
     return worker ? worker.code + " · " + worker.name : "Operator #" + id;
@@ -114,7 +121,7 @@ export function FactoryFloor({ d, initial, reload, go }: {
   const factoryWorkers = workers.filter(worker => worker.factory === ref?.factory);
   return <div className="stack merch">
     <div className="row wrap-row">
-      {["Bundles", "Traceability", "Productivity", ...(access.hr ? ["Attendance"] : []),
+      {["Bundles", "Shifts", "Traceability", "Productivity", ...(access.hr ? ["Attendance"] : []),
         ...(access.manager || access.finance ? ["Payroll"] : [])].map(name =>
         <button key={name} className={panel === name ? "primary" : ""} onClick={() => setPanel(name)}>{name}</button>
       )}
@@ -123,7 +130,7 @@ export function FactoryFloor({ d, initial, reload, go }: {
     </div>
     <div role="status">{notice}</div>
     {error && <p role="alert">{error}</p>}
-    {["Bundles", "Traceability", "Productivity"].includes(panel) &&
+    {["Bundles", "Shifts", "Traceability", "Productivity"].includes(panel) &&
       <label>Factory order line
         <select value={key} disabled={busy} onChange={event => {
           setData(undefined); setBarcode(""); setScanText(""); fail(""); select(event.target.value);
@@ -136,7 +143,7 @@ export function FactoryFloor({ d, initial, reload, go }: {
       </label>
     }
     {panel !== "Bundles" && panel !== "Traceability" && <label>Reporting month
-      <input type="month" value={month} max={d.today.slice(0, 7)}
+      <input type="month" value={month} max={panel === "Shifts" ? undefined : d.today.slice(0, 7)}
         onChange={event => { if (event.target.value) setMonth(event.target.value); }} />
     </label>}
     {panel === "Traceability" && <>
@@ -146,6 +153,8 @@ export function FactoryFloor({ d, initial, reload, go }: {
       <FabricImpact open={row => go(d.masked ? "Orders/" + row.order + "/" + row.line + "/Production" :
         "Shipment Management/documents/" + row.order + "-" + row.line + "/" + row.booking)} />
     </>}
+    {panel === "Shifts" && ref && <ShiftPlanning key={key} plans={shifts} jobs={jobs}
+      order={ref.po.id} line={ref.i} today={d.today} allowed={access.plan} busy={busy} save={send} />}
     {panel === "Bundles" && ref && <>
       {ref.line.productionHold && <p role="status">{ref.line.productionHold}</p>}
       {access.plan && <form className="card sheet stack" onSubmit={submit(form => ({
@@ -227,28 +236,60 @@ export function FactoryFloor({ d, initial, reload, go }: {
         <p>Use a keyboard-mode scanner with an Enter suffix, or type a barcode and press Enter.</p>
         {current && <>
           <p>{current.barcode} · {current.workLine} · {current.quantity} pcs · {current.next || "Packed"}</p>
-          {access.plan && stages.includes(current.next) && <form key={current.barcode + current.next} className="row wrap-row" onSubmit={submit(form => ({
+          {access.plan && productionStages.includes(current.next) && <form key={current.barcode + current.next} className="row wrap-row" onSubmit={submit(form => ({
             kind: "Scan output", barcode: current.barcode, stage: current.next, worker: number(form, "worker"),
-            minutes: number(form, "minutes"),
+            minutes: number(form, "minutes"), shift: number(form, "shift") || null,
           }))}>
+            {scanShifts.length > 0 && <label>Production shift
+              <select name="shift" defaultValue="" required={shiftRequired}>
+                <option value="">Select a shift</option>
+                {scanShifts.map(shift => <option key={shift.id} value={shift.id}>
+                  {shift.name} · {shift.start.replace("T", " ")}
+                </option>)}
+              </select>
+            </label>}
             <label>Operator<select name="worker" defaultValue="" required><option value="">Select operator</option>{workerOptions(factoryWorkers)}</select></label>
             <label>Work minutes<input name="minutes" type="number" min={1} max={1440} required /></label>
             <button className="primary" disabled={busy || !!ref.line.productionHold ||
               current.qc_hold || !!current.held_rolls?.length}>Record {current.next}</button>
           </form>}
           {!!current.held_rolls?.length && <p role="status">Fabric QC hold · {current.held_rolls.join(", ")}</p>}
-          {access.qa && !["Cutting", "Sewing"].includes(current.next) && <form key={current.barcode + current.qc_revision} className="row wrap-row" onSubmit={submit(form => ({
+          {ticket && <p role="status">Rework · {ticket.status} · {ticket.pieces} pcs · {ticket.defect}</p>}
+          {access.qa && current.qc_hold && (!ticket || ticket.status === "Cleared") &&
+            <form className="row wrap-row" onSubmit={submit(form => ({
+              kind: "Open rework", barcode: current.barcode, defect: text(form, "defect"),
+              pieces: number(form, "pieces"), note: text(form, "note"),
+            }))}>
+              <label>Defect<input name="defect" required maxLength={90} /></label>
+              <label>Pieces to rework<input name="pieces" type="number" min={1} max={current.quantity} required /></label>
+              <label>Repair instructions<input name="note" required maxLength={90} /></label>
+              <button disabled={busy}>Open rework</button>
+            </form>}
+          {access.plan && ticket?.status === "Awaiting repair" &&
+            <form className="row wrap-row" onSubmit={submit(form => ({
+              kind: "Complete rework", barcode: current.barcode, worker: number(form, "worker"),
+              minutes: number(form, "minutes"), note: text(form, "note"),
+            }))}>
+              <label>Repair operator<select name="worker" defaultValue="" required>
+                <option value="">Select operator</option>{workerOptions(factoryWorkers)}
+              </select></label>
+              <label>Repair minutes<input name="minutes" type="number" min={1} max={1440} required /></label>
+              <label>Repair details<input name="note" required maxLength={90} /></label>
+              <button disabled={busy}>Complete rework</button>
+            </form>}
+          {access.qa && ticket?.status !== "Awaiting repair" && !["Cutting", "Sewing"].includes(current.next) && <form key={current.barcode + current.qc_revision} className="row wrap-row" onSubmit={submit(form => ({
             kind: "Bundle QC", barcode: current.barcode, result: text(form, "result"), note: text(form, "note"),
           }))}>
             <label>QC result<select name="result">
               {(current.next === "Bundle QC" || current.qc_hold) && <option>Pass</option>}<option>Hold</option>
             </select></label>
             <label>Inspection note<input name="note" required maxLength={90} /></label>
-            <button className="primary" disabled={busy}>Save bundle QC</button>
+            <button className="primary" disabled={busy}>{ticket?.status === "Awaiting QA" ? "Save QA reinspection" : "Save bundle QC"}</button>
           </form>}
           <ul>{current.events.map((event: Values) => <li key={event.id}>
             {event.day} · {event.stage} · {event.result}
             {event.worker ? " · " + operator(event.worker) : " · " + event.note}
+            {event.repair_worker && " · " + operator(event.repair_worker) + " · " + event.repair_minutes + " min"}
           </li>)}</ul>
         </>}
       </section>

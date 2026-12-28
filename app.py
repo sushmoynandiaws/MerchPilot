@@ -46,6 +46,7 @@ import operations as ops
 import portal
 import reports
 import saas
+import shift_ops
 import store as db
 import traceability
 import vault
@@ -744,6 +745,7 @@ class Report(Model):
     view: Literal[
         "Monitoring",
         "Production movements",
+        "Shift performance",
         "Data exceptions",
         "Milestones",
         "PO revisions",
@@ -792,7 +794,9 @@ def report(q: Report, request: Request, user=current_user):
             if q.view == "Milestones"
             else []
         )
-        if q.view == "Follow-ups":
+        if q.view == "Shift performance":
+            result, links = shift_ops.report(c, orders, start, end)
+        elif q.view == "Follow-ups":
             tasks, _ = digest.followups(
                 c,
                 user,

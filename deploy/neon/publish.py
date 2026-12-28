@@ -34,6 +34,7 @@ FILES = [
     "ledger",
     "finance_ops",
     "floor",
+    "shift_ops",
     "traceability",
     "warehouse",
     "saas",

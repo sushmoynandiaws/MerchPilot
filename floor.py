@@ -14,6 +14,7 @@ from reportlab.pdfgen.canvas import Canvas
 from sqlalchemy import JSON, Column, Index, Integer, String, Table, select
 
 import ledger
+import shift_ops
 import store as db
 import traceability
 from domain import Action, Model, Money, Qty, Short, factory_for, now, require, today
@@ -60,6 +61,7 @@ class Scan(Model):
     stage: PRODUCTION
     worker: ID
     minutes: Annotated[int, Field(gt=0, le=1440)]
+    shift: ID | None = None
 
 
 class Check(Model):
@@ -133,7 +135,11 @@ class Write(Model):
         | Approve
         | Payroll
         | Settlement
-        | traceability.Lay,
+        | traceability.Lay
+        | shift_ops.Plan
+        | shift_ops.Downtime
+        | shift_ops.OpenRework
+        | shift_ops.Repair,
         Field(discriminator="kind"),
     ]
 
@@ -223,6 +229,7 @@ def bundle_state(bundle, events):
         events=events,
         qc_hold=qc.get("result") == "Hold",
         qc_revision=qc.get("id"),
+        rework=shift_ops.rework_state(events),
     )
 
 
@@ -279,6 +286,8 @@ def save(c, user, data):
     body = data.model_dump(mode="json", exclude={"kind"})
     if isinstance(data, traceability.Lay):
         return traceability.save_lay(c, user, data)
+    if isinstance(data, (shift_ops.Plan, shift_ops.Downtime)):
+        return shift_ops.save(c, user, data)
     if isinstance(data, Allocation):
         user.allow(can_plan(user))
         po, item, factory = subject(c, user, data.order, data.line)
@@ -321,22 +330,32 @@ def save(c, user, data):
         traceability.check_bundle(c, job, data.quantity, data.lay)
         return append(c, user, "Bundle", job["id"], body)
 
-    if isinstance(data, (Scan, Check)):
-        user.allow(user.permits("QA") if isinstance(data, Check) else can_plan(user))
+    if isinstance(data, (Scan, Check, shift_ops.OpenRework, shift_ops.Repair)):
+        qa = isinstance(data, (Check, shift_ops.OpenRework))
+        user.allow(user.permits("QA") if qa else can_plan(user))
         ident = int(data.barcode[4:])
         bundle = bundle_state(
             get(c, "Bundle", ident), history(c, "Bundle event", ident)
         )
         job = get(c, "Allocation", bundle["allocation"])
         po, item, factory = subject(c, user, job["order"], job["line"])
+        if isinstance(data, (shift_ops.OpenRework, shift_ops.Repair)):
+            return shift_ops.save_rework(c, user, data, bundle, job, factory)
         stage = "Bundle QC" if isinstance(data, Check) else data.stage
+        rework = {}
         if isinstance(data, Scan):
             require(bundle["next"] == stage, "Bundle is at a different stage or already recorded")
             require(not bundle["qc_hold"], "Bundle is on QC hold")
+            shift_ops.for_scan(c, job, stage, data.shift)
         else:
             require(bundle["next"] not in ("Cutting", "Sewing") and (
                 bundle["next"] == stage or bundle["qc_hold"] or data.result == "Hold"
             ), "Record sewing before QC and reopen only when needed")
+            ticket = bundle["rework"]
+            if ticket and ticket["status"] != "Cleared":
+                require(ticket["status"] == "Awaiting QA", "Complete the rework before QA reinspection")
+                rework = {"rework": ticket["id"], "rework_action": data.result,
+                          "rework_shift": ticket["rework_shift"], "pieces": ticket["pieces"]}
         if bundle.get("lay") and (isinstance(data, Scan) or data.result == "Pass"):
             lay = get(c, "Cutting lay", bundle["lay"])
             require(not traceability.held_rolls(lay, traceability.roll_quality(c)),
@@ -373,6 +392,7 @@ def save(c, user, data):
             "Bundle event",
             bundle["id"],
             body
+            | rework
             | {
                 "stage": stage,
                 "result": data.result if isinstance(data, Check) else "Pass",
@@ -609,6 +629,17 @@ def view(c, user, order, line, month):
         "payroll": [],
     }
     if po:
+        plans = [plan for plan in shift_ops.active_plans(c, [order]) if plan["line"] == line]
+        stamp = shift_ops.local_now().isoformat(timespec="minutes")
+        result["shifts"] = shift_ops.summaries(c, [
+            plan for plan in plans if plan["start"][:7] <= month <= plan["end"][:7]
+        ])
+        result["scan_shifts"] = [
+            {field: plan[field] for field in ("id", "name", "start", "end", "work_line", "stage")}
+            for plan in plans if plan["start"] <= stamp and (
+                plan["start"][:7] <= month <= plan["end"][:7] or plan["end"][:10] >= stamp[:10]
+            )
+        ]
         output = Counter()
         minutes = Counter()
         jobs = history(c, "Allocation", scope(order, line))

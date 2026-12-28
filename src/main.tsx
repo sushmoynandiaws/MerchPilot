@@ -2078,6 +2078,7 @@ function App() {
                           {[
                             "Monitoring",
                             "Production movements",
+                            "Shift performance",
                             "PO revisions",
                             "Follow-ups",
                             "Data exceptions",
@@ -2158,7 +2159,7 @@ function App() {
                                         detail(
                                           selected,
                                           idx,
-                                          reportView === "Production movements"
+                                          ["Production movements", "Shift performance"].includes(reportView)
                                             ? "Production"
                                             : reportView === "PO revisions"
                                               ? "PO revisions"
