@@ -173,11 +173,13 @@ export async function api(path: string, body?: unknown, blob = false) {
   }
   if (
     body !== undefined &&
-    /^(orders|inquiries|plan|partners|letters|outbox|login|logout|import|excel|merch|mail|advanced|portal|carrier|ledger|finance-ops|gateway|schedule|brief|sessions)(\/|$)/.test(
+    /^(orders|inquiries|plan|partners|letters|outbox|login|logout|import|excel|merch|export-docs|mail|advanced|portal|carrier|ledger|finance-ops|gateway|schedule|brief|sessions)(\/|$)/.test(
       path,
     ) &&
     ![
       "merch/read",
+      "export-docs/read",
+      "export-docs/download",
       "gateway/test",
       "gateway/benchmark",
       "gateway/models",

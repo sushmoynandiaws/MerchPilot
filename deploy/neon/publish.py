@@ -17,6 +17,7 @@ FILES = [
     "domain",
     "store",
     "extract",
+    "export_docs",
     "reports",
     "vault",
     "gateway",

@@ -32,6 +32,7 @@ import access
 import advanced
 import carrier
 import digest
+import export_docs
 import file_store
 import finance_ops
 import gateway
@@ -1155,6 +1156,33 @@ def merch_read(body: merch.Scope, user=current_user):
             "capacity": capacity.get("windows", []),
             "factory_aliases": capacity.get("aliases", {}),
         }
+
+
+@app.post("/api/export-docs/read")
+def export_docs_read(body: export_docs.Scope, user=current_user):
+    with db.engine.connect() as c:
+        return export_docs.view(c, user, body)
+
+
+@app.post("/api/export-docs/save")
+def export_docs_save(body: export_docs.Entry, request: Request, user=current_user):
+    with db.engine.begin() as c:
+        record = export_docs.save(c, user, body)
+    request.state.event = f"{body.data.kind} / PO {body.order} / booking {body.booking}"
+    return record
+
+
+@app.post("/api/export-docs/download")
+def export_docs_download(body: export_docs.Download, request: Request, user=current_user):
+    with db.engine.connect() as c:
+        content, extension = export_docs.download(c, user, body)
+    request.state.event = f"{body.document} download / PO {body.order} / booking {body.booking}"
+    mime = "application/pdf" if extension == "pdf" else office.MIME
+    filename = body.document.lower().replace(" ", "-")
+    return Response(
+        content, media_type=mime,
+        headers={"Content-Disposition": f"attachment; filename={filename}-{body.order}-{body.booking}.{extension}"},
+    )
 
 
 @app.post("/api/merch/simulate")

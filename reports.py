@@ -220,7 +220,7 @@ def dataset(view, orders, events, start, end, checks=(), milestones=()):
     return result, links
 
 
-def export(data, title, fmt):
+def export(data, title, fmt, *, details=None):
     buf = BytesIO()
     keys = list(data[0])
     if fmt == "csv":
@@ -320,10 +320,11 @@ def export(data, title, fmt):
         )
         doc.build(
             [
-                Paragraph(title, styles["Heading2"]),
-                Paragraph(
-                    "Quantities are shown in pieces where applicable.",
-                    styles["Normal"],
+                Paragraph(escape(title), styles["Heading2"]),
+                *(
+                    [para(f"{label} · {value}") for label, value in details.items() if value != ""]
+                    if details else
+                    [Paragraph("Quantities are shown in pieces where applicable.", styles["Normal"])]
                 ),
                 Spacer(1, 12),
                 table,

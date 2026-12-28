@@ -590,6 +590,8 @@ def test_po_7801_factory_split(c):
             "booking": f"Booking-{index}", "etd": today_value, "eta": today(10),
         }, order=oid, line=index)
 
+    export_scope = check_po_7801_exports(c, oid, today_value)
+
     def dispatch(index, status):
         return post(c, {"kind": "Dispatch", "consignment": f"PO-7801-{index}", "departed": today_value},
                     status, order=oid, line=index)
@@ -597,6 +599,9 @@ def test_po_7801_factory_split(c):
     dispatch(1, 422)
     dispatch(0, 200)
     assert [line["counts"]["Shipped"] for line in order()["lines"]] == [700, 0]
+    state = c.post("/api/export-docs/read", json=export_scope).json()
+    assert state["dispatch"]["quantity"] == 700
+    assert "transport" in {issue["code"] for issue in state["discrepancies"]}
 
     def report(view, fmt="json"):
         res = c.post("/api/report", json={"ids": [oid], "end": today_value, "view": view, "format": fmt})
@@ -625,3 +630,86 @@ def test_po_7801_factory_split(c):
         "version": order()["version"],
         "allocations": [shares[0], shares[1] | {"qty": 600, "sizes": {"S": 100, "M": 400, "L": 100}}],
     }).status_code == 422
+
+def check_po_7801_exports(c, oid, stamp):
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    def scope(index):
+        rows = c.post("/api/merch/read", json={"order": oid, "line": index}).json()["rows"]
+        booking = next(row for row in rows if row["kind"] == "Booking")
+        return {"order": oid, "line": index, "booking": booking["revision"]}
+
+    a = scope(0)
+    b = scope(1)
+    credit = post(c, {
+        "kind": "Letter of credit", "reference": "PO-7801-LC", "lc_type": "Master",
+        "bank": "QA bank", "issued": today(-2), "last_shipment": today(-1),
+        "expiry": today(15), "amount": "5500", "goods_description": "Cotton polo",
+        "partial_shipments": "Allowed",
+    }, order=oid, line=0)
+    post(c, {
+        "kind": "BOM",
+        "materials": [{"category":"Fabric", "item":"Cotton knit", "supplier":"QA mill",
+                       "unit":"kg", "consumption":"0.2", "waste_pct":"5", "rate":"2"}],
+    }, order=oid, line=0)
+
+    def read(scope):
+        response = c.post("/api/export-docs/read", json=scope)
+        assert response.is_success, response.text
+        return response.json()
+
+    def save(scope, data, status=200):
+        state = read(scope)
+        response = c.post("/api/export-docs/save", json={
+            **scope, "version": state["version"], "revision": state["revision"], "data": data,
+        })
+        assert response.status_code == status, response.text
+        return response.json()
+
+    def download(scope, doc):
+        response = c.post("/api/export-docs/download", json={**scope, "document": doc})
+        assert response.is_success, response.text
+        return response.content
+
+    assert c.post("/api/export-docs/read", json=a | {"line": 2}).status_code == 422
+    pack = {
+        "kind": "Export document pack", "invoice_number": "INV-7801-A", "issued": stamp,
+        "exporter": "QA Exporter", "exporter_address": "Dhaka", "buyer_address": "London",
+        "description": "Cotton polo", "origin": "Bangladesh", "destination": "United Kingdom",
+        "trade_term": "FOB Chattogram", "credit": f"0/{credit['revision']}",
+        "cartons": [{"first":1,"last":14,"sizes":{"S":10,"M":30,"L":10},
+                      "net_kg":"10","gross_kg":"11"}],
+    }
+    save(a, pack | {"cartons": [pack["cartons"][0] | {"last":13}]}, 422)
+    save(a, pack | {"cartons": [pack["cartons"][0] | {"sizes":{"S":11,"M":29,"L":10}}]}, 422)
+    first = save(a, pack)
+    assert (first["carton_count"], first["net_kg"], first["total"]) == (14,"140","3395.00")
+    b_pack = pack | {"cartons": [pack["cartons"][0] | {"last":10}]}
+    save(b, b_pack, 422)
+    second = save(b, b_pack | {"invoice_number":"INV-7801-B"})
+    assert second["quantity"] == 500 and second["total"] == "2425.00"
+    assert {"amount","last_shipment"} <= {issue["code"] for issue in read(a)["discrepancies"]}
+    post(c, {"kind":"LC amendment","lc_revision":credit["revision"],"amendment_ref":"AM01",
+             "issued":stamp,"expiry":today(15),"last_shipment":stamp,"amount":"6000",
+             "reason":"Bank approved revised separate consignments"}, order=oid, line=0)
+    assert {issue["code"] for issue in read(b)["discrepancies"]} == {"lc_revision"}
+    assert download(a, "Packing list").startswith(b"%PDF")
+    assert download(b, "Commercial invoice").startswith(b"%PDF")
+
+    submission = {"kind":"UD reference","authority":"BKMEA","state":"Submitted",
+                  "application":"QD-7801-A","event_date":stamp,"evidence":"Receipt A"}
+    save(a, submission | {"state":"Approved","approval":"UD-01"}, 422)
+    save(a, submission)
+    approved = save(a, submission | {"state":"Approved","approval":"UD-01","evidence":"Approval notice"})
+    assert approved["pack_revision"] == first["revision"]
+    state = read(a)
+    assert [row["state"] for row in state["ud_history"]] == ["Submitted", "Approved"]
+    assert read(b)["ud"] is None
+    sheet = load_workbook(BytesIO(download(a, "UD worksheet")), read_only=True).active
+    records = list(sheet.values)
+    row = dict(zip(records[1], records[2], strict=True))
+    assert row["UD number"] == "UD-01" and row["Factory"] == "Delta Knits"
+    assert row["Material"] == "Cotton knit" and float(row["Estimated requirement"]) == 147
+    return a

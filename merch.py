@@ -14,7 +14,7 @@ import finance_ops
 import ledger
 import operations as ops
 import store as db
-from domain import Model, Short, now, require, today
+from domain import Model, Short, factory_for, now, require, today
 
 records = Table(
     "merchandising",
@@ -260,6 +260,9 @@ class LetterCredit(Model):
     reference: Short
     lc_type: Literal["Master", "Transfer", "Back-to-back"]
     bank: Short
+    credit_currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")] | None = None
+    goods_description: str = Field(default="", max_length=90)
+    partial_shipments: Literal["Unspecified", "Allowed", "Prohibited"] = "Unspecified"
     issued: date
     expiry: date
     last_shipment: date
@@ -271,6 +274,9 @@ class LCAmendment(Model):
     kind: Literal["LC amendment"]
     lc_revision: Positive
     amendment_ref: Short
+    credit_currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")] | None = None
+    goods_description: str = Field(default="", max_length=90)
+    partial_shipments: Literal["Unspecified", "Allowed", "Prohibited"] = "Unspecified"
     issued: date
     expiry: date
     last_shipment: date
@@ -947,7 +953,7 @@ def scope_record(c, u, s, v, rows, info, line):
             "Check L/C amount and dates",
         )
         validate_pdf(v.attachment)
-        extra = {"currency": currency}
+        extra = {"currency": v.credit_currency or currency}
         if isinstance(v, LetterCredit):
             require(
                 not any(
@@ -960,7 +966,7 @@ def scope_record(c, u, s, v, rows, info, line):
         else:
             lc = find_kind(rows, "Letter of credit", v.lc_revision)
             require(
-                lc and lc["currency"] == currency and str(v.issued) >= lc["issued"],
+                lc and str(v.issued) >= lc["issued"],
                 "Choose a current L/C",
             )
             latest = next(
@@ -985,7 +991,8 @@ def scope_record(c, u, s, v, rows, info, line):
                 "Duplicate amendment",
             )
             extra.update(
-                reference=lc["reference"], lc_type=lc["lc_type"], bank=lc["bank"]
+                reference=lc["reference"], lc_type=lc["lc_type"], bank=lc["bank"],
+                currency=v.credit_currency or latest["currency"],
             )
     elif isinstance(v, Invoice):
         require(
@@ -1004,11 +1011,9 @@ def scope_record(c, u, s, v, rows, info, line):
         )
         order = u.order(c, s.order)
         if v.invoice_type in ("Buyer receivable", "Factory payable"):
+            party = order["buyer"] if v.invoice_type == "Buyer receivable" else factory_for(order, line)
             require(
-                v.party
-                == order[
-                    "buyer" if v.invoice_type == "Buyer receivable" else "factory"
-                ],
+                v.party == party,
                 "Use the order buyer or factory as the invoice party",
             )
         if v.consignment:
@@ -1469,6 +1474,9 @@ def save(c, u, s):
                 extra = shipping(v, rows, line, qty)
                 target["consignments"] = True
                 if isinstance(v, Dispatch):
+                    from export_docs import ensure_dispatch
+
+                    ensure_dispatch(rows, line, v.consignment)
                     target["counts"]["Shipped"] += extra["quantity"]
                     ledger.dispatch_cost(
                         c,

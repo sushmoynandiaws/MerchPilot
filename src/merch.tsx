@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, factoryName, timestamp, type Values } from "./data";
+import { ExportDocs } from "./export-docs";
 import type { Panel } from "./work";
 import { FinanceTools, GeneralLedger, Planning } from "./advanced";
 import "./merch.css";
@@ -85,6 +86,8 @@ export function Merch(p: Panel) {
     route[1] === "capacity-plan"
   )
     return <Planning p={p} view="capacity" />;
+  if (p.screen === "Shipment Management" && route[1] === "documents")
+    return <ExportDocs key={route.slice(2).join("/")} p={p} scopeKey={route[2]} booking={Number(route[3])} />;
   if (p.screen === "Shipment Management" && route[1] === "prediction")
     return <Planning p={p} view="delivery" scope={route[2]} />;
   if (
@@ -1027,6 +1030,7 @@ function Sheet({
                 .find((x) => x.eta)?.eta,
               del = g.some((x) => x.kind === "Delivery"),
               sent = g.some((x) => x.kind === "Dispatch"),
+              ud = g.filter((x) => x.kind === "UD reference").at(-1),
               cancelled = g.some((x) => x.kind === "Cancel booking");
             return (
               <div className="facts" key={b.revision}>
@@ -1071,6 +1075,11 @@ function Sheet({
                 >
                   Carrier events
                 </button>
+                <button onClick={() => go("Shipment Management/documents/" + s.key + "/" + b.revision)}>
+                  Export documents
+                </button>
+                {g.some((r) => r.kind === "Export document pack") && <span>Packing list and invoice saved</span>}
+                {ud && <span>UD {ud.state}</span>}
               </div>
             );
           })}

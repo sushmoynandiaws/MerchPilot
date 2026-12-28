@@ -35,4 +35,68 @@ test("PO-7801 splits into two independently tracked factory allocations", async 
   await second.getByRole("link", { name: "Consignments" }).click();
   await expect(page).toHaveURL(/Shipment%20Management\/1-1/);
   await expect(page.locator("select").filter({ has: page.locator('option[value="1-1"]') })).toHaveValue("1-1");
+
+  const put = async (path: string, data: unknown) => {
+    const result = await page.request.post("/api/" + path, {
+      data, headers: { "X-MerchPilot": "1" },
+    });
+    expect(result.ok(), await result.text()).toBe(true);
+    return result.json();
+  };
+  const readOrder = async () => {
+    const current = await (await page.request.get("/api/data")).json();
+    return { order: current.orders.find((order: { id: number }) => order.id === 1), today: current.today };
+  };
+  const { order, today } = await readOrder();
+  await put("orders/1", { action: "document", line: 0, version: order.version,
+    kind: "Supplier", values: { qty: 700, delivery: order.lines[0].buyer.delivery },
+    text: "Factory confirms 700 pieces" });
+  const confirmed = (await readOrder()).order;
+  await put("orders/1", { action: "approve", line: 0, version: confirmed.version,
+    fields: confirmed.lines[0].eligible, reason: "Factory terms confirmed" });
+  const scope = { order: 1, line: 0 };
+  const records = await put("merch/read", scope);
+  await put("merch/save", { ...scope, version: records.version, revision: records.rows.length,
+    data: { kind: "Booking", consignment: "PO-7801-A", quantity: 700, mode: "Sea",
+      forwarder: "QA forwarder", vessel_flight: "QA vessel", booking: "QA booking", etd: today, eta: today } });
+
+  await page.goto("/#Shipment%20Management/1-0");
+  await page.reload();
+  await page.getByRole("button", { name: "Export documents", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Export documents", exact: true })).toBeVisible();
+  for (const [label, value] of [
+    ["Invoice number", "INV-7801-A"],
+    ["Exporter name", "QA Exporter"],
+    ["Exporter address", "Dhaka"],
+    ["Buyer address", "London"],
+    ["Goods description", "Cotton polo"],
+    ["Destination", "United Kingdom"],
+    ["Trade term and place", "FOB Chattogram"],
+    ["Sales contract reference", "SC-7801"],
+    ["Last carton, row 1", "14"],
+    ["S per carton, row 1", "10"],
+    ["M per carton, row 1", "30"],
+    ["L per carton, row 1", "10"],
+    ["Net kg, row 1", "10"],
+    ["Gross kg, row 1", "11"],
+  ]) {
+    await page.getByLabel(label, { exact: true }).fill(value);
+  }
+  await page.getByRole("button", { name: "Save export documents" }).click();
+  await expect(page.getByText("USD 3395.00", { exact: true })).toBeVisible();
+  await expect(page.getByText("14 cartons · 140 kg net · 154 kg gross", { exact: true })).toBeVisible();
+
+  for (const [label, extension] of [
+    ["Packing list PDF", ".pdf"], ["Commercial invoice PDF", ".pdf"], ["UD worksheet XLSX", ".xlsx"],
+  ]) {
+    const [download] = await Promise.all([
+      page.waitForEvent("download"), page.getByRole("button", { name: label, exact: true }).click(),
+    ]);
+    expect(download.suggestedFilename()).toMatch(new RegExp(extension + "$"));
+    expect(await download.failure()).toBeNull();
+  }
+  await page.getByLabel("Application reference").fill("UD-7801-APPLICATION");
+  await page.getByLabel("Portal receipt or evidence reference").fill("Acknowledgement A");
+  await page.getByRole("button", { name: "Save UD reference" }).click();
+  await expect(page.getByText("BGMEA · Submitted", { exact: true })).toBeVisible();
 });
