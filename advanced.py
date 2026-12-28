@@ -16,7 +16,7 @@ import merch
 import operations
 import reports
 import store as db
-from domain import Action, Model, Short, now, require, today
+from domain import Action, Model, Short, factory_for, now, require, today
 from warehouse import DEFAULT_BIN, Warehouse
 
 records = Table(
@@ -620,6 +620,8 @@ def save(c, u, body):
             else v.event_date,
             closed,
         )
+    if getattr(v, "order", None):
+        db.read(c, v.order, lock=True)
     rows = all_rows(c)
     version = rows[-1]["revision"] if rows else 0
     if body.version != version:
@@ -880,7 +882,7 @@ def save(c, u, body):
                     )
                     recorded = v.actual
             extra = {"variance": recorded - v.target, "posted_to_order": bool(v.actual)}
-        extra.update(order_ref=o["ref"], buyer=o["buyer"], factory=o["factory"])
+        extra.update(order_ref=o["ref"], buyer=o["buyer"], factory=factory_for(o, line))
     record = {
         **v.model_dump(mode="json"),
         **extra,
@@ -973,7 +975,10 @@ def change_impact(c, u, order, line, quantity=None):
     require(0 <= line < len(order["lines"]), "Unknown line")
     l = order["lines"][line]
     original = l["docs"][0]["values"]
-    base = original | l["confirmed"]
+    base = (
+        original | {"qty": l["allocation"]["qty"], "sizes": l["allocation"]["sizes"]}
+        if "allocation" in l else original
+    ) | l["confirmed"]
     if l["confirmed"].get("delivery"):
         base["before"] = l["confirmed"].get("before", False)
     proposed = dict(l["proposed"])
@@ -1168,8 +1173,8 @@ def factory_capacity(c, u, profiles=None):
     uncovered = []
     stamp = today()
     for o in u.orders(c):
-        name = factory(o["factory"])
         for i, l in enumerate(o["lines"]):
+            name = factory(factory_for(o, l))
             qty = l["confirmed"].get("qty")
             remaining = (qty or l["buyer"]["qty"]) - l["counts"]["Packing"]
             if remaining <= 0:
@@ -1426,7 +1431,7 @@ def delivery_predictions(c, orders, register=(), *, show_procurement=False):
                     reference=o["ref"],
                     style=l["style"],
                     color=l["color"],
-                    factory=o["factory"],
+                    factory=factory_for(o, l),
                     owner=o["owner"],
                     target=due,
                     confirmed_target=confirmed_due,
@@ -1487,7 +1492,7 @@ def bi(c, u, orders=None, *, accounting=True):
                 "reference": o["ref"],
                 "buyer": o["buyer"],
                 "owner": o["owner"],
-                "factory": o["factory"],
+                "factory": factory_for(o, l),
                 "style": l["style"],
                 "qty": qty,
                 "shipped": shipped,
@@ -1508,9 +1513,9 @@ def bi(c, u, orders=None, *, accounting=True):
             }
             entries.append(item)
             sc = scores.setdefault(
-                o["factory"],
+                factory_for(o, l),
                 {
-                    "factory": o["factory"],
+                    "factory": factory_for(o, l),
                     "lines": 0,
                     "due_risk": 0,
                     "qc_pass": 0,

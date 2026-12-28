@@ -478,3 +478,150 @@ def test_phase1_finance(c):
         pdf.content.startswith(b"%PDF-")
         and pdf.headers["content-type"] == "application/pdf"
     )
+
+
+
+def test_po_7801_factory_split(c):
+    import mail_sync
+    import portal
+    import store
+
+    def order():
+        return next(
+            o for o in c.get("/api/data").json()["orders"] if o["ref"] == "PO-7801"
+        )
+
+    oid = order()["id"]
+    today_value = today()
+    target = order()["lines"][0]["target"]
+    alpha, beta = "Delta Knits", "Meghna Apparel"
+    shares = [
+        {"factory": alpha, "qty": 700, "sizes": {"S": 140, "M": 420, "L": 140}},
+        {"factory": beta, "qty": 500, "sizes": {"S": 100, "M": 300, "L": 100}},
+    ]
+    payload = {
+        "version": order()["version"],
+        "line": 0,
+        "reason": "Buyer revised PO to 1200. Assign 700 and 500.",
+        "allocations": shares,
+    }
+
+    def split(data):
+        return c.post(f"/api/orders/{oid}/factory-split", json=data)
+
+    assert split(payload).status_code == 403
+    login(c, "reviewer")
+    wrong_size = shares[0] | {"sizes": {"S": 139, "M": 421, "L": 140}}
+    assert split(payload | {"allocations": [wrong_size, shares[1]]}).status_code == 422
+    assert split(payload).is_success
+    assert split(payload).status_code == 409
+
+    lines = order()["lines"]
+    assert [line["buyer"]["qty"] for line in lines] == [700, 500]
+    assert [line["supplier"].get("qty") for line in lines] == [None, None]
+    assert all(line["poBuyer"]["qty"] == 1200 for line in lines)
+    assert all(line["docs"][0]["values"]["qty"] == 1000 for line in lines)
+
+    def change(index, action, **values):
+        return c.post(
+            f"/api/orders/{oid}",
+            json={"action": action, "version": order()["version"], "line": index, **values},
+        )
+
+    def record(index, qty, kind="Supplier"):
+        s = shares[index]["sizes"]
+        res = change(index, "document", kind=kind,
+                     values={"qty": qty, "delivery": target, **({"sizes": s} if qty == shares[index]["qty"] else {})},
+                     text=f"Written confirmation of {qty} pcs")
+        assert res.is_success, res.text
+
+    record(0, 700)
+    record(1, 400)
+    w = c.get("/api/work").json()
+    gap = next(t for t in w["tasks"] if (t.get("oid"), t.get("line"), t["key"]) == (oid, 1, "qty"))
+    assert gap["factory"] == beta and "100 pcs short" in gap["detail"]
+    assert order()["lines"][0]["supplier"]["qty"] == 700
+
+    def approve(index):
+        line = order()["lines"][index]
+        res = change(index, "approve", fields=line["eligible"], reason="Verified factory commitment")
+        assert res.is_success, res.text
+
+    approve(0)
+    record(1, 500)
+    approve(1)
+    assert not any(
+        (task.get("oid"), task.get("line"), task["key"]) == (oid, 1, "qty")
+        for task in c.get("/api/work").json()["tasks"]
+    )
+
+    with store.engine.connect() as db:
+        o = order()
+        match = mail_sync.source_match(
+            "PO-7801 confirmed 500 pcs", "factory2@example.test", [o], store.partner_rows(db)
+        )
+        assert (match["kind"], match["line"]) == ("Supplier", 1)
+        assert [line["line"] for line in portal.public_order(db, {"role": "Factory", "partner": beta}, o)["lines"]] == [1]
+
+    for index, qty in enumerate((700, 500)):
+        while order()["lines"][index]["sample"] != "Approved":
+            stage = order()["lines"][index]["nextStages"][0]
+            res = change(index, "sample", stage=stage, reason="Sample checked")
+            assert res.is_success, res.text
+        for stage in ("Cutting", "Sewing", "Finishing", "Packing"):
+            res = change(index, "production", stage=stage, count=qty)
+            assert res.is_success, res.text
+
+    qc = {
+        "kind": "Inspection", "stage": "Final", "plan": "Buyer plan",
+        "sample": 50, "rejected": 1, "critical": 1, "major_aql": 2.5,
+        "minor_aql": 4, "accept_major": 3, "accept_minor": 5,
+        "measurement": "Chest", "target": 34, "actual": 34, "tolerance": 1,
+        "defects": "Hole", "corrective_action": "Replace", "responsible": "Lia",
+        "due": today_value,
+    }
+    passing = qc | {"critical": 0, "rejected": 0}
+    assert post(c, qc, order=oid, line=1)["result"] == "Fail"
+    assert post(c, passing, order=oid, line=0)["result"] == "Pass"
+    for index, qty in enumerate((700, 500)):
+        post(c, {
+            "kind": "Booking", "quantity": qty, "consignment": f"PO-7801-{index}",
+            "forwarder": "Test", "mode": "Sea", "vessel_flight": "Test",
+            "booking": f"Booking-{index}", "etd": today_value, "eta": today(10),
+        }, order=oid, line=index)
+
+    def dispatch(index, status):
+        return post(c, {"kind": "Dispatch", "consignment": f"PO-7801-{index}", "departed": today_value},
+                    status, order=oid, line=index)
+
+    dispatch(1, 422)
+    dispatch(0, 200)
+    assert [line["counts"]["Shipped"] for line in order()["lines"]] == [700, 0]
+
+    def report(view, fmt="json"):
+        res = c.post("/api/report", json={"ids": [oid], "end": today_value, "view": view, "format": fmt})
+        assert res.is_success, res.text
+        return res
+
+    monitoring = report("Monitoring").json()
+    assert monitoring["links"] == [[oid, 0], [oid, 1]]
+    assert [row["Buyer PO qty"] for row in monitoring["rows"]] == [1200, "-"]
+    assert [row["Shipped"] for row in monitoring["rows"]] == [700, 0]
+    assert any(row["Factory"] == beta and row["Action"] == "QC hold" for row in report("Follow-ups").json()["rows"])
+    assert "Meghna Apparel" in report("Monitoring", "csv").text
+
+    post(c, passing, order=oid, line=1)
+    dispatch(1, 200)
+    assert sum(row["Shipped"] for row in report("Production movements").json()["rows"]) == 1200
+
+    res = change(0, "document", kind="Buyer", text="Increase to 1300 pcs, update size M.",
+                 values={"qty": 1300, "sizes": {"S": 240, "M": 820, "L": 240}})
+    assert res.is_success, res.text
+    assert all(
+        line["poBuyer"]["qty"] == 1300 and any(issue["key"] == "allocation" for issue in line["issues"])
+        for line in order()["lines"]
+    )
+    assert split(payload | {
+        "version": order()["version"],
+        "allocations": [shares[0], shares[1] | {"qty": 600, "sizes": {"S": 100, "M": 400, "L": 100}}],
+    }).status_code == 422

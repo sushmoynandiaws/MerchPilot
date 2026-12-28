@@ -684,6 +684,7 @@ def build(c, orders, end, days, inquiries, u):
                     {
                         "PO": o["ref"],
                         "Style": l["style"],
+                        "Factory": l.get("factory_master") or l.get("factory", o["factory"]),
                         "Colour": l["color"],
                         "Approved": qty or "Pending",
                         "Packed": l["counts"]["Packing"],

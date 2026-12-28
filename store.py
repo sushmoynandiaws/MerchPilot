@@ -22,6 +22,7 @@ from domain import (
     Action,
     NewOrder,
     apply,
+    factory_for,
     new_order,
     now,
     require,
@@ -179,6 +180,11 @@ def show_canonical_partners(orders, masters, user):
                 and (kind == "Factory" or user.can_see(target["name"]))
             ):
                 order[key + "_master"] = target["name"]
+        for line in order["lines"]:
+            if "factory" in line:
+                target = canonical.get(("Factory", line["factory"]))
+                if target and target["name"] != line["factory"]:
+                    line["factory_master"] = target["name"]
 
 
 def merge_partner(c, source_id, data, actor, commit=False):
@@ -470,8 +476,9 @@ def create(c, data, actor, masters=None):
     return oid
 
 
-def read(c, oid):
-    row = c.execute(select(orders).where(orders.c.id == oid)).first()
+def read(c, oid, *, lock=False):
+    query = select(orders).where(orders.c.id == oid)
+    row = c.execute(query.with_for_update() if lock else query).first()
     if not row:
         raise LookupError("Order not found")
     return row
@@ -492,6 +499,130 @@ def history(c, oid):
             select(events).where(events.c.oid == oid).order_by(events.c.version.desc())
         ).mappings()
     ]
+
+
+def split_order(c, oid, data, actor):
+    import advanced
+    import merch
+
+    row = read(c, oid, lock=True)
+    if row.version != data.version:
+        raise RuntimeError("Order changed. Refresh before editing.")
+
+    order = row.body
+    lines = order["lines"]
+    require(data.line < len(lines), "Unknown order line")
+    first = lines[data.line].get("allocation", {}).get("source_line", data.line)
+    source = lines[first]
+    grouped = {
+        factory_for(order, line): (i, line)
+        for i, line in enumerate(lines)
+        if i == first or line.get("allocation", {}).get("source_line") == first
+    }
+    allocations = {a.factory: a for a in data.allocations}
+    require(len(allocations) == len(data.allocations), "Use each factory only once")
+    require(grouped.keys() <= allocations.keys(), "Keep the factories already assigned")
+    require(len(lines) + len(allocations) - len(grouped) <= 40, "Maximum 40 lines per PO")
+    for name in sorted(allocations):
+        require_partner(c, "Factory", name)
+
+    state = snapshot(source)
+    buyer = state.get("poBuyer", state["buyer"])
+    require(
+        buyer["ref"] == order["ref"] and buyer["color"] == source["color"],
+        "Resolve the buyer reference and colour before splitting",
+    )
+    require(sum(a.qty for a in allocations.values()) == buyer["qty"], "Factory pieces must total the buyer quantity")
+    sizes = buyer.get("sizes") or {}
+    require(not sizes or sum(sizes.values()) == buyer["qty"], "Resolve the buyer size breakdown first")
+    for a in allocations.values():
+        require(
+            set(a.sizes) <= sizes.keys() and (not sizes or sum(a.sizes.values()) == a.qty),
+            f"Size pieces must total the allocation for {a.factory}",
+        )
+    require(
+        all(sum(a.sizes.get(size, 0) for a in allocations.values()) == qty for size, qty in sizes.items()),
+        "Factory allocations must match the buyer total for every size",
+    )
+    before = {
+        name: snapshot(line)["buyer"]["qty"] for name, (_, line) in grouped.items()
+    }
+    after = {name: a.qty for name, a in allocations.items()}
+    procurement = c.scalars(
+        select(advanced.records.c.body).where(
+            advanced.records.c.body["order"].as_integer() == oid
+        )
+    ).all()
+    for name, (index, line) in grouped.items():
+        old = line.get("allocation")
+        a = allocations[name]
+        if old and (old["qty"], old["sizes"]) == (a.qty, a.sizes):
+            continue
+        has_commitment = any(
+            entry.get("order") == oid and entry.get("line") == index
+            and entry["kind"] in advanced.PROC
+            for entry in procurement
+        ) or any(
+            entry["kind"] in {
+                "Booking", "Dispatch", "Inspection", "Proforma invoice",
+                "Letter of credit", "Financial invoice", "Settlement",
+            }
+            for entry in merch.history(c, f"O{oid}-{index}")
+        )
+        require(
+            not any(line["counts"].values()) and not has_commitment,
+            f"{name} has production, QC, shipment, procurement or commercial records. Keep its allocation unchanged.",
+        )
+
+    for document in source["docs"]:
+        if document["kind"] == "Buyer":
+            document.setdefault("shared", f"{first}/{document['id']}")
+
+    for name, a in allocations.items():
+        if name in grouped:
+            _, line = grouped[name]
+        else:
+            documents = deepcopy([d for d in source["docs"] if d["kind"] in ("PO", "Buyer")])
+            for i, document in enumerate(documents, 1):
+                document["id"] = i
+            line = {
+                "style": source["style"],
+                "color": source["color"],
+                "docs": documents,
+                "confirmed": {},
+                "sample": "Awaiting fabric",
+                "counts": dict.fromkeys(STAGES, 0),
+                "follow": {},
+                "tasks": [],
+            }
+            lines.append(line)
+        old = line.get("allocation")
+        changed = not old or (old["qty"], old["sizes"]) != (a.qty, a.sizes)
+        line["factory"] = name
+        line["allocation"] = {
+            "source_line": first,
+            "qty": a.qty,
+            "sizes": a.sizes,
+            "po_qty": buyer["qty"],
+            "po_sizes": sizes,
+            "previous_source": len(line["docs"]) if changed else old["previous_source"],
+        }
+        if changed:
+            for key in ("qty", "sizes"):
+                line["confirmed"].pop(key, None)
+                line["follow"].pop(key, None)
+                line.get("issueSince", {}).pop(key, None)
+        if old is None or (old["po_qty"], old["po_sizes"]) != (buyer["qty"], sizes):
+            line["follow"].pop("allocation", None)
+
+    result = c.execute(
+        update(orders)
+        .where(orders.c.id == oid, orders.c.version == row.version)
+        .values(version=row.version + 1, body=order)
+    )
+    if result.rowcount != 1:
+        raise RuntimeError("Order changed. Refresh before editing.")
+    log(c, oid, row.version + 1, actor, "factory split", data.reason, before, after, first)
 
 
 def change(c, oid, a, role):

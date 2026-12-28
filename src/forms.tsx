@@ -3,6 +3,7 @@ import { Plus, Sparkles, X, Check, FileUp } from "lucide-react";
 import {
   api,
   display,
+  factoryName,
   type Data,
   type Line,
   type Order,
@@ -501,7 +502,7 @@ export function Forms({
                 {s.mail && <option value="">Choose a line</option>}
                 {order?.lines.map((l, i) => (
                   <option key={i} value={i}>
-                    {l.style} / {l.color}
+                    {l.style} / {l.color}{l.allocation && " / " + factoryName(order!, l)}
                   </option>
                 ))}
               </select>

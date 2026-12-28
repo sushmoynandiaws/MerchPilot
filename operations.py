@@ -11,7 +11,7 @@ from sqlalchemy import JSON, Column, Integer, Table, select
 import gateway
 import mail_sync
 import store as db
-from domain import DHAKA, Line, Model, Money, NewOrder, Qty, Short, now, require, today
+from domain import DHAKA, Line, Model, Money, NewOrder, Qty, Short, factory_for, now, require, today
 from extract import extract
 
 inquiries = Table(
@@ -316,7 +316,11 @@ def worklist(orders, inquiries=(), milestones=()):
                     "since": item["due"],
                 }
             )
+    by_order = {o["id"]: o for o in orders}
     for e in entries:
+        order = by_order[e["oid"]]
+        line = order["lines"][e["line"]]
+        e["factory"] = line.get("factory_master") or factory_for(order, line)
         e["id"] = f"{e['oid']}/{e['line']}/{e['key']}"
         e["wait"] = max(
             0, (date.fromisoformat(today()) - date.fromisoformat(e["since"])).days
@@ -361,7 +365,7 @@ def quality(orders, partners=None):
         for i, l in enumerate(o["lines"]):
             key = tuple(
                 s.casefold().strip()
-                for s in (o["buyer"], o["ref"], l["style"], l["color"])
+                for s in (o["buyer"], o["ref"], l["style"], l["color"], factory_for(o, l))
             )
             flags = [
                 {
@@ -427,7 +431,7 @@ def quality(orders, partners=None):
                     "qty", l["buyer"]["qty"]
                 )
                 for k in ("Buyer", "Factory"):
-                    name = o[k.lower()]
+                    name = o["buyer"] if k == "Buyer" else factory_for(o, l)
                     master = masters.get((k, name))
                     if master is None:
                         flags.append(
@@ -581,6 +585,8 @@ def compose(order, item, use_ai):
     l = order["lines"][item["line"]]
     subject = f"Follow-up on {order['ref']} • {item['title']}"
     context = f"{order['ref']} / {l['style']} / {l['color']}"
+    if "allocation" in l:
+        context += " / " + factory_for(order, l)
     text = f"Dear {item['owner']},\n\nPlease share an update on {context}.\n\n{item['title']} — {item['next']}\nOur follow-up date is {item['due']}. Please confirm the current status and attach the supporting record. If anything is pending, please provide the expected completion date.\n\nThank you,\nMerchandising team"
     mode = "Local draft"
     if use_ai:

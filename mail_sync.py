@@ -271,14 +271,42 @@ def source_match(text, sender, orders, masters):
         order = next(o for o in orders if o["id"] == oid)
         # The order's original contact and the retained partner's contact are both relevant evidence.
         canonical = store.canonical_partners(masters)
-        names = {}
-        for kind in ("Buyer", "Factory"):
-            original = order[kind.lower()]
-            names[kind] = {
-                original,
-                canonical.get((kind, original), {}).get("name", original),
-            }
-        verified = [p for p in verified if p["name"] in names[p["kind"]]]
+        def names(kind, name):
+            return {name, canonical.get((kind, name), {}).get("name", name)}
+
+        buyer_names = names("Buyer", order["buyer"])
+        factory_names = [
+            names("Factory", item.get("factory", order["factory"])) for item in order["lines"]
+        ]
+        matched_factories = {p["name"] for p in verified if p["kind"] == "Factory"}
+        allowed = {"Buyer": buyer_names, "Factory": set().union(*factory_names)}
+        verified = [p for p in verified if p["name"] in allowed[p["kind"]]]
+        if any("allocation" in item for item in order["lines"]):
+            if any(p["kind"] == "Factory" for p in verified):
+                candidates = [i for i, values in enumerate(factory_names) if values & matched_factories]
+                if line not in candidates:
+                    colours = [
+                        i for i in candidates
+                        if re.search(r"\b" + re.escape(order["lines"][i]["color"]) + r"\b", text, re.IGNORECASE)
+                    ]
+                    if colours:
+                        candidates = colours
+                    line = candidates[0] if len(candidates) == 1 else None
+                    reason = "PO + factory" if line is not None else "Choose line"
+            elif any(p["kind"] == "Buyer" for p in verified):
+                candidates = {
+                    item.get("allocation", {}).get("source_line", i)
+                    for i, item in enumerate(order["lines"])
+                    if re.search(r"\b" + re.escape(item["color"]) + r"\b", text, re.IGNORECASE)
+                }
+                if not candidates:
+                    candidates = {
+                        item.get("allocation", {}).get("source_line", i)
+                        for i, item in enumerate(order["lines"])
+                    }
+                if len(candidates) == 1:
+                    line = next(iter(candidates))
+                    reason = "PO + buyer"
     kinds = {p["kind"] for p in verified}
     kind = (
         {"Buyer": "Buyer", "Factory": "Supplier"}.get(next(iter(kinds)))
@@ -616,6 +644,10 @@ def review_mail(c, orders):
             buyer, b = values["Buyer"].get(k, (line["buyer"].get(k), None))
             supplier, s = values["Supplier"].get(k, (line["supplier"].get(k), None))
             approved = line["confirmed"].get(k)
+            if "allocation" in line and b and k in ("qty", "sizes"):
+                if buyer != line["poBuyer"].get(k):
+                    notes.append("Buyer PO changed. Review the factory split.")
+                supplier, s, approved = None, None, line["poBuyer"].get(k)
             mismatch = buyer is not None and supplier is not None and buyer != supplier
             if k == "delivery" and before and supplier and buyer:
                 mismatch = supplier >= buyer

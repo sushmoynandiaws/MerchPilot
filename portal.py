@@ -13,7 +13,7 @@ import file_store
 import merch
 import store as db
 import vault
-from domain import Action, Model, Short, now, require, today
+from domain import Action, Model, Short, factory_for, now, require, today
 
 accounts = Table(
     "portal_accounts",
@@ -139,21 +139,26 @@ def signed_in(request):
     return None
 
 
-def owns(info, o):
-    return o[info["role"].lower()] == info["partner"]
+def owns(info, order, line):
+    name = order["buyer"] if info["role"] == "Buyer" else factory_for(order, line)
+    return name == info["partner"]
 
 
 def scoped(c, info, oid, line):
     o = db.record(db.read(c, oid))
-    if not owns(info, o):
+    if not any(owns(info, o, item) for item in o["lines"]):
         raise PermissionError("Order outside your portal")
     require(line < len(o["lines"]), "Unknown order line")
+    if not owns(info, o, o["lines"][line]):
+        raise PermissionError("Order line outside your portal")
     return o, o["lines"][line]
 
 
 def public_order(c, info, o):
     lines = []
     for i, l in enumerate(o["lines"]):
+        if not owns(info, o, l):
+            continue
         rows = merch.history(c, f"O{o['id']}-{i}")
         samples = []
         for r in (x for x in rows if x["kind"] == "Sample request"):
@@ -204,6 +209,7 @@ def public_order(c, info, o):
                 "line": i,
                 "style": l["style"],
                 "color": l["color"],
+                **({"factory": factory_for(o, l)} if "allocation" in l else {}),
                 "quantity": values.get("qty"),
                 "delivery": l["target"],
                 "sample": l["sample"],
@@ -243,7 +249,7 @@ def data(c, info):
     result = []
     for row in c.execute(select(db.orders).order_by(db.orders.c.id)):
         o = db.record(row)
-        if owns(info, o):
+        if any(owns(info, o, l) for l in o["lines"]):
             result.append(public_order(c, info, o))
     own = [
         {
@@ -353,7 +359,7 @@ def review(c, u, v):
         a
         and a.info["active"]
         and a.info["partner"] == body["partner"]
-        and owns(a.info, o),
+        and owns(a.info, o, o["lines"][body["line"]]),
         "Portal assignment changed",
     )
     require(

@@ -9,6 +9,7 @@ import {
   type Issue,
   day,
   fmt,
+  factoryName,
   display,
   timestamp,
   partnerContact,
@@ -27,11 +28,13 @@ type Props = {
   docId: number;
   busy: boolean;
   update: (a: Values) => void;
+  split: (a: Values) => void;
   showModal: (s: string, a?: Values) => void;
   detail: (o: Order, i: number, t: string, id?: number) => void;
 };
 const PROD_KEYS = new Set([
   "pp",
+  "allocation",
   "ref",
   "color",
   "clarify",
@@ -383,6 +386,115 @@ function Revisions({
   );
 }
 
+type Share = { factory: string; qty: number; sizes: Record<string, number> };
+
+function FactorySplit({
+  o, l, i, d, review, busy, split, detail,
+}: Pick<Props, "o" | "l" | "i" | "d" | "review" | "busy" | "split" | "detail">) {
+  const buyer = l.poBuyer || l.buyer;
+  const sizes = Object.keys(buyer.sizes || {});
+  const source = l.allocation?.source_line ?? i;
+  const group = o.lines
+    .map((item, index) => ({ item, index }))
+    .filter(({ item, index }) => index === source || item.allocation?.source_line === source);
+  const blank = { factory: "", qty: 0, sizes: {} };
+  const [shares, setShares] = useState<Share[]>(() => {
+    const initial = group.map(({ item }) => ({
+      factory: item.factory || o.factory,
+      qty: item.buyer.qty,
+      sizes: { ...item.buyer.sizes },
+    }));
+    return l.allocation ? initial : [...initial, blank];
+  });
+  const [reason, setReason] = useState("");
+  const totals = shares.reduce((sum, share) => sum + share.qty, 0);
+  const factories = d.partners.filter((item) => item.kind === "Factory" && item.status === "Active");
+  const valid = shares.length >= 2 && totals === buyer.qty &&
+    shares.every((share) => share.factory && share.qty > 0 && (!sizes.length ||
+      sizes.reduce((total, size) => total + (share.sizes[size] || 0), 0) === share.qty)) &&
+    sizes.every((size) => shares.reduce((total, share) => total + (share.sizes[size] || 0), 0) === buyer.sizes[size]);
+  const patch = (row: number, fields: Partial<Share>) =>
+    setShares((items) => items.map((item, index) => index === row ? { ...item, ...fields } : item));
+
+  return (
+    <section className="card pad stack">
+      <div className="between">
+        <h2>Factory split</h2>
+        <span>Buyer PO · {fmt(buyer.qty)} pcs</span>
+      </div>
+      {l.allocation && (
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>Factory</th><th>Allocated</th><th>Supplier</th><th>Approved</th><th>Packed</th><th>Shipped</th><th>QC</th><th>Shipment</th></tr></thead>
+            <tbody>
+              {group.map(({ item, index }) => (
+                <tr key={index}>
+                  <td><button className="link" onClick={() => detail(o, index, "Verification")}>{factoryName(o, item)}</button></td>
+                  <td>{fmt(item.buyer.qty)}</td>
+                  <td>{item.supplier.qty == null ? "Pending" : fmt(item.supplier.qty)}</td>
+                  <td>{item.confirmed.qty == null ? "Pending" : fmt(item.confirmed.qty)}</td>
+                  <td>{fmt(item.counts.Packing)}</td>
+                  <td>{fmt(item.counts.Shipped)}</td>
+                  <td><a href={"#Quality%20Control/" + o.id + "-" + index}>{item.qc_hold ? "On hold" : "Inspections"}</a></td>
+                  <td><a href={"#Shipment%20Management/" + o.id + "-" + index}>Consignments</a></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {review && (
+        <form className="stack" onSubmit={(event) => {
+          event.preventDefault();
+          if (valid) split({
+            reason,
+            allocations: shares.map((share) => ({
+              ...share,
+              sizes: Object.fromEntries(sizes.map((size) => [size, share.sizes[size] || 0])),
+            })),
+          });
+        }}>
+          <p>Allocate the buyer quantity and every size. Record fresh supplier confirmation for each changed allocation.</p>
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>Factory</th><th>Pieces</th>{sizes.map((size) => <th key={size}>{size} · {buyer.sizes[size]}</th>)}<th /></tr></thead>
+              <tbody>
+                {shares.map((share, row) => (
+                  <tr key={row}>
+                    <td>{row < group.length ? share.factory : (
+                      <select aria-label={"Factory " + (row + 1)} required value={share.factory} onChange={(event) => patch(row, { factory: event.target.value })}>
+                        <option value="">Select factory</option>
+                        {factories.filter((item) => item.name === share.factory || !shares.some((other) => other.factory === item.name))
+                          .map((item) => <option key={item.id}>{item.name}</option>)}
+                      </select>
+                    )}</td>
+                    <td><input aria-label={"Pieces for allocation " + (row + 1)} type="number" min="1" max={buyer.qty} required
+                      value={share.qty || ""} onChange={(event) => patch(row, { qty: Number(event.target.value) })} /></td>
+                    {sizes.map((size) => (
+                      <td key={size}><input aria-label={size + " for allocation " + (row + 1)} type="number" min="0" max={buyer.sizes[size]}
+                        value={share.sizes[size] ?? ""} onChange={(event) => patch(row, { sizes: { ...share.sizes, [size]: Number(event.target.value) } })} /></td>
+                    ))}
+                    <td>{row >= group.length && shares.length > 2 && (
+                      <button type="button" onClick={() => setShares((items) => items.filter((_, index) => index !== row))}>Remove</button>
+                    )}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="between">
+            <span role="status">{fmt(totals)} / {fmt(buyer.qty)} pieces allocated</span>
+            <button type="button" disabled={shares.length >= 10 || shares.length >= factories.length}
+              onClick={() => setShares((items) => [...items, blank])}>Add factory</button>
+          </div>
+          <label>Decision reason<input required maxLength={90} value={reason} onChange={(event) => setReason(event.target.value)} /></label>
+          <button className="primary" disabled={busy || !valid} type="submit">Save factory split</button>
+        </form>
+      )}
+    </section>
+  );
+}
+
 export function Detail({
   o,
   l,
@@ -395,6 +507,7 @@ export function Detail({
   docId,
   busy,
   update,
+  split,
   showModal,
   detail,
 }: Props) {
@@ -428,6 +541,8 @@ export function Detail({
       .getElementById("doc" + n)
       ?.scrollIntoView({ block: "center" });
   }
+  if (tab === "Factory split")
+    return <FactorySplit key={o.version + "/" + i} {...{ o, l, i, d, review, busy, split, detail }} />;
   if (tab === "PO revisions")
     return (
       <Revisions
@@ -447,7 +562,9 @@ export function Detail({
             <div className="between">
               <h2>
                 #{doc.id} ·{" "}
-                {doc.kind === "PO" ? "Original purchase order" : doc.kind} ·{" "}
+                {doc.kind === "PO" ? "Original purchase order" :
+                  doc.kind === "Supplier" && l.allocation && doc.id <= l.allocation.previous_source ?
+                    "Supplier · prior to this allocation" : doc.kind} ·{" "}
                 {day(doc.date, true)}
               </h2>
               <Badge
@@ -944,7 +1061,7 @@ export function Detail({
                       `Follow-up on ${o.code} (${o.ref}) · ${l.style} / ${l.color}\n${a.title}: ${a.detail}\nNext: ${a.next}\nDue: ${day(a.due, true)}`,
                       partnerContact(
                         d,
-                        sourceFor(a, l) === "Buyer" ? o.buyer : o.factory,
+                        sourceFor(a, l) === "Buyer" ? o.buyer : factoryName(o, l),
                       ),
                     )}
                     target="_blank"

@@ -240,7 +240,9 @@ class User(str):
             )
             if self.masked:
                 for line in o["lines"]:
-                    for key in ("buyer", "supplier", "confirmed", "proposed"):
+                    for key in ("buyer", "supplier", "confirmed", "proposed", "poBuyer"):
+                        if key not in line:
+                            continue
                         line[key] = {
                             k: v
                             for k, v in line[key].items()

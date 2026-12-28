@@ -329,7 +329,7 @@ def inspect(
                     errors.append("Line absent on existing PO")
                 else:
                     for k, value in line.clean().items():
-                        prev = match["buyer"].get(k)
+                        prev = match.get("poBuyer", match["buyer"]).get(k)
                         if k not in ("style", "before") and value != prev:
                             errors.append(f"{k} • ERP {prev} → sheet {value}")
                     if match["buyer"].get("before"):

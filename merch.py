@@ -659,6 +659,12 @@ def shipping(v, rows, l, qty):
             "Already dispatched or future departure",
         )
         require(not l["shipmentHold"], l["shipmentHold"])
+        if "allocation" in l:
+            final = next(
+                (r for r in reversed(rows) if r["kind"] == "Inspection" and r["stage"] == "Final"),
+                None,
+            )
+            require(final and final["result"] == "Pass", "Record a passing final inspection for this factory first")
         require(
             l["sample"] == "Approved"
             and l["counts"]["Shipped"] + b["quantity"]
@@ -775,6 +781,8 @@ def scope_record(c, u, s, v, rows, info, line):
         extra = {"pack_version": pack["pack_version"]}
     elif isinstance(v, SampleRequest):
         db.require_partner(c, "Factory", v.factory, active=not s.order)
+        if line and "allocation" in line:
+            require(v.factory == line["factory"], "Use the allocation's factory")
         latest_pack = find_kind(rows, "Tech pack")
         if latest_pack:
             require(
@@ -1329,6 +1337,8 @@ def save(c, u, s):
             else s.data.event_date,
             closed,
         )
+    if s.order:
+        db.read(c, s.order, lock=True)
     key, version, info, line = context(c, u, s)
     rows = history(c, key)
     if version != s.version or len(rows) != s.revision:

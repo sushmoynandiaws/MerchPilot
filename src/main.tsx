@@ -61,6 +61,7 @@ import {
   type Identity,
   type Partner,
   type Order,
+  factoryName,
   type Data,
   type Line,
   type Values,
@@ -722,7 +723,7 @@ function App() {
       o.ref,
       o.code,
       o.buyer,
-      o.factory,
+      ...o.lines.map((item) => factoryName(o, item)),
       o.buyer_master,
       o.factory_master,
       o.owner,
@@ -732,6 +733,7 @@ function App() {
       .toLowerCase()
       .includes(term.toLowerCase().trim());
   const lineMatches = (o: Order, l: Line) =>
+    (!filters.factory || filters.factory === factoryName(o, l) || filters.factory === (l.factory || o.factory)) &&
     (!filters.date || l.target === filters.date) &&
     (!filters.owner ||
       o.owner === filters.owner ||
@@ -742,9 +744,6 @@ function App() {
       (!filters.buyer ||
         filters.buyer === o.buyer ||
         filters.buyer === o.buyer_master) &&
-      (!filters.factory ||
-        filters.factory === o.factory ||
-        filters.factory === o.factory_master) &&
       o.lines.some((l) => lineMatches(o, l)),
   );
   const getIssues = (a: Order[]) =>
@@ -830,6 +829,13 @@ function App() {
     notify("Order updated");
   };
   const update = (a: Values) => attempt(() => change(a));
+  const split = (a: Values) => attempt(async () => {
+    await api("orders/" + current!.id + "/factory-split", {
+      ...a, version: current!.version, line: +line,
+    });
+    await reload();
+    notify("Factory split saved");
+  });
   function reportRequest(format: string) {
     return {
       ids: orders.map((o) => o.id),
@@ -862,6 +868,7 @@ function App() {
     if (issue.key === "pp")
       return go("Sample Management/" + o.id + "-" + i + "/release");
     if (issue.key === "qc") return go("Quality Control/" + o.id + "-" + i);
+    if (issue.key === "allocation") return detail(o, i, "Factory split");
     detail(o, i, issue.category === "Task" ? "Tasks" : "Verification");
   };
   const issueItem = (
@@ -1010,7 +1017,7 @@ function App() {
                     ]
                   : k === "buyer"
                     ? [o.buyer, o.buyer_master || o.buyer]
-                    : [o.factory, o.factory_master || o.factory],
+                    : o.lines.map((item) => factoryName(o, item)),
               ),
             ),
           ).map((v) => (
@@ -1375,7 +1382,7 @@ function App() {
                   </h1>
                   <p>
                     {current.ref} · {current.buyer_master || current.buyer} ·{" "}
-                    {current.factory_master || current.factory} ·{" "}
+                    {factoryName(current, l)} ·{" "}
                     {current.owner}
                   </p>
                 </div>
@@ -1431,12 +1438,12 @@ function App() {
                     onClick={() => detail(current, i, tab)}
                   >
                     <Product l={item} />
-                    {item.style} · {item.color}
+                    {item.style} · {item.color}{item.allocation && " · " + factoryName(current, item)}
                   </button>
                 ))}
               </div>
               <div className="tabs">
-                {(id.masked ? ["Production"] : tabs).map((t) => (
+                {(id.masked ? ["Production"] : review || l.allocation ? [...tabs, "Factory split"] : tabs).map((t) => (
                   <button
                     key={t}
                     className={tab === t ? "on" : ""}
@@ -1481,6 +1488,7 @@ function App() {
                   docId,
                   busy,
                   update,
+                  split,
                   showModal,
                   detail,
                 }}

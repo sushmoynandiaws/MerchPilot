@@ -22,6 +22,15 @@ export type Doc = {
   used?: boolean;
 };
 export type Line = {
+  factory?: string;
+  factory_master?: string;
+  poBuyer?: Values;
+  allocation?: {
+    source_line: number;
+    qty: number;
+    sizes: Record<string, number>;
+    previous_source: number;
+  };
   mailReview?: Values;
   productionHold: string;
   shipmentHold: string;
@@ -59,6 +68,10 @@ export type Order = {
   created: string;
   lines: Line[];
 };
+export function factoryName(o: Order, line?: Line) {
+  return line?.factory_master || line?.factory || o.factory_master || o.factory;
+}
+
 export type Partner = {
   id: number;
   name: string;
@@ -179,7 +192,8 @@ export async function api(path: string, body?: unknown, blob = false) {
 }
 export function summary(o: Order) {
   const sum = (key: string) => o.lines.reduce((t, l) => t + l.counts[key], 0);
-  const qty = o.lines.reduce((t, l) => t + l.buyer.qty, 0),
+  const qty = o.lines.reduce((t, l, index) =>
+    t + (l.allocation ? index === l.allocation.source_line ? l.poBuyer!.qty : 0 : l.buyer.qty), 0),
     approved = o.lines.reduce((t, l) => t + (l.confirmed.qty || 0), 0),
     packed = sum("Packing"),
     shipped = sum("Shipped");

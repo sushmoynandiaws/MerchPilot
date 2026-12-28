@@ -188,7 +188,7 @@ export function Portal() {
               >
                 {refs.map((r: Values) => (
                   <option key={r.key} value={r.key}>
-                    {r.reference} / {r.style} / {r.color}
+                    {r.reference} / {r.style} / {r.color}{r.factory && " / " + r.factory}
                   </option>
                 ))}
               </select>
@@ -198,7 +198,7 @@ export function Portal() {
                 <div className="facts">
                   <b>{ref.reference}</b>
                   <span>
-                    {ref.style} / {ref.color}
+                    {ref.style} / {ref.color}{ref.factory && " / " + ref.factory}
                   </span>
                   <span>
                     {ref.quantity} pcs due {ref.delivery}

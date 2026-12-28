@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, timestamp, type Values } from "./data";
+import { api, factoryName, timestamp, type Values } from "./data";
 import type { Panel } from "./work";
 import { FinanceTools, GeneralLedger, Planning } from "./advanced";
 import "./merch.css";
@@ -164,7 +164,7 @@ function Workspace(p: Panel) {
           o.lines.map((l, i) => ({
             key: o.id + "-" + i,
             scope: { order: o.id, line: i },
-            name: [o.ref, o.buyer, l.style, l.color, i + 1].join(" / "),
+            name: [o.ref, o.buyer, l.style, l.color, factoryName(o, l), i + 1].join(" / "),
             info: { ...l.buyer, ...l.confirmed },
             line: l,
           })),

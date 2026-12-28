@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  factoryName,
   day,
   timestamp,
   offset,
@@ -326,7 +327,7 @@ function Ref({ p, r }: { p: Panel; r: Values }) {
         {o.ref}
       </button>
       <small>
-        {l?.style} · {l?.color}
+        {l?.style} · {l?.color}{l?.allocation && " · " + factoryName(o, l)}
       </small>
     </>
   ) : (
@@ -2148,9 +2149,7 @@ function Follow(p: Panel) {
                           `Follow-up on ${orderOf(d, x)?.code || x.id}${orderOf(d, x)?.ref ? ` (${orderOf(d, x)?.ref})` : ""}\n${x.title}: ${x.next}\nDue: ${day(x.due, true)}`,
                           partnerContact(
                             d,
-                            orderOf(d, x)?.factory ||
-                              orderOf(d, x)?.buyer ||
-                              x.buyer,
+                            x.factory || orderOf(d, x)?.buyer || x.buyer,
                           ),
                         )}
                         target="_blank"
@@ -2396,7 +2395,7 @@ function Follow(p: Panel) {
                     draftText,
                     partnerContact(
                       d,
-                      orderOf(d, v)?.factory || orderOf(d, v)?.buyer,
+                      v.factory || orderOf(d, v)?.buyer,
                     ),
                   )}
                   target="_blank"

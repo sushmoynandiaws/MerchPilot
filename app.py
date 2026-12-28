@@ -49,6 +49,7 @@ from domain import (
     ROLES,
     STAGES,
     Action,
+    FactorySplit,
     Model,
     NewOrder,
     Partner,
@@ -635,6 +636,16 @@ def create(body: NewOrder, user=current_user):
                 .values(order_id=oid)
             )
         return {"id": oid}
+
+
+@app.post("/api/orders/{oid}/factory-split")
+def factory_split(oid: int, body: FactorySplit, request: Request, user=current_user):
+    user.allow(user == "reviewer" and not user.masked)
+    request.state.event = f"Order {oid} factory split"
+    with db.engine.begin() as c:
+        user.order(c, oid)
+        db.split_order(c, oid, body, user.actor)
+    return {"ok": True}
 
 
 @app.post("/api/orders/{oid}")

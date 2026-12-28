@@ -13,7 +13,7 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-from domain import DHAKA, LABEL
+from domain import DHAKA, LABEL, factory_for
 
 
 def local(at):
@@ -23,6 +23,14 @@ def local(at):
 def partner_label(order, kind):
     master = order.get(kind + "_master")
     return f"{master} (recorded as {order[kind]})" if master else order[kind]
+
+
+def buyer_factory(order, line):
+    name = factory_for(order, line)
+    master = line.get("factory_master") if "factory" in line else order.get("factory_master")
+    return partner_label(order, "buyer") + " / " + (
+        f"{master} (recorded as {name})" if master else name
+    )
 
 
 def rows(orders, events, start, end):
@@ -39,16 +47,17 @@ def rows(orders, events, start, end):
             a = l["confirmed"]
             b = l["buyer"]
             issues = l["issues"] + ([l["mailReview"]] if "mailReview" in l else [])
-            if not issues and not any(e["line"] == idx for e in last.get(o["id"], [])):
+            if "allocation" not in l and not issues and not any(e["line"] == idx for e in last.get(o["id"], [])):
                 continue
             decision = latest.get((o["id"], idx))
             result.append(
                 {
                     "Order": o["code"] + " / " + o["ref"],
-                    "Buyer / factory": partner_label(o, "buyer")
-                    + " / "
-                    + partner_label(o, "factory"),
+                    "Buyer / factory": buyer_factory(o, l),
                     "Line": l["style"] + " / " + l["color"],
+                    "Buyer PO qty": (
+                        l["poBuyer"]["qty"] if idx == l["allocation"]["source_line"] else "-"
+                    ) if "allocation" in l else b["qty"],
                     "Requested": b["qty"],
                     "Supplier": l["supplier"].get("qty", "-"),
                     "Approved": a.get("qty", "-"),
@@ -81,6 +90,7 @@ def actions(orders, tasks):
             {
                 "Reference": order["ref"] if order else t["id"],
                 "Line": t["line"] + 1 if order else "—",
+                "Factory": t.get("factory", "—"),
                 "Action": t["title"],
                 "Owner": t["owner"],
                 "Due": t["due"],
@@ -97,14 +107,14 @@ def dataset(view, orders, events, start, end, checks=(), milestones=()):
     if view == "Monitoring":
         result = rows(orders, events, start, end)
         lookup = {
-            (o["code"] + " / " + o["ref"], l["style"] + " / " + l["color"]): (
+            (o["code"] + " / " + o["ref"], l["style"] + " / " + l["color"], buyer_factory(o, l)): (
                 o["id"],
                 i,
             )
             for o in orders
             for i, l in enumerate(o["lines"])
         }
-        return result, [lookup[(r["Order"], r["Line"])] for r in result]
+        return result, [lookup[(r["Order"], r["Line"], r["Buyer / factory"])] for r in result]
     by_id = {o["id"]: o for o in orders}
     result, links = [], []
     if view == "PO revisions":
@@ -204,11 +214,9 @@ def dataset(view, orders, events, start, end, checks=(), milestones=()):
                 }
             )
             links.append((o["id"], m["line"]))
-    for row, (oid, _) in zip(result, links, strict=True):
+    for row, (oid, index) in zip(result, links, strict=True):
         order = by_id[oid]
-        row["Buyer / factory"] = (
-            partner_label(order, "buyer") + " / " + partner_label(order, "factory")
-        )
+        row["Buyer / factory"] = buyer_factory(order, order["lines"][index])
     return result, links
 
 
