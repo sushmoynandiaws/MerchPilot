@@ -102,7 +102,8 @@ async def life(app):
     for job in jobs:
         job.start()
     try:
-        yield
+        with db.public_demo(mail.demo_batch):
+            yield
     finally:
         stop.set()
         for job in jobs:
@@ -169,7 +170,7 @@ async def guard(request, call_next):
         request.method == "GET"
         and "attachment" in r.headers.get("Content-Disposition", "").lower()
     )
-    if path.startswith("/api/") and (
+    if not request.scope.get("mp_demo") and path.startswith("/api/") and (
         request.method == "POST"
         or path
         in ("/api/staff", "/api/sessions", "/api/security/review", "/api/system-health")
@@ -256,12 +257,27 @@ def health(response: Response):
     return {"ok": True}
 
 
+def demo_session(request):
+    role = request.session.get("demo_role")
+    result = {"role": None, "users": role_names(), "demo": True, "public_demo": True}
+    request.state.user = None
+    if role in ROLES:
+        user = access.User(role)
+        request.state.user = user
+        result.update(role=role, login=role, masked=False, full=True, department=user.department, otp=False)
+    return result
+
+
 @app.get("/api/session")
 def session(request: Request):
+    if request.scope.get("mp_demo"):
+        return demo_session(request)
     company = request.scope.get("mp_company")
     access_data = vault.read("access", {})
     epoch = access_data.get("epoch", "env" if passwords else "demo")
     result = {"role": None, "users": role_names(), "demo": epoch == "demo"}
+    if request.url.path == "/api/session" and db.demo_engine is not None:
+        result["public_demo_available"] = True
     if company:
         result["company"] = company
     elif saas.enabled():
@@ -295,6 +311,12 @@ def session(request: Request):
 
 @app.post("/api/login")
 def login(request: Request, body: Login):
+    if request.scope.get("mp_demo"):
+        if body.role not in ROLES or body.password or body.code:
+            raise HTTPException(403, "Choose a public demo role")
+        request.session.clear()
+        request.session["demo_role"] = body.role
+        return demo_session(request)
     request.state.actor = body.role
     a = vault.read("access", {})
     u, version, otp = access.authenticate(
@@ -314,6 +336,9 @@ def login(request: Request, body: Login):
 
 @app.post("/api/logout")
 def logout(request: Request):
+    if request.scope.get("mp_demo"):
+        request.session.clear()
+        return demo_session(request)
     session(request)
     if request.state.user and request.session.get("sid"):
         access.revoke_session(

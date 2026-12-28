@@ -109,16 +109,20 @@ export type CompanyInfo = {
   status: string;
   active_until: string | null;
 };
-export const companySlug = new URLSearchParams(location.search).get("company");
+const workspaceQuery = new URLSearchParams(location.search);
+export const companySlug = workspaceQuery.get("company");
+export const demoChoice = companySlug ? null : workspaceQuery.get("demo");
 export const companyQuery = companySlug ? "?company=" + encodeURIComponent(companySlug) : "";
 export const apiURL = (path: string) =>
   "/api/" + (companySlug && path !== "saas/activate"
-    ? "company/" + encodeURIComponent(companySlug) + "/" : "") + path;
+    ? "company/" + encodeURIComponent(companySlug) + "/" : demoChoice !== null ? "demo/" : "") + path;
 
 export type Identity = {
   company?: CompanyInfo;
   company_admin?: boolean;
   sign_in_roles?: string[];
+  public_demo?: boolean;
+  public_demo_available?: boolean;
   full: boolean;
   masked: boolean;
   department: string;
@@ -163,7 +167,7 @@ export function display(v: any, k: string, obj: Values = {}) {
 }
 export const updates =
   typeof BroadcastChannel !== "undefined"
-    ? new BroadcastChannel("merchpilot-workspace" + companyQuery)
+    ? new BroadcastChannel("merchpilot-workspace" + (demoChoice !== null ? "?demo=1" : companyQuery))
     : null;
 
 export async function api(path: string, body?: unknown, blob = false) {

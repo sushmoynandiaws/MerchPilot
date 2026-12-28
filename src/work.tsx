@@ -425,7 +425,7 @@ export function Work(props: Props) {
     });
   const Component = pages[screen],
     manager = id.role === "manager",
-    can = !manager && !id.masked;
+    can = !manager && !id.masked && !id.public_demo;
   const warning = err ? <p role="alert">{err}</p> : null;
   return (
     <DialogContext.Provider value={{ Modal, title, busy, dialog, warning }}>
@@ -2964,7 +2964,7 @@ function Security(p: Panel) {
           </section>
         </>
       )}
-      {id.demo && (
+      {id.demo && !id.public_demo && (
         <section className="card pad stack">
           <h2>
             <ShieldCheck />

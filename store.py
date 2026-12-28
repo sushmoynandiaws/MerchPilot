@@ -1,8 +1,10 @@
 import os
+from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from sqlalchemy import (
     JSON,
@@ -13,6 +15,7 @@ from sqlalchemy import (
     Table,
     UniqueConstraint,
     create_engine,
+    event,
     func,
     insert,
     select,
@@ -64,6 +67,38 @@ def database_engine(url):
 engine = database_engine(os.getenv("DATABASE_URL", "sqlite:///merchtrack.db"))
 meta = MetaData()
 company_slug = ContextVar("company_slug", default="")
+PUBLIC_DEMO = "_public_demo"
+demo_engine = None
+
+
+@contextmanager
+def public_demo(load_mail):
+    global demo_engine
+    if os.getenv("MERCH_PUBLIC_DEMO") != "1":
+        yield
+        return
+    with TemporaryDirectory(prefix="merchpilot-sample-") as folder:
+        path = Path(folder, "sample.db").as_posix()
+        demo_engine = database_engine("sqlite:///" + path)
+        try:
+            with demo_engine.begin() as conn:
+                meta.create_all(conn)
+                seed(conn)
+            token = company_slug.set(PUBLIC_DEMO)
+            try:
+                load_mail()
+            finally:
+                company_slug.reset(token)
+            demo_engine.dispose()
+
+            @event.listens_for(demo_engine, "connect")
+            def read_only(connection, _):
+                connection.execute("PRAGMA query_only = ON")
+
+            yield
+        finally:
+            demo_engine.dispose()
+            demo_engine = None
 
 
 def company_schema(slug):
@@ -81,6 +116,10 @@ def company_engine(base, slug):
 
 def workspace_engine():
     slug = company_slug.get()
+    if slug == PUBLIC_DEMO:
+        if demo_engine is None:
+            raise RuntimeError("The public demo is unavailable")
+        return demo_engine
     return company_engine(engine, slug) if slug else engine
 
 partners = Table(

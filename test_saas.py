@@ -215,3 +215,61 @@ def test_company_onboarding_billing_and_isolation(tmp_path, monkeypatch):
                 )
             finally:
                 db.company_slug.reset(token)
+
+
+def test_public_demo_roles_are_read_only_and_keep_protected_sessions_separate(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        db, "engine", db.database_engine("sqlite:///" + str(tmp_path / "private.db"))
+    )
+    monkeypatch.setattr(app, "passwords", creds)
+    monkeypatch.setenv("SEED_DEMO", "0")
+    monkeypatch.setenv("MERCH_PUBLIC_DEMO", "1")
+    monkeypatch.setenv("ERP_VAULT_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("ERP_RUN_JOBS", "0")
+
+    with TestClient(app.app, headers=HEADERS) as client:
+        public = "/api/demo/"
+        private = "/api/"
+        assert client.get(private + "session").json()["public_demo_available"]
+        assert client.get(public + "data").status_code == 401
+        assert (
+            client.post(private + "login", json={"role": "manager"}).status_code == 403
+        )
+        enrolled = client.post(
+            private + "login", json={"role": "manager", "password": creds["manager"]}
+        )
+        assert enrolled.is_success
+        assert not client.get(private + "data").json()["orders"]
+        for role in ("manager", "reviewer", "assistant"):
+            demo = client.post(public + "login", json={"role": role})
+            assert demo.is_success, demo.text
+            assert demo.json()["role"] == role
+            assert demo.json()["public_demo"]
+            assert client.get(private + "session").json()["role"] == "manager"
+            data = client.get(public + "data")
+            assert data.is_success, data.text
+            assert {order["ref"] for order in data.json()["orders"]} >= {"PO-7801"}
+        assert client.get(public + "mail").json()["items"]
+        assert (
+            client.post(public + "login", json={"role": "employee"}).status_code == 403
+        )
+        for endpoint in (
+            "secure",
+            "orders",
+            "mail/connect",
+            "saas/admin/invite",
+            "staff",
+        ):
+            denied = client.post(public + endpoint, json={})
+            assert (
+                denied.status_code == 403
+                and denied.json()["detail"] == "Demo data is read-only"
+            )
+        assert not client.get(private + "data").json()["orders"]
+        client.post(private + "logout", json={})
+        assert client.get(private + "data").status_code == 401
+        assert client.get(public + "data").is_success
+        client.post(public + "logout", json={})
+        assert client.get(public + "data").status_code == 401

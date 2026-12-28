@@ -52,6 +52,7 @@ import { Forms } from "./forms";
 import { Badge, Empty, Meter, tones, MailReview } from "./shared";
 import {
   companyQuery,
+  demoChoice,
   api,
   updates,
   fmt,
@@ -428,8 +429,8 @@ function App() {
       screen === "Orders" ? d?.orders.find((o) => o.id === +num) : undefined,
     l = current?.lines[+line];
   const role = id?.role || "",
-    can = role !== "manager" && !id?.masked,
-    review = role === "reviewer";
+    can = role !== "manager" && !id?.masked && !id?.public_demo,
+    review = role === "reviewer" && !id?.public_demo;
   const nextStatus = useRef("All");
   const go = (s: string, state = "All") => {
     if (s === "Reports/Data exceptions") {
@@ -467,7 +468,8 @@ function App() {
       location.reload();
       return fresh;
     }
-    if (signInPage) history.replaceState(null, "", "/" + companyQuery + location.hash);
+    if (demoChoice !== null) history.replaceState(null, "", "/?demo=1" + location.hash);
+    else if (signInPage) history.replaceState(null, "", "/" + companyQuery + location.hash);
     setSyncError(false);
     setD(fresh);
     setAlerts({
@@ -485,6 +487,10 @@ function App() {
     if (s.company?.status !== "Expired") await reload();
   };
   const start = async () => {
+    if (demoChoice && Object.hasOwn(roles, demoChoice)) {
+      await login(demoChoice);
+      return;
+    }
     let s = await api("session");
     identity(s);
     if (signInPage || s.company?.status === "Expired") return;
@@ -636,7 +642,9 @@ function App() {
         <section className="card">
           <Brand />
           {error && <p role="alert">{error}</p>}
-          {id?.role && signInPage ? (
+          {demoChoice !== null && error && !id ? (
+            <a className="btn" href="/?login">Back to sign in</a>
+          ) : id?.role && signInPage ? (
             <div className="stack">
               <h1>Welcome back</h1>
               <p>
@@ -719,6 +727,17 @@ function App() {
             <button onClick={() => attempt(start)}>
               {error ? "Retry" : "Loading workspace…"}
             </button>
+          )}
+          {id?.public_demo_available && !id.demo && (
+            <div className="login-public-demo">
+              <h2>Try the demo</h2>
+              <p>One click to explore sample orders.</p>
+              <div className="login-shortcuts" role="group" aria-label="Demo roles">
+                {["manager", "reviewer", "assistant"].map((role) => (
+                  <a key={role} className="btn" href={"/?demo=" + role}>Demo as {roles[role]}</a>
+                ))}
+              </div>
+            </div>
           )}
           <a className="about-link" href="/about/">
             About MerchPilot
@@ -1251,7 +1270,7 @@ function App() {
           {id.demo && (
             <div className="demo">
               <span />
-              Demo workspace
+              {id.public_demo ? "Demo workspace · read-only" : "Demo workspace"}
             </div>
           )}
           {userMenu && (
@@ -1261,6 +1280,9 @@ function App() {
               </a>
               {id.demo ? (
                 <>
+                  {id.public_demo && (
+                    <a className="about-menu" href="/?login">Exit to workspace sign-in</a>
+                  )}
                   <h4>Switch demo role</h4>
                   {Object.entries(id.users).map(([k, name]) => (
                     <button

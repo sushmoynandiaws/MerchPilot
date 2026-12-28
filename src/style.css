@@ -1153,6 +1153,19 @@ legend {
   width: 100%;
   justify-content: center;
 }
+.login-public-demo {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line, #dce4e8);
+}
+.login-public-demo h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+.login-public-demo p {
+  margin: 6px 0 12px;
+  font-size: 0.875rem;
+}
 .login .partner-sign-in {
   justify-self: center;
   color: var(--teal);

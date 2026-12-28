@@ -164,7 +164,9 @@ export function Inbox({
                     (info.paused
                       ? "Sync paused"
                       : `${info.allow_send ? "Manager-approved sending" : "Read only"} · every ${box.syncMinutes || 5} minutes`)
-                  : id.demo
+                  : id.public_demo
+                    ? "Sample emails"
+                    : id.demo
                     ? "Connect a dedicated folder or try three sample emails."
                     : "Connect a dedicated mailbox folder."}
               </small>
@@ -178,7 +180,7 @@ export function Inbox({
             </div>
           </div>
           <div className="row">
-            {can && id.demo && !info.email && (
+            {can && id.demo && !id.public_demo && !info.email && (
               <button
                 disabled={busy}
                 className="primary"

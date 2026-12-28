@@ -519,10 +519,29 @@ class CompanyScope:
         }
         return SessionMiddleware(self.app, **options)
 
+    async def public_demo(self, scope, receive, send):
+        path = "/api/" + scope["path"].removeprefix("/api/demo/")
+        if db.demo_engine is None:
+            return await JSONResponse({"detail": "Public demo unavailable"}, 404)(scope, receive, send)
+        if scope["method"] not in ("GET", "HEAD") and path not in {
+            "/api/login", "/api/logout", "/api/report",
+            "/api/merch/read", "/api/merch/print", "/api/export-docs/read",
+            "/api/export-docs/download", "/api/carrier/read", "/api/copilot",
+        }:
+            return await JSONResponse({"detail": "Demo data is read-only"}, 403)(scope, receive, send)
+        token = db.company_slug.set(db.PUBLIC_DEMO)
+        try:
+            demo = scope | {"path": path, "mp_demo": True}
+            await self.session(db.PUBLIC_DEMO)(demo, receive, send)
+        finally:
+            db.company_slug.reset(token)
+
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.default(scope, receive, send)
         path = scope["path"]
+        if path.startswith("/api/demo/"):
+            return await self.public_demo(scope, receive, send)
         match = re.fullmatch(rf"/api/company/({SLUG})/(.+)", path)
         if match:
             slug, route = match.groups()

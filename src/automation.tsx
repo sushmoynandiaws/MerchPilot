@@ -152,12 +152,14 @@ export function Automation(props: Props) {
           <div className="grow">
             <strong>Demo workspace</strong>
             <small>
-              {id.role === "manager"
+              {id.public_demo
+                ? "Explore fictional records in this read-only workspace."
+                : id.role === "manager"
                 ? "Set passwords before adding live connections."
                 : "Switch to Manager from the profile menu to protect the workspace and connect live services."}
             </small>
           </div>
-          {id.role === "manager" && (
+          {id.role === "manager" && !id.public_demo && (
             <button onClick={() => dialog("Protect workspace")}>
               <LockKeyhole />
               Set passwords

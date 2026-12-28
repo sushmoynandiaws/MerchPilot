@@ -13,6 +13,7 @@ if not env.get("DATABASE_URL") or not env.get("AWS_ENDPOINT_URL_S3"):
 env.update(
     MERCH_PRODUCTION="1",
     SEED_DEMO="0",
+    MERCH_PUBLIC_DEMO="1",
     HTTPS_ONLY="1",
     ERP_RUN_JOBS="0",
     ERP_SESSION_COOKIE="__Host-merchpilot",
