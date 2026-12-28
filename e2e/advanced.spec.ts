@@ -69,22 +69,21 @@ test("ledger posting and warehouse registers are reachable from their modules", 
   await page
     .getByRole("button", { name: "General ledger", exact: true })
     .click();
-  await page.getByLabel("Reference", { exact: true }).fill("UI-OPENING");
-  await page.getByLabel("Memo", { exact: true }).fill("Opening cash");
-  await page
-    .getByLabel("Currency", { exact: true })
-    .filter({ visible: true })
-    .last()
-    .fill("BDT");
-  await page
+  const journal = page.locator("form").filter({
+    has: page.getByRole("heading", { name: "Ledger posting", exact: true }),
+  });
+  await journal.getByLabel("Reference", { exact: true }).fill("UI-OPENING");
+  await journal.getByLabel("Memo", { exact: true }).fill("Opening cash");
+  await journal.getByLabel("Currency", { exact: true }).fill("BDT");
+  await journal
     .getByRole("combobox", { name: "Account 1", exact: true })
     .selectOption("1010");
-  await page.getByLabel("Debit 1", { exact: true }).fill("250");
-  await page
+  await journal.getByLabel("Debit 1", { exact: true }).fill("250");
+  await journal
     .getByRole("combobox", { name: "Account 2", exact: true })
     .selectOption("3100");
-  await page.getByLabel("Credit 2", { exact: true }).fill("250");
-  await page.getByRole("button", { name: "Save journal", exact: true }).click();
+  await journal.getByLabel("Credit 2", { exact: true }).fill("250");
+  await journal.getByRole("button", { name: "Save journal", exact: true }).click();
   await page
     .getByRole("button", { name: "Account journal", exact: true })
     .click();
