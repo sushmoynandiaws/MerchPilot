@@ -7,22 +7,15 @@ const python = existsSync(".venv/Scripts/python.exe")
   : existsSync(".venv/bin/python")
     ? ".venv/bin/python"
     : "python";
-export default defineConfig({
-  testDir: "e2e",
-  workers: 1,
-  timeout: 45000,
-  use: {
-    baseURL: "http://127.0.0.1:8133",
-    channel: process.env.BROWSER_CHANNEL || "chrome",
-    screenshot: "only-on-failure",
-  },
-  webServer: {
-    command: python + " -m uvicorn app:app --port 8133",
-    url: "http://127.0.0.1:8133/api/session",
+
+function workspace(port: number) {
+  return {
+    command: python + " -m uvicorn app:app --port " + port,
+    url: "http://127.0.0.1:" + port + "/api/session",
     timeout: 90000,
     env: {
       DATABASE_URL:
-        "sqlite:///" + tmpdir() + "/merchpilot-test-" + Date.now() + ".db",
+        "sqlite:///" + tmpdir() + "/merchpilot-test-" + randomBytes(8).toString("hex") + ".db",
       SEED_DEMO: "1",
       ERP_PASSWORDS: "{}",
       ERP_VAULT_KEY: randomBytes(32)
@@ -33,5 +26,18 @@ export default defineConfig({
       GOOGLE_CLIENT_SECRET: "",
       OLLAMA_MODEL: "",
     },
+  };
+}
+
+export default defineConfig({
+  testDir: "e2e",
+  workers: 1,
+  timeout: 45000,
+  use: {
+    baseURL: "http://127.0.0.1:8133",
+    channel: process.env.BROWSER_CHANNEL || "chrome",
+    screenshot: "only-on-failure",
   },
+  // Evidence and mailbox comparisons each need the original PO-7801 quantities.
+  webServer: [workspace(8133), workspace(8134), workspace(8135)],
 });

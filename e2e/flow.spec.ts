@@ -1,5 +1,9 @@
 import { test, expect } from "@playwright/test";
-test("assistant to reviewer, archived evidence, decision and report", async ({
+
+const evidenceTest = test.extend({ baseURL: "http://127.0.0.1:8134" });
+const mailboxTest = test.extend({ baseURL: "http://127.0.0.1:8135" });
+
+evidenceTest("assistant to reviewer, archived evidence, decision and report", async ({
   page,
 }) => {
   const errors: string[] = [];
@@ -97,9 +101,34 @@ test("phone layout and new PO", async ({ page }) => {
   await expect(page.getByText("Source comparison")).toBeVisible();
   await expect(page.getByText("Quantity pending")).toBeVisible();
 });
-test("lock guide, mistake-proof reference, and record evidence shortcuts", async ({
+mailboxTest("lock guide, mistake-proof reference, and record evidence shortcuts", async ({
   page,
 }) => {
+  // The sample email repeats an already-approved quantity in this scenario.
+  const post = async (path: string, data: Record<string, unknown>) => {
+    const response = await page.request.post("/api/" + path, {
+      data,
+      headers: { "X-MerchPilot": "1" },
+    });
+    expect(response.ok(), await response.text()).toBe(true);
+  };
+  await post("login", { role: "reviewer", password: "" });
+  const state = await (await page.request.get("/api/data")).json();
+  const po = state.orders.find((order: { ref: string }) => order.ref === "PO-7801");
+  const path = "orders/" + po.id;
+  await post(path, {
+    action: "document", version: po.version, kind: "Supplier",
+    values: { qty: 1200 }, text: "Supplier confirmed the revised 1,200 pieces.",
+  });
+  await post(path, {
+    action: "archive", version: po.version + 1, doc: po.lines[0].docs.length + 1,
+  });
+  await post(path, {
+    action: "approve", version: po.version + 2, fields: ["qty", "sizes"],
+    reason: "Buyer revision and supplier confirmation agree",
+  });
+  await post("login", { role: "assistant", password: "" });
+
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -166,8 +195,9 @@ test("lock guide, mistake-proof reference, and record evidence shortcuts", async
   await expect(refRow.getByText("Matches ERP")).toBeVisible();
   await expect(dlg.getByLabel(/Change PO reference/)).not.toBeChecked();
   const orderSel = dlg.getByRole("combobox", { name: "Order", exact: true });
-  const optCount = await orderSel.locator("option").count();
-  await orderSel.selectOption({ index: optCount - 1 });
+  const updated = await (await page.request.get("/api/data")).json();
+  const other = updated.orders.find((order: { ref: string }) => order.ref === "PO-UX-1");
+  await orderSel.selectOption(String(other.id));
   await dlg
     .getByRole("combobox", { name: "Order line", exact: true })
     .selectOption({ index: 1 });
