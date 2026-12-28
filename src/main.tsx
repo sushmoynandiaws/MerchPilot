@@ -48,6 +48,7 @@ import { Portal } from "./portal";
 import { Automation } from "./automation";
 import "./automation.css";
 import { Detail } from "./detail";
+import { FactoryFloor } from "./floor";
 import { Forms } from "./forms";
 import { Badge, Empty, Meter, tones, MailReview } from "./shared";
 import {
@@ -401,7 +402,7 @@ function App() {
     decodeURIComponent(route).split("/");
   const screen =
     id?.masked &&
-    !["Production", "Orders", "T&A calendar", "Security"].includes(target)
+    !["Production", "Factory floor", "Orders", "T&A calendar", "Security"].includes(target)
       ? "Production"
       : id && !id.full && ["Mailbox", "AI gateway"].includes(target)
         ? "Overview"
@@ -986,7 +987,8 @@ function App() {
   ];
   const navbutton = ([title, Icon]: [string, LucideIcon]) =>
     (id.masked &&
-      !["Production", "Orders", "T&A calendar", "Security"].includes(title)) ||
+      !["Production", "Factory floor", "Orders", "T&A calendar", "Security"].includes(title)) ||
+    (id.public_demo && title === "Factory floor") ||
     (!id.full &&
       ["AI gateway", "Mailbox", "Report automation"].includes(title)) ? null : (
       <button
@@ -1215,6 +1217,7 @@ function App() {
       "Original orders, buyer requests, supplier updates and internal notes.",
     Production:
       "Cumulative output by style and colour. Select a line to update it.",
+    "Factory floor": "Allocate work, track bundles, review operator output and manage attendance.",
     "Review queue":
       "Resolve exceptions and review changes before confirmation.",
     Partners: "Your buyer and factory directory.",
@@ -1245,6 +1248,7 @@ function App() {
             menu[0],
             workMenu[0],
             ...menu.slice(1, 5),
+            ["Factory floor", Factory] as [string, LucideIcon],
             workMenu[1],
             workMenu[2],
             ...(id.masked
@@ -1427,6 +1431,9 @@ function App() {
                   </p>
                 </div>
                 <div className="row">
+                  {!id.public_demo && tab === "Production" && (
+                    <button onClick={() => go("Factory floor/" + current.id + "-" + line)}>Factory floor</button>
+                  )}
                   {!id.masked && tab === "Production" && (
                     <>
                       <button
@@ -1805,6 +1812,8 @@ function App() {
                   {!inbox.length && <Empty>No matching documents</Empty>}
                 </section>
               )}
+              {screen === "Factory floor" && !id.public_demo &&
+                <FactoryFloor key={num} d={d} initial={num === "0" ? "" : num} reload={reload} />}
               {screen === "Production" && (
                 <section className="card">
                   <div className="heading">

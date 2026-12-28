@@ -97,3 +97,13 @@ In a protected account choose **Security → Set up two-factor login**. Enter th
 **Security → Activity** records login, writes, protected workspace reads, email detail access, report downloads, scheduling and delivery outcomes. Search for an employee name or `xlsx`. Order history stores change details. The activity table is local to the database and is not a tamper-proof audit service. Before handling confidential data, review access and retention, use HTTPS, isolate document processing and verify database and vault restoration.
 
 Implementation references include [PyOTP](https://pyauth.github.io/pyotp/), [openpyxl](https://openpyxl.readthedocs.io/en/stable/) and [Python SMTP](https://docs.python.org/3/library/smtplib.html).
+
+## Factory floor
+
+Open **Factory floor** from the Production tab of an approved order line. A manager, merchandiser or production operator can assign pieces to a production line by approved size and print a Code 128 label for each bundle. Choose the order line and enter or scan the label with a keyboard scanner. Record Cutting and Sewing, have QA pass the bundle, then record Finishing and Packing. A hold blocks the next scan. Final order QC and the commercial shipment release still apply. The Productivity view reports scanned pieces and pieces per recorded work hour by operator, line and operation.
+
+Start bundle tracking before entering cutting counts on a new allocation. Once allocated, the order's production counters are driven by bundle scans. Keep order and size commitments at or above the pieces allocated to the floor.
+
+The manager registers operators, supplies approved BDT hourly rates and approves daily attendance. Finance posts payroll from the approved timecards and individually records payment or reverses an unpaid posting. The ledger records wages expense, net wages payable and any approved deductions payable. Payroll remains a company expense. The recorded work minutes used for productivity do not change paid attendance minutes.
+
+Use company-approved pay rates, attendance and overtime rules, allowances and deductions. The payroll register records approved inputs and accounting events. It does not initiate payments or file statutory returns.

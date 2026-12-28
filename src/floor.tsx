@@ -1,0 +1,288 @@
+import { useEffect, useState, type FormEvent } from "react";
+import { api, apiURL, factoryName, fmt, type Data, type Values } from "./data";
+
+const stages = ["Cutting", "Sewing", "Finishing", "Packing"];
+const number = (form: FormData, key: string) => Number(form.get(key));
+const text = (form: FormData, key: string) => String(form.get(key) ?? "");
+
+export function FactoryFloor({ d, initial, reload }: {
+  d: Data;
+  initial: string;
+  reload: () => Promise<unknown>;
+}) {
+  const refs = d.orders.flatMap(po => po.lines.map((line, i) => ({
+    key: po.id + "-" + i, po, line, i, factory: factoryName(po, line),
+  })));
+  const [key, select] = useState((initial === "payroll" ? "" : initial) || refs[0]?.key || "");
+  const [month, setMonth] = useState(d.today.slice(0, 7));
+  const [panel, setPanel] = useState(initial === "payroll" ? "Payroll" : "Bundles");
+  const [data, setData] = useState<Values>();
+  const [error, fail] = useState("");
+  const [notice, inform] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [revision, refresh] = useState(0);
+  const [barcode, setBarcode] = useState("");
+  const ref = refs.find(item => item.key === key);
+  const route = "factory-floor?order=" + (ref?.po.id ?? 0) +
+    "&line=" + (ref?.i ?? 0) + "&month=" + month + "-01";
+
+  useEffect(() => {
+    let current = true;
+    api(route).then(result => { if (current) setData(result); }).catch(err => {
+      if (current) fail(err.message);
+    });
+    return () => { current = false; };
+  }, [route, revision, d.revision]);
+
+  async function send(body: Values) {
+    setBusy(true);
+    fail("");
+    inform("");
+    try {
+      const saved = await api("factory-floor", { data: body });
+      inform(saved.kind + " saved");
+      setData(await api(route));
+      await reload();
+    } catch (err) {
+      fail((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function submit(transform: (form: FormData) => Values) {
+    return (event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      void send(transform(new FormData(event.currentTarget)));
+    };
+  }
+
+  if (!data) return error ? <p role="alert">{error}</p> : <p>Loading factory floor…</p>;
+  const workers = data.workers as Values[];
+  const access = data.access;
+  const jobs = data.allocations as Values[];
+  const bundles: Values[] = jobs.flatMap(job => (job.bundles as Values[]).map(bundle => ({
+    ...bundle, workLine: job.work_line, size: job.size,
+  })));
+  const current = bundles.find(bundle => bundle.barcode === barcode.trim().toUpperCase());
+  const operator = (id: number) => {
+    const worker = workers.find(row => row.id === id);
+    return worker ? worker.code + " · " + worker.name : "Operator #" + id;
+  };
+  const workerOptions = (available: Values[]) => available.map(worker =>
+    <option key={worker.id} value={worker.id}>{operator(worker.id)}</option>
+  );
+  const factoryWorkers = workers.filter(worker => worker.factory === ref?.factory);
+  return <div className="stack merch">
+    <div className="row wrap-row">
+      {["Bundles", "Productivity", ...(access.hr ? ["Attendance"] : []),
+        ...(access.manager || access.finance ? ["Payroll"] : [])].map(name =>
+        <button key={name} className={panel === name ? "primary" : ""} onClick={() => setPanel(name)}>{name}</button>
+      )}
+      <button onClick={() => refresh(revision + 1)}>Refresh floor</button>
+    </div>
+    <div role="status">{notice}</div>
+    {error && <p role="alert">{error}</p>}
+    {(panel === "Bundles" || panel === "Productivity") &&
+      <label>Factory order line
+        <select value={key} onChange={event => { setData(undefined); setBarcode(""); select(event.target.value); }}>
+          {!refs.length && <option value="">No orders</option>}
+          {refs.map(({ key, po, line, factory }) =>
+            <option key={key} value={key}>{po.ref} / {line.style} / {line.color} / {factory}</option>
+          )}
+        </select>
+      </label>
+    }
+    {panel !== "Bundles" && <label>Reporting month
+      <input type="month" value={month} max={d.today.slice(0, 7)}
+        onChange={event => { if (event.target.value) setMonth(event.target.value); }} />
+    </label>}
+    {panel === "Bundles" && ref && <>
+      {ref.line.productionHold && <p role="status">{ref.line.productionHold}</p>}
+      {access.plan && <form className="card sheet stack" onSubmit={submit(form => ({
+        kind: "Allocate line", order: ref.po.id, line: ref.i, work_line: text(form, "line"),
+        size: text(form, "size"), quantity: number(form, "qty"), target: text(form, "target"),
+      }))}>
+        <h3>Allocate work to a line</h3>
+        <div className="inputs">
+          <label>Production line<input name="line" required maxLength={90} placeholder="Sewing 04" /></label>
+          <label>Size<select name="size" required defaultValue="">
+            <option value="">Select size</option>
+            {Object.entries(ref.line.confirmed.sizes || {}).map(([size, count]) =>
+              <option key={size} value={size}>{size} / {String(count)} approved</option>
+            )}
+          </select></label>
+          <label>Allocated pieces<input name="qty" type="number" min={1} required /></label>
+          <label>Target date<input name="target" type="date" min={d.today} defaultValue={d.today} required /></label>
+        </div>
+        <button className="primary" disabled={busy || !!ref.line.productionHold}>Allocate line</button>
+      </form>}
+      <section className="card sheet stack">
+        <h3>Line work and bundle labels</h3>
+        {jobs.map(job => {
+          const remaining = job.quantity - job.bundles.reduce((sum: number, bundle: Values) => sum + bundle.quantity, 0);
+          return <section key={job.id} className="stack">
+            <h4>{job.work_line} · {job.size} · {fmt(job.quantity)} pcs · {job.target}</h4>
+            <p>{fmt(remaining)} pcs available to bundle</p>
+            {access.plan && remaining > 0 && <form className="row wrap-row" onSubmit={submit(form => ({
+              kind: "Create bundle", allocation: job.id, quantity: number(form, "qty"),
+            }))}>
+              <label>Bundle pieces <input name="qty" type="number" min={1} max={remaining} required /></label>
+              <button disabled={busy || !!ref.line.productionHold}>Create bundle</button>
+            </form>}
+            <div className="scroll"><table><thead><tr>
+              <th>Bundle</th><th>Pieces</th><th>Next operation</th><th>Label</th>
+            </tr></thead><tbody>{job.bundles.map((bundle: Values) =>
+              <tr key={bundle.id}>
+                <td><button onClick={() => setBarcode(bundle.barcode)}>{bundle.barcode}</button></td>
+                <td>{bundle.quantity}</td>
+                <td>{bundle.events.at(-1)?.result === "Hold" ? "QC hold" : bundle.next || "Packed"}</td>
+                <td><a className="btn" href={apiURL("factory-floor/labels/" + bundle.id)}>Label PDF</a></td>
+              </tr>
+            )}</tbody></table></div>
+          </section>;
+        })}
+        {!jobs.length && <p>No work allocated to this order line.</p>}
+      </section>
+      <section className="card sheet stack">
+        <h3>Scan a bundle</h3>
+        <label>Bundle barcode<input value={barcode} onChange={event => setBarcode(event.target.value)} autoComplete="off" /></label>
+        {barcode.trim() && !current && <p>Find this barcode under its factory order line.</p>}
+        {current && <>
+          <p>{current.barcode} · {current.workLine} · {current.quantity} pcs · {current.next || "Packed"}</p>
+          {access.plan && stages.includes(current.next) && <form key={current.barcode + current.next} className="row wrap-row" onSubmit={submit(form => ({
+            kind: "Scan output", barcode: current.barcode, stage: current.next, worker: number(form, "worker"),
+            minutes: number(form, "minutes"),
+          }))}>
+            <label>Operator<select name="worker" defaultValue="" required><option value="">Select operator</option>{workerOptions(factoryWorkers)}</select></label>
+            <label>Work minutes<input name="minutes" type="number" min={1} max={1440} required /></label>
+            <button className="primary" disabled={busy || !!ref.line.productionHold}>Record {current.next}</button>
+          </form>}
+          {access.qa && current.next === "Bundle QC" && <form key={current.barcode} className="row wrap-row" onSubmit={submit(form => ({
+            kind: "Bundle QC", barcode: current.barcode, result: text(form, "result"), note: text(form, "note"),
+          }))}>
+            <label>QC result<select name="result"><option>Pass</option><option>Hold</option></select></label>
+            <label>Inspection note<input name="note" required maxLength={90} /></label>
+            <button className="primary" disabled={busy}>Save bundle QC</button>
+          </form>}
+          <ul>{current.events.map((event: Values) => <li key={event.id}>
+            {event.day} · {event.stage} · {event.result}
+            {event.worker ? " · " + operator(event.worker) : " · " + event.note}
+          </li>)}</ul>
+        </>}
+      </section>
+    </>}
+    {panel === "Productivity" && <section className="card sheet stack">
+      <h3>Operator output by stage</h3>
+      <div className="scroll"><table><thead><tr>
+        <th>Operator</th><th>Line</th><th>Operation</th><th>Pieces</th><th>Minutes</th><th>Pieces/hour</th>
+      </tr></thead><tbody>{data.output.map((row: Values) =>
+        <tr key={row.worker + "/" + row.line + "/" + row.stage}>
+          <td>{operator(row.worker)}</td><td>{row.line}</td><td>{row.stage}</td><td>{fmt(row.pieces)}</td>
+          <td>{row.minutes}</td><td>{row.pieces_per_hour}</td>
+        </tr>
+      )}</tbody></table></div>
+      {!data.output.length && <p>No recorded output for this order line and month.</p>}
+    </section>}
+    {panel === "Attendance" && access.hr && <>
+      {access.manager && <form className="card sheet stack" onSubmit={submit(form => ({
+        kind: "Register operator", code: text(form, "code"), name: text(form, "name"),
+        factory: text(form, "factory"), hourly: text(form, "hourly"), overtime_hourly: text(form, "ot"),
+      }))}>
+        <h3>Register an operator</h3>
+        <div className="inputs">
+          <label>Operator code<input name="code" required maxLength={90} /></label>
+          <label>Operator name<input name="name" required maxLength={90} /></label>
+          <label>Factory<select name="factory" defaultValue="" required><option value="">Select factory</option>
+            {d.partners.filter(p => p.kind === "Factory" && p.status === "Active").map(p =>
+              <option value={p.name} key={p.id}>{p.display_name || p.name}</option>
+            )}
+          </select></label>
+          <label>Hourly rate (BDT)<input name="hourly" type="number" step="0.01" min="0.01" required /></label>
+          <label>Overtime hourly rate (BDT)<input name="ot" type="number" step="0.01" min="0.01" required /></label>
+        </div>
+        <button className="primary" disabled={busy}>Register operator</button>
+      </form>}
+      <form className="card sheet stack" onSubmit={submit(form => ({
+        kind: "Attendance", worker: number(form, "worker"), day: text(form, "day"),
+        status: text(form, "status"), regular: number(form, "regular"),
+        overtime: number(form, "ot"), note: text(form, "note"),
+      }))}>
+        <h3>Daily attendance</h3>
+        <div className="inputs">
+          <label>Operator<select name="worker" defaultValue="" required><option value="">Select operator</option>{workerOptions(workers)}</select></label>
+          <label>Attendance date<input name="day" type="date" defaultValue={d.today} max={d.today} required /></label>
+          <label>Status<select name="status"><option>Present</option><option>Paid leave</option><option>Absent</option></select></label>
+          <label>Regular paid minutes<input name="regular" type="number" min={0} max={1440} required /></label>
+          <label>Overtime minutes<input name="ot" type="number" min={0} max={1440} defaultValue={0} required /></label>
+          <label>Attendance note<input name="note" required maxLength={90} /></label>
+        </div>
+        <button className="primary" disabled={busy}>Save attendance</button>
+      </form>
+      <section className="card sheet scroll"><table><thead><tr>
+        <th>Operator</th><th>Date</th><th>Status</th><th>Regular min</th><th>OT min</th><th>Review</th>
+      </tr></thead><tbody>{data.attendance.map((row: Values) =>
+        <tr key={row.id}>
+          <td>{operator(row.worker)}</td><td>{row.day}</td><td>{row.status}</td>
+          <td>{row.regular}</td><td>{row.overtime}</td>
+          <td>{row.approved ? "Approved" : access.manager ?
+            <button disabled={busy} onClick={() => void send({ kind: "Approve attendance", attendance: row.id })}>Approve attendance</button> :
+            "Awaiting approval"}</td>
+        </tr>
+      )}</tbody></table></section>
+    </>}
+    {panel === "Payroll" && (access.manager || access.finance) && <>
+      {access.manager && <form className="card sheet stack" onSubmit={submit(form => ({
+        kind: "Revise pay rates", worker: number(form, "worker"), effective: text(form, "effective"),
+        hourly: text(form, "hourly"), overtime_hourly: text(form, "ot"), note: text(form, "note"),
+      }))}>
+        <h3>Revise approved hourly rates</h3>
+        <div className="inputs">
+          <label>Operator<select name="worker" required defaultValue=""><option value="">Select operator</option>{workerOptions(workers)}</select></label>
+          <label>Effective date<input name="effective" type="date" min={d.today} defaultValue={d.today} required /></label>
+          <label>Hourly rate (BDT)<input name="hourly" type="number" step="0.01" min="0.01" required /></label>
+          <label>Overtime hourly rate (BDT)<input name="ot" type="number" step="0.01" min="0.01" required /></label>
+          <label>Reason<input name="note" required maxLength={90} /></label>
+        </div>
+        <button disabled={busy}>Save pay rates</button>
+      </form>}
+      {access.finance && <form className="card sheet stack" onSubmit={submit(form => ({
+        kind: "Post payroll", worker: number(form, "worker"), start: text(form, "start"),
+        end: text(form, "end"), posting: text(form, "posting"), allowance: text(form, "allowance"),
+        deduction: text(form, "deduction"), note: text(form, "note"),
+      }))}>
+        <h3>Post payroll from approved attendance</h3>
+        <div className="inputs">
+          <label>Operator<select name="worker" defaultValue="" required><option value="">Select operator</option>{workerOptions(workers)}</select></label>
+          <label>Period start<input name="start" type="date" defaultValue={month + "-01"} required /></label>
+          <label>Period end<input name="end" type="date" max={d.today} required /></label>
+          <label>Posting date<input name="posting" type="date" max={d.today} defaultValue={d.today} required /></label>
+          <label>Approved allowance (BDT)<input name="allowance" type="number" step="0.01" min={0} defaultValue={0} required /></label>
+          <label>Approved deduction (BDT)<input name="deduction" type="number" step="0.01" min={0} defaultValue={0} required /></label>
+          <label>Approval reference<input name="note" required maxLength={90} /></label>
+        </div>
+        <button className="primary" disabled={busy}>Post payroll</button>
+      </form>}
+      <section className="card sheet stack">
+        <h3>Payroll register</h3>
+        <a className="btn" href="#Commercial%20%26%20Finance/ledger">Open General Ledger</a>
+        {data.payroll.map((pay: Values) => <section key={pay.id} className="stack">
+          <h4>PAY-{pay.id} · {operator(pay.worker)} · {pay.start} to {pay.end}</h4>
+          <p>Regular BDT {pay.basic} · OT BDT {pay.overtime_pay} · Allowance BDT {pay.allowance} · Deduction BDT {pay.deduction} · Net BDT {pay.net}</p>
+          <p>{pay.events[0]?.kind === "Pay payroll" ? "Paid" : pay.events.length ? "Reversed" : "Posted"} · {pay.note}</p>
+          {access.finance && !pay.events.length && <form className="row wrap-row" onSubmit={submit(form => ({
+            kind: text(form, "action"), payroll: pay.id, posting: text(form, "posting"),
+            method: text(form, "method"), note: text(form, "note"),
+          }))}>
+            <label>Action<select name="action"><option>Pay payroll</option><option>Reverse payroll</option></select></label>
+            <label>Posting date<input name="posting" type="date" min={pay.posting} max={d.today} defaultValue={d.today} required /></label>
+            <label>Payment method<select name="method"><option>Bank</option><option>Cash</option></select></label>
+            <label>Payment reference or reason<input name="note" required maxLength={90} /></label>
+            <button disabled={busy}>Save payroll action</button>
+          </form>}
+        </section>)}
+        {!data.payroll.length && <p>No payroll postings for this month.</p>}
+      </section>
+    </>}
+  </div>;
+}

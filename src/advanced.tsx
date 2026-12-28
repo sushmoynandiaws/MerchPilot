@@ -211,6 +211,7 @@ export function GeneralLedger(p: Panel) {
       <section className="card sheet stack">
         <div className="row">
           <h3>General ledger</h3>
+          {!p.id.public_demo && <button onClick={() => p.go("Factory floor/payroll")}>Factory payroll</button>}
           <button onClick={() => p.go("Commercial & Finance")}>
             Order finance
           </button>

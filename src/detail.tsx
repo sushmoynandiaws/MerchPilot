@@ -812,6 +812,7 @@ export function Detail({
           {l.consignments && (
             <p className="pad">Record dispatch in Shipment Management.</p>
           )}
+          {l.floor_managed && <p className="pad">Production counts come from Factory floor bundle scans.</p>}
           {d.stages.map((k, j) => {
             let v = l.counts[k],
               m = (j ? l.counts[d.stages[j - 1]] : l.confirmed.qty) || 0;
@@ -827,6 +828,7 @@ export function Detail({
                   <button
                     disabled={
                       !!l.productionHold ||
+                      !!l.floor_managed ||
                       v >= m ||
                       k === "Shipped"
                     }

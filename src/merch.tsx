@@ -685,6 +685,8 @@ function Sheet({
           )
         )}
         <button onClick={() => bump(refresh + 1)}>Refresh</button>
+        {screen === "Quality Control" && s.line?.floor_managed && !id.public_demo &&
+          <button onClick={() => go("Factory floor/" + s.key)}>Bundle QC on factory floor</button>}
       </section>
       {screen === "Commercial & Finance" && data.supplier_bills?.length > 0 && (
         <section className="card sheet stack">

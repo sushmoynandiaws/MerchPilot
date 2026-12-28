@@ -636,7 +636,7 @@ def split_order(c, oid, data, actor):
             for entry in merch.history(c, f"O{oid}-{index}")
         )
         require(
-            not any(line["counts"].values()) and not has_commitment,
+            not any(line["counts"].values()) and not line.get("floor_managed") and not has_commitment,
             f"{name} has production, QC, shipment, procurement or commercial records. Keep its allocation unchanged.",
         )
 
@@ -693,8 +693,18 @@ def split_order(c, oid, data, actor):
     log(c, oid, row.version + 1, actor, "factory split", data.reason, before, after, first)
 
 
-def change(c, oid, a, role):
-    if role == "manager" or (
+def save_floor_allocation(c, row, oid, line, actor, allocation):
+    updated = c.execute(
+        update(orders).where(orders.c.id == oid, orders.c.version == row.version)
+        .values(version=row.version + 1, body=row.body)
+    )
+    if updated.rowcount != 1:
+        raise RuntimeError("Order changed. Refresh before allocating.")
+    log(c, oid, row.version + 1, actor, "floor allocation", allocation["work_line"], {}, allocation, line)
+
+
+def change(c, oid, a, role, *, from_floor=False):
+    if (role == "manager" and not from_floor) or (
         role != "reviewer"
         and (
             a.action in ["approve", "reject", "clarify"]
@@ -715,6 +725,8 @@ def change(c, oid, a, role):
     if a.line >= len(o["lines"]):
         raise ValueError("Unknown line")
     l = o["lines"][a.line]
+    if a.action == "production" and l.get("floor_managed"):
+        require(from_floor, "Record production for this allocation via Factory floor barcode scans")
 
     def state():
         if a.action == "approve":
@@ -741,6 +753,14 @@ def change(c, oid, a, role):
     old = state()
     actor = getattr(role, "actor", ROLES[role])
     apply(o, a, actor)
+    if a.action == "approve" and l.get("floor_managed"):
+        reserved = l["floor_sizes"]
+        approved = l["confirmed"]
+        require(
+            sum(reserved.values()) <= approved.get("qty", 0)
+            and all(qty <= approved.get("sizes", {}).get(size, 0) for size, qty in reserved.items()),
+            "The revised order is below the pieces already assigned to factory lines",
+        )
     result = c.execute(
         update(orders)
         .where(orders.c.id == oid, orders.c.version == a.version)

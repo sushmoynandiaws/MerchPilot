@@ -35,6 +35,7 @@ import digest
 import export_docs
 import file_store
 import finance_ops
+import floor
 import gateway
 import ledger
 import mail_sync as mail
@@ -246,9 +247,9 @@ def role(request: Request):
             "/api/carrier/read", "/api/copilot", "/api/assistant",
         }
         department_paths = {
-            "QA": {"/api/qc-templates", "/api/advanced"},
+            "QA": {"/api/qc-templates", "/api/advanced", "/api/factory-floor"},
             "Commercial": {"/api/export-docs/save", "/api/shipment-policy"},
-            "Finance": {"/api/finance-ops", "/api/ledger", "/api/merch/print", "/api/advanced"},
+            "Finance": {"/api/finance-ops", "/api/ledger", "/api/merch/print", "/api/advanced", "/api/factory-floor"},
         }
         u.allow(path in allowed or path in department_paths[u.department])
     return u
@@ -517,6 +518,7 @@ def workspace(c, user, orders, masters=None):
         if user.full
         else [],
         ledger.settings(c)[0] if user.full else 0,
+        c.scalar(select(func.max(floor.records.c.id))) or 0,
     ]
     alerts = {
         "login": user.login,
@@ -1313,6 +1315,31 @@ def ledger_read(user=current_user, end: date | None = None, start: date | None =
         return ledger.report(
             c, rows, Warehouse(rows), as_of, str(start) if start else None
         )
+
+
+@app.get("/api/factory-floor")
+def factory_floor_read(order: int = 0, line: int = 0, month: date | None = None, user=current_user):
+    require(order >= 0 and line >= 0, "Choose an order line")
+    with db.workspace_engine().connect() as c:
+        return floor.view(c, user, order, line, (str(month) if month else today())[:7])
+
+
+@app.post("/api/factory-floor")
+def factory_floor_write(body: floor.Write, request: Request, user=current_user):
+    with db.workspace_engine().begin() as c:
+        saved = floor.save(c, user, body.data)
+        request.state.event = f"Factory floor / {saved['kind']} / #{saved['id']}"
+        return saved
+
+
+@app.get("/api/factory-floor/labels/{ident}")
+def factory_floor_label(ident: int, user=current_user):
+    with db.workspace_engine().connect() as c:
+        code, pdf = floor.label(c, user, ident)
+    return Response(pdf, media_type="application/pdf", headers={
+        "Content-Disposition": f'attachment; filename="{code}.pdf"',
+        "Cache-Control": "private, no-store",
+    })
 
 
 @app.post("/api/ledger")
