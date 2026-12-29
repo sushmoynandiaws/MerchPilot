@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from "react";
 import type { Values } from "./data";
+import { ShiftStations } from "./industrial";
 
 export const productionStages = ["Cutting", "Sewing", "Finishing", "Packing"];
 
-export function ShiftPlanning({ plans, jobs, order, line, today, allowed, busy, save }: {
+export function ShiftPlanning({ plans, jobs, order, line, today, allowed, busy, save, states, workers, skills }: {
   plans: Values[];
   jobs: Values[];
   order: number;
@@ -12,18 +13,26 @@ export function ShiftPlanning({ plans, jobs, order, line, today, allowed, busy, 
   allowed: boolean;
   busy: boolean;
   save: (data: Values) => Promise<void>;
+  states: Values[];
+  workers: Values[];
+  skills: Values[];
 }) {
   const [revision, edit] = useState(0);
+  const [stage, setStage] = useState("Sewing");
   const draft = plans.find(plan => plan.id === revision);
   const lines = [...new Set(jobs.map(job => String(job.work_line)))];
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
+    const bulletin = Number(fields.get("bulletin")) || null;
+    const staffing = Object.fromEntries([...new Set([...fields.keys()].filter(key => key.startsWith("staff/")))]
+      .map(key => [key.slice(6), fields.getAll(key).map(Number)]));
     void save({
       kind: "Plan shift", order, line, replace: draft?.id ?? null,
       work_line: fields.get("work_line"), stage: fields.get("stage"), name: fields.get("name"),
-      start: fields.get("start"), end: fields.get("end"), smv: fields.get("smv"),
-      break_minutes: Number(fields.get("break_minutes")), operators: Number(fields.get("operators")),
+      start: fields.get("start"), end: fields.get("end"),
+      break_minutes: Number(fields.get("break_minutes")),
+      ...(bulletin ? { bulletin, staffing } : { operators: Number(fields.get("operators")), smv: fields.get("smv") }),
       target_efficiency: fields.get("target_efficiency"),
       break_start: fields.get("break_start") || null,
       stations: fields.getAll("station_name").map((name, index) => ({
@@ -41,7 +50,7 @@ export function ShiftPlanning({ plans, jobs, order, line, today, allowed, busy, 
             <label>Production line<select name="work_line" defaultValue={draft?.work_line} required>
               {lines.map(name => <option key={name}>{name}</option>)}
             </select></label>
-            <label>Operation<select name="stage" defaultValue={draft?.stage ?? "Sewing"}>
+            <label>Operation<select name="stage" value={stage} onChange={event => setStage(event.target.value)}>
               {productionStages.map(stage => <option key={stage}>{stage}</option>)}
             </select></label>
             <label>Shift name<input name="name" defaultValue={draft?.name} required maxLength={90} /></label>
@@ -53,17 +62,23 @@ export function ShiftPlanning({ plans, jobs, order, line, today, allowed, busy, 
               defaultValue={draft?.break_minutes ?? 60} required /></label>
             <label>Scheduled break start (Dhaka, optional)<input name="break_start" type="datetime-local"
               defaultValue={draft?.break_start ?? ""} /></label>
-            <label>Planned operators<input name="operators" type="number" min={1}
-              defaultValue={draft?.operators} required /></label>
-            <label>SMV per piece<input name="smv" type="number" min="0.001" step="0.001"
-              defaultValue={draft?.smv} required /></label>
+
             <label>Target efficiency %<input name="target_efficiency" type="number" min="0.01" max="150" step="0.01"
               defaultValue={draft?.target_efficiency ?? 100} required /></label>
           </div>
-          <Stations initial={draft?.stations ?? []} />
+          <ShiftStations key={stage} stage={stage} states={states} draft={draft} workers={workers} skills={skills}
+            manual={<>
+              <div className="inputs">
+                <label>Planned operators<input name="operators" type="number" min={1}
+                  defaultValue={draft?.operators} required /></label>
+                <label>SMV per piece<input name="smv" type="number" min="0.001" step="0.001"
+                  defaultValue={draft?.smv} required /></label>
+              </div>
+              <Stations initial={draft?.bulletin ? [] : draft?.stations ?? []} />
+            </>} />
           <div className="row">
             <button className="primary" disabled={busy}>Save shift plan</button>
-            {draft && <button type="button" onClick={() => edit(0)}>Cancel edit</button>}
+            {draft && <button type="button" onClick={() => { edit(0); setStage("Sewing"); }}>Cancel edit</button>}
           </div>
         </form>}
     </section>}
@@ -78,10 +93,10 @@ export function ShiftPlanning({ plans, jobs, order, line, today, allowed, busy, 
       {!!shift.downtime.length && <ul>{shift.downtime.map((stop: Values) => <li key={stop.id}>
         {stop.start.replace("T", " ")} to {stop.end.replace("T", " ")} · {stop.minutes} min · {stop.reason}{stop.station && " · " + stop.station} · {stop.note}
       </li>)}</ul>}
-      <LinePerformance shift={shift} />
+      <LinePerformance shift={shift} workers={workers} />
       {allowed && <>
-        {!shift.actual && !shift.downtime.length &&
-          <button type="button" disabled={busy} onClick={() => edit(shift.id)}>Edit plan</button>}
+        {!shift.actual && !shift.downtime.length && !shift.station_activity &&
+          <button type="button" disabled={busy} onClick={() => { edit(shift.id); setStage(shift.stage); }}>Edit plan</button>}
         {shift.started && <form key={shift.downtime.length} className="row wrap-row" onSubmit={event => {
           event.preventDefault();
           const values = new FormData(event.currentTarget);
@@ -127,23 +142,30 @@ function Stations({ initial }: { initial: Values[] }) {
   </fieldset>;
 }
 
-function LinePerformance({ shift }: { shift: Values }) {
+function LinePerformance({ shift, workers }: { shift: Values; workers: Values[] }) {
   const { balance, hours, shortfall, unallocated } = shift;
   if (!balance || !hours) return null;
   const peak = Math.max(1, ...hours.map((hour: Values) => Math.max(hour.target, hour.adjusted_target, hour.actual)));
   const suggestion = balance.suggestion;
+  const candidate = workers.find(worker => worker.id === suggestion?.worker);
+  const queue = balance.largest_queue;
   const time = (timestamp: string) => timestamp.replace("T", " ");
   return <>
     {balance.stations.length > 0 && <details open>
       <summary>Line balance · {balance.efficiency}%</summary>
       <p>Capacity bottleneck · {balance.bottlenecks.join(", ")}</p>
-      {suggestion && <p>If skills and equipment allow, move one operator from {suggestion.from} to {suggestion.to}
-        {" "}for a projected {suggestion.pieces_per_hour} pcs/hour.</p>}
+      {shift.bulletin && <p>Bulletin revision {shift.bulletin_revision} · {shift.ready_for_output} pcs ready for output</p>}
+      {!!queue?.wip && <p>Largest station queue · {queue.name} · {queue.wip} pcs</p>}
+      {!!balance.staffing_issues?.length && <p role="status">Check current qualifications · {balance.staffing_issues.join(", ")}</p>}
+      {suggestion && <p>{candidate ? "Qualified operator " + candidate.name + ": move" : "If skills and equipment allow, move one operator"}
+        {" "}from {suggestion.from} to {suggestion.to} for a projected {suggestion.pieces_per_hour} pcs/hour.</p>}
       <div className="scroll"><table><thead><tr>
         <th>Station</th><th>Operators</th><th>SMV</th><th>Min per piece</th><th>Capacity pcs/hour</th><th>Line stop min</th>
+        {shift.bulletin && <><th>WIP pcs</th><th>Station completions</th></>}
       </tr></thead><tbody>{balance.stations.map((station: Values) => <tr key={station.name}>
         <th scope="row">{station.name}</th><td>{station.operators}</td><td>{station.smv}</td><td>{station.cycle}</td>
         <td>{station.pieces_per_hour}</td><td>{station.downtime_minutes}</td>
+        {shift.bulletin && <><td>{station.wip}</td><td>{station.completed}</td></>}
       </tr>)}</tbody></table></div>
     </details>}
     <details>

@@ -13,6 +13,7 @@ from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen.canvas import Canvas
 from sqlalchemy import JSON, Column, Index, Integer, String, Table, select
 
+import industrial
 import ledger
 import shift_ops
 import store as db
@@ -140,7 +141,10 @@ class Write(Model):
         | shift_ops.Plan
         | shift_ops.Downtime
         | shift_ops.OpenRework
-        | shift_ops.Repair,
+        | shift_ops.Repair
+        | industrial.Bulletin
+        | industrial.Skill
+        | industrial.Move,
         Field(discriminator="kind"),
     ]
 
@@ -223,10 +227,12 @@ def can_pay(user):
 def bundle_state(bundle, events):
     done = {row["stage"] for row in events if row["result"] == "Pass"}
     qc = next((row for row in reversed(events) if row["stage"] == "Bundle QC"), {})
+    next_step = next((step for step in STEPS if step not in done), "")
     return dict(
         bundle,
         barcode=f"MPB-{bundle['id']}",
-        next=next((step for step in STEPS if step not in done), ""),
+        next=next_step,
+        route=industrial.route_state(events, next_step),
         events=events,
         qc_hold=qc.get("result") == "Hold",
         qc_revision=qc.get("id"),
@@ -287,6 +293,8 @@ def save(c, user, data):
     body = data.model_dump(mode="json", exclude={"kind"})
     if isinstance(data, traceability.Lay):
         return traceability.save_lay(c, user, data)
+    if isinstance(data, (industrial.Bulletin, industrial.Skill)):
+        return industrial.save_register(c, user, data)
     if isinstance(data, (shift_ops.Plan, shift_ops.Downtime)):
         return shift_ops.save(c, user, data)
     if isinstance(data, Allocation):
@@ -331,7 +339,7 @@ def save(c, user, data):
         traceability.check_bundle(c, job, data.quantity, data.lay)
         return append(c, user, "Bundle", job["id"], body)
 
-    if isinstance(data, (Scan, Check, shift_ops.OpenRework, shift_ops.Repair)):
+    if isinstance(data, (Scan, Check, shift_ops.OpenRework, shift_ops.Repair, industrial.Move)):
         qa = isinstance(data, (Check, shift_ops.OpenRework))
         user.allow(user.permits("QA") if qa else can_plan(user))
         ident = int(data.barcode[4:])
@@ -340,17 +348,25 @@ def save(c, user, data):
         )
         job = get(c, "Allocation", bundle["allocation"])
         po, item, factory = subject(c, user, job["order"], job["line"])
+        if isinstance(data, industrial.Move):
+            return industrial.save_move(c, user, data, bundle, job, item)
         if isinstance(data, (shift_ops.OpenRework, shift_ops.Repair)):
             return shift_ops.save_rework(c, user, data, bundle, job, factory)
         stage = "Bundle QC" if isinstance(data, Check) else data.stage
-        rework = {}
+        extra = {}
         if isinstance(data, Scan):
             require(bundle["next"] == stage, "Bundle is at a different stage or already recorded")
             require(not bundle["qc_hold"], "Bundle is on QC hold")
-            shift_ops.for_scan(c, job, stage, data.shift, data.completed_at)
-            if data.completed_at is not None:
+            plan = shift_ops.for_scan(c, job, stage, data.shift, data.completed_at)
+            completed = data.completed_at
+            if plan and plan.get("bulletin") and completed is None:
+                completed = shift_ops.local_now().replace(second=0, microsecond=0)
+                shift_ops.for_scan(c, job, stage, data.shift, completed)
+                body["completed_at"] = completed.isoformat(timespec="minutes")
+            extra = industrial.finalize(c, plan, bundle["route"], data.worker, completed)
+            if completed is not None:
                 require(not any(
-                    event.get("completed_at") and datetime.fromisoformat(event["completed_at"]) > data.completed_at
+                    event.get("completed_at") and datetime.fromisoformat(event["completed_at"]) > completed
                     for event in bundle["events"]
                 ), "Completion time cannot precede an already recorded operation")
         else:
@@ -360,7 +376,7 @@ def save(c, user, data):
             ticket = bundle["rework"]
             if ticket and ticket["status"] != "Cleared":
                 require(ticket["status"] == "Awaiting QA", "Complete the rework before QA reinspection")
-                rework = {"rework": ticket["id"], "rework_action": data.result,
+                extra = {"rework": ticket["id"], "rework_action": data.result,
                           "rework_shift": ticket["rework_shift"], "pieces": ticket["pieces"]}
         if bundle.get("lay") and (isinstance(data, Scan) or data.result == "Pass"):
             lay = get(c, "Cutting lay", bundle["lay"])
@@ -398,7 +414,7 @@ def save(c, user, data):
             "Bundle event",
             bundle["id"],
             body
-            | rework
+            | extra
             | {
                 "stage": stage,
                 "result": data.result if isinstance(data, Check) else "Pass",
@@ -619,6 +635,8 @@ def view(c, user, order, line, month):
     result = {
         "access": {
             "plan": can_plan(user),
+            "qualify": industrial.can_qualify(user),
+            "approve_bulletin": user == "manager" or user.permits("QA"),
             "qa": user.permits("QA"),
             "hr": can_hr(user),
             "manager": user == "manager",
@@ -635,6 +653,11 @@ def view(c, user, order, line, month):
         "payroll": [],
     }
     if po:
+        result["bulletins"] = [industrial.bulletin_state(c, po, item, stage)
+                               for stage in STEPS if stage != "Bundle QC"]
+        result["skills"] = list(industrial.qualifications(c, [
+            row["id"] for row in roster if row["factory"] == factory
+        ]).values())
         plans = [plan for plan in shift_ops.active_plans(c, [order]) if plan["line"] == line]
         stamp = shift_ops.local_now().isoformat(timespec="minutes")
         result["shifts"] = shift_ops.summaries(c, [
@@ -642,6 +665,7 @@ def view(c, user, order, line, month):
         ])
         result["scan_shifts"] = [
             {field: plan[field] for field in ("id", "name", "start", "end", "work_line", "stage")}
+            | {"bulletin": plan.get("bulletin"), "stations": plan.get("stations", [])}
             for plan in plans if plan["start"] <= stamp and (
                 plan["start"][:7] <= month <= plan["end"][:7] or plan["end"][:10] >= stamp[:10]
             )

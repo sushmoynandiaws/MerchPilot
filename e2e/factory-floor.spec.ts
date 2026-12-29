@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 const floorTest = test.extend({ baseURL: "http://127.0.0.1:8136" });
 
-floorTest("PO-7801 shifts, bundle rework, production and payroll stay in sync", async ({ page }) => {
+floorTest("PO-7801 bulletin, qualifications, station WIP, output and payroll stay in sync", async ({ page }) => {
   test.setTimeout(60000);
   const login = async (role: string) => {
     const response = await page.request.post("/api/login", {
@@ -52,6 +52,31 @@ floorTest("PO-7801 shifts, bundle rework, production and payroll stay in sync", 
   await button("Save attendance").click();
   await button("Approve attendance").click();
   await expect(page.getByRole("cell", { name: "Approved", exact: true })).toBeVisible();
+  const floor = async (data: Record<string, unknown>) => {
+    const response = await page.request.post("/api/factory-floor", { data: { data }, headers: { "X-MerchPilot": "1" } });
+    expect(response.ok(), await response.text()).toBe(true);
+    return response.json();
+  };
+  const operations = [
+    { code: "COL", name: "Collar", machine: "Lockstitch", smv: "0.5" },
+    { code: "SLV", name: "Sleeve join", machine: "Overlock", smv: "1.5" },
+  ];
+  for (const i of [2, 3, 4]) {
+    const person = await floor({ kind: "Register operator", factory: "Delta Knits", code: "MP-0" + i,
+      name: "Operator " + i, hourly: 75, overtime_hourly: 150 });
+    for (const op of i === 2 ? operations : [operations[1]]) {
+      await floor({ kind: "Record operator skill", worker: person.id, code: op.code, machine: op.machine,
+        level: "Qualified", evidence: "IE test assessment" });
+    }
+  }
+  await page.goto("/#Factory%20floor/1-0");
+  await button("Skill matrix").click();
+  await page.getByLabel("Skill operator").selectOption({ label: "MP-01 · Test operator" });
+  await page.getByLabel("Skill operation code").fill("COL");
+  await page.getByLabel("Skill machine").fill("Lockstitch");
+  await page.getByLabel("Assessment evidence").fill("IE supervisor");
+  await button("Save qualification").click();
+  await expect(page.getByText("IE supervisor", { exact: true })).toBeVisible();
   await page.goto("about:blank");
   await login("reviewer");
   await page.goto("/#Factory%20floor/1-0");
@@ -60,33 +85,44 @@ floorTest("PO-7801 shifts, bundle rework, production and payroll stay in sync", 
   await allocation.getByRole("combobox", { name: "Size", exact: true }).selectOption("M");
   await allocation.getByLabel("Allocated pieces").fill("200");
   await button("Allocate line").click();
+  await button("Bulletins").click();
+  for (const [i, op] of operations.entries()) {
+    await button("Add operation").click();
+    await page.getByLabel("Operation code " + (i + 1)).fill(op.code);
+    await page.getByLabel("Station name " + (i + 1)).fill(op.name);
+    await page.getByLabel("Machine " + (i + 1)).fill(op.machine);
+    await page.getByLabel("Operation SMV " + (i + 1)).fill(op.smv);
+  }
+  await button("Save bulletin draft").click();
+  await button("Approve bulletin").click();
+  await expect(page.getByText("Approved revision 1 · 2 stations", { exact: true })).toBeVisible();
   await button("Shifts").click();
   await page.getByLabel("Shift name").fill("Shift A");
   await page.getByLabel("Shift start (Dhaka)").fill(yesterday + "T16:00");
   await page.getByLabel("Shift end (Dhaka)").fill(today + "T00:00");
-  await page.getByLabel("Planned operators").fill("4");
   await page.getByLabel("Scheduled break start").fill(yesterday + "T20:00");
-  for (const [index, name, smv] of [[1, "Collar", "0.5"], [2, "Sleeve join", "1.5"]]) {
-    await button("Add station").click();
-    await page.getByLabel("Station " + index + " name").fill(String(name));
-    await page.getByLabel("Station " + index + " operators").fill("2");
-    await page.getByLabel("Station " + index + " SMV").fill(String(smv));
-  }
-  await page.getByLabel("SMV per piece").fill("2");
+  const collar = page.getByLabel("Collar operators", { exact: true });
+  const sleeve = page.getByLabel("Sleeve join operators", { exact: true });
+  const operator2 = { label: "MP-02 · Operator 2" };
+  const operator3 = { label: "MP-03 · Operator 3" };
+  const operator4 = { label: "MP-04 · Operator 4" };
+  const operator1 = { label: "MP-01 · Test operator" };
+  await collar.selectOption([operator1, operator2]);
+  await sleeve.selectOption([operator3, operator4]);
   await page.getByLabel("Target efficiency %").fill("80");
   await button("Save shift plan").click();
   await expect(page.getByText(/Target 448 pcs/)).toBeVisible();
   await expect(page.getByText("Capacity bottleneck · Sleeve join")).toBeVisible();
   await expect(page.getByText(/projected 96 pcs\/hour/)).toBeVisible();
   await button("Edit plan").click();
-  await expect(page.getByLabel("Station 2 name")).toHaveValue("Sleeve join");
-  await page.getByLabel("Station 1 operators").fill("1");
-  await page.getByLabel("Station 2 operators").fill("3");
+  await expect(sleeve.locator("option:checked")).toHaveCount(2);
+  await collar.selectOption([operator1]);
+  await sleeve.selectOption([operator2, operator3, operator4]);
   await button("Save shift plan").click();
   await expect(page.getByText(/Target 672 pcs/)).toBeVisible();
   await button("Edit plan").click();
-  await page.getByLabel("Station 1 operators").fill("2");
-  await page.getByLabel("Station 2 operators").fill("2");
+  await collar.selectOption([operator1, operator2]);
+  await sleeve.selectOption([operator3, operator4]);
   await button("Save shift plan").click();
   await expect(page.getByText(/Target 448 pcs/)).toBeVisible();
   await page.getByLabel("Downtime start (Dhaka)").fill(yesterday + "T17:00");
@@ -146,11 +182,23 @@ floorTest("PO-7801 shifts, bundle rework, production and payroll stay in sync", 
       await page.getByLabel("Inspection note").fill("Labels fixed");
       await button("Save QA reinspection").click();
     }
-    await page.getByRole("combobox", { name: "Operator", exact: true }).selectOption({ label: "MP-01 · Test operator" });
     if (stage === "Sewing") {
+      await expect(button("Record Sewing")).toBeDisabled();
+      await button("Release to stations").click();
+      await page.getByLabel("Station operator for Collar").selectOption(operator1);
+      await page.getByLabel("Station completion").fill(yesterday + "T17:32");
+      await button("Complete Collar").click();
+      await button("Shifts").click();
+      await expect(page.getByText("Largest station queue · Sleeve join · 100 pcs")).toBeVisible();
+      await button("Bundles").click();
+      await page.getByLabel("Station operator for Sleeve join").selectOption(operator3);
+      await page.getByLabel("Station completion").fill(yesterday + "T17:39");
+      await button("Complete Sleeve join").click();
+      await expect(page.getByText("All stations complete. Record Sewing output below.")).toBeVisible();
       await page.getByLabel("Production shift").selectOption({ index: 1 });
       await page.getByLabel("Completion time").fill(yesterday + "T17:40");
     }
+    await page.getByRole("combobox", { name: "Operator", exact: true }).selectOption(stage === "Sewing" ? operator3 : operator1);
     await page.getByLabel("Work minutes").fill(stage === "Sewing" ? "200" : "25");
     await button("Record " + stage).click();
     await expect(button("Record " + stage)).toHaveCount(0);
@@ -188,4 +236,9 @@ floorTest("PO-7801 shifts, bundle rework, production and payroll stay in sync", 
   for (const value of ["32", "100", "68", "Machine (Sleeve join)"]) {
     await expect(hour.getByRole("cell", { name: value, exact: true })).toBeVisible();
   }
+  await page.getByLabel("Report type").selectOption("Station WIP");
+  const sleeveRow = page.getByRole("row").filter({ has: page.getByRole("cell", { name: "SLV", exact: true }) });
+  await expect(sleeveRow.getByRole("cell", { name: "Capacity", exact: true })).toBeVisible();
+  await expect(sleeveRow.getByRole("cell", { name: "100", exact: true })).toBeVisible();
+  await expect(sleeveRow.getByRole("cell", { name: "0", exact: true }).first()).toBeVisible();
 });

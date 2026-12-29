@@ -4,10 +4,11 @@ from collections import Counter
 from datetime import datetime, timedelta
 from fractions import Fraction
 
+import industrial
 from domain import DHAKA
 
 
-def balance(plan, stops):
+def balance(plan, stops, skills=None):
     stations = plan.get("stations", [])
     efficiency = Fraction(plan["target_efficiency"]) / 100
     ideal = plan["operators"] * efficiency / Fraction(plan["smv"])
@@ -37,6 +38,13 @@ def balance(plan, stops):
         for donor, count in enumerate(operators):
             if donor == recipient or count < 2:
                 continue
+            eligible = [
+                worker
+                for worker in stations[donor].get("workers", [])
+                if industrial.qualified(skills or {}, worker, stations[recipient])
+            ]
+            if plan.get("bulletin") and not eligible:
+                continue
             after = max(
                 smv / (count + (i == recipient) - (i == donor))
                 for i, (smv, count) in enumerate(zip(smvs, operators, strict=True))
@@ -47,6 +55,7 @@ def balance(plan, stops):
                     "from": stations[donor]["name"],
                     "to": stations[recipient]["name"],
                     "pieces_per_hour": round(float(60 * efficiency / after), 2),
+                    **({"worker": eligible[0]} if eligible else {}),
                 }
     return capacity, {
         "stations": [
