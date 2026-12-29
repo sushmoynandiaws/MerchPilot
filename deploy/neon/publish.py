@@ -30,6 +30,7 @@ FILES = [
     "carrier",
     "merch",
     "lab",
+    "lab_content",
     "portal",
     "file_store",
     "ledger",

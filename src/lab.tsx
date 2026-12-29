@@ -2,9 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import "./lab.css";
 
-const endpoint = "/api/lab/tshirt";
+const endpoint = "/api/lab/";
 const storage = "merchpilot-lab/tshirt";
-const blank = { fabric: "", order_fabric: "", unit_cost: "", fob: "" };
 const hints = [
   "Net consumption হলো wastage যোগ করার আগের পরিমাণ। আগে সব fabric-এর unit kg/pc-এ আনো।",
   "kg/dozen হলে ১২ দিয়ে ভাগ করো, g/pc হলে ১,০০০ দিয়ে। Gross × rate দিয়ে BOM-এর প্রতিটি cost বের করে CM ও অন্য charges যোগ করো।",
@@ -15,35 +14,45 @@ type Fabric = { net: string; unit: string; waste: string; rate: string };
 type Trim = { net: string; rate: string };
 type Sheet = {
   quantity: string; body: Fabric; rib: Fabric; label: Trim; packaging: Trim;
-  cm: string; printing: string; overhead: string; seller_cost: string;
+  extras: Record<string, Trim>; cm: string; printing: string; overhead: string; seller_cost: string; setup: string;
   commission: string; margin: string; offer: string;
 };
-type Draft = { revision: string; sheet: Sheet; answers: typeof blank };
+type Activity = {
+  slug: string; kind: "case" | "drill" | "capstone"; title: string;
+  style: string; po: string; secondary: string; packaging: string; trims: Record<string, string>; prompt: string;
+  fields: { key: string; label: string; unit: string; places: number }[];
+};
+type Negotiation = { decision: string; basis: string; price: string; note: string };
+type Draft = { revision: string; variant: number; sheet: Sheet; answers: Record<string, string>; negotiation?: Negotiation };
 type Result = {
   correct: number;
   feedback: { key: string; label: string; answer: string; expected: string; correct: boolean; hint: string }[];
   materials: { name: string; unit: string; gross: string; required: string; unit_cost: string }[];
   quote: { unit_cost: string; minimum: string; FOB: string; unit_profit: string; offer_margin_pct: string };
+  negotiation?: {
+    decision: string; response: string; original_cost: string; proposed_cost: string; buyer_offer: string;
+    proposed_offer: string | null; proposal_margin: string | null; min_quote: string; score: number;
+    rubric: { label: string; earned: number; max: number }[];
+  };
 };
 
 const costs = [
   ["cm", "CM"], ["printing", "Print"], ["overhead", "Overhead"], ["seller_cost", "Seller-side cost"],
-  ["commission", "Commission"], ["margin", "Target margin"], ["offer", "Buyer offer"],
-] as const;
-const answers = [
-  ["fabric", "Body fabric", "kg/pc"], ["order_fabric", "Order body fabric", "kg"],
-  ["unit_cost", "Total unit cost", "USD/pc"], ["fob", "Target FOB", "USD/pc"],
+  ["setup", "One-time setup"], ["commission", "Commission"], ["margin", "Target margin"], ["offer", "Buyer offer"],
 ] as const;
 
-function savedDraft(starter: Draft): Draft {
+function draftKey(slug: string) {
+  return slug === "tshirt" ? storage : "merchpilot-lab/" + slug;
+}
+
+function savedDraft(slug: string): Draft | null {
   try {
-    const saved: Draft = JSON.parse(localStorage.getItem(storage) ?? "null");
-    if (saved?.revision === starter.revision && saved.sheet?.body && saved.sheet.rib &&
-        saved.sheet.label && saved.sheet.packaging && saved.answers) return saved;
+    const saved: Draft = JSON.parse(localStorage.getItem(draftKey(slug)) ?? "null");
+    if (saved?.sheet?.body && saved.sheet.rib && saved.sheet.label && saved.sheet.packaging && saved.answers) return saved;
   } catch {
     // Browser storage is optional for guest training.
   }
-  return starter;
+  return null;
 }
 
 function NumberField({ label, value, onChange, min = "0", max, step = "any", unit }: {
@@ -61,7 +70,23 @@ function NumberField({ label, value, onChange, min = "0", max, step = "any", uni
   </label>;
 }
 
+function drillFacts(info: Activity, sheet: Sheet): [string, string][] {
+  const body: [string, string] = ["Net body fabric", sheet.body.net + " " + sheet.body.unit];
+  const quantity: [string, string] = ["Order pieces", sheet.quantity];
+  const waste: [string, string] = ["Body waste", sheet.body.waste + "%"];
+  switch (info.fields[0].key) {
+    case "net_fabric": return [body];
+    case "fabric": return [body, waste];
+    case "order_fabric": return [body, waste, quantity];
+    case "trim_cost": return [["Buttons per piece", sheet.extras.buttons.net], ["USD per button", sheet.extras.buttons.rate]];
+    case "setup_cost": return [["Print setup USD", sheet.setup], quantity];
+    default: return [];
+  }
+}
+
 function Lab() {
+  const [catalog, setCatalog] = useState<Activity[]>([]);
+  const [active, setActive] = useState<Activity>();
   const [draft, setDraft] = useState<Draft>();
   const [starter, setStarter] = useState<Draft>();
   const [result, setResult] = useState<Result>();
@@ -70,25 +95,52 @@ function Lab() {
   const [busy, setBusy] = useState(false);
   const feedback = useRef<HTMLElement>(null);
 
-  async function load() {
+  async function load(info?: Activity, newVariant?: number) {
     setError("");
+    setBusy(true);
+    setResult(undefined);
+    setHint(0);
     try {
-      const response = await fetch(endpoint, { credentials: "omit" });
+      if (!info) {
+        const response = await fetch(endpoint + "catalog", { credentials: "omit" });
+        if (!response.ok) throw Error("Lab load করা যায়নি।");
+        const items: Activity[] = await response.json();
+        setCatalog(items);
+        const requested = new URLSearchParams(location.search).get("case");
+        info = items.find(item => item.slug === requested) ?? items[0];
+      }
+      const saved = newVariant === undefined ? savedDraft(info.slug) : null;
+      const variant = newVariant ?? (saved && Number.isInteger(saved.variant) && saved.variant >= 0 && saved.variant <= 19 ? saved.variant : 0);
+      const response = await fetch(endpoint + info.slug + "?variant=" + variant, { credentials: "omit" });
       if (!response.ok) throw Error("Practice load করা যায়নি। আবার চেষ্টা করো।");
       const data = await response.json();
-      const initial: Draft = { revision: data.revision, sheet: { ...data.sheet, quantity: String(data.sheet.quantity) }, answers: blank };
+      const initial: Draft = {
+        revision: data.revision, variant: data.variant, sheet: { ...data.sheet, quantity: String(data.sheet.quantity) },
+        answers: Object.fromEntries(info.fields.map(field => [field.key, ""])),
+        ...(info.kind === "capstone" ? { negotiation: { decision: "", basis: "", price: "", note: "" } } : {}),
+      };
+      setActive(info);
       setStarter(initial);
-      setDraft(savedDraft(initial));
+      setDraft(saved?.revision === initial.revision ? {
+        ...initial, sheet: info.kind === "case" ? { ...initial.sheet, ...saved.sheet } : initial.sheet,
+        answers: { ...initial.answers, ...saved.answers }, negotiation: saved.negotiation ?? initial.negotiation,
+      } : initial);
+      const url = new URL(location.href);
+      if (info.slug === "tshirt") url.searchParams.delete("case");
+      else url.searchParams.set("case", info.slug);
+      history.replaceState(null, "", url);
     } catch {
       setError("Practice load করা যায়নি। আবার চেষ্টা করো।");
+    } finally {
+      setBusy(false);
     }
   }
 
   useEffect(() => { void load(); }, []);
   useEffect(() => {
-    if (!draft) return;
-    try { localStorage.setItem(storage, JSON.stringify(draft)); } catch { /* A guest can still practice. */ }
-  }, [draft]);
+    if (!draft || !active) return;
+    try { localStorage.setItem(draftKey(active.slug), JSON.stringify(draft)); } catch { /* A guest can still practice. */ }
+  }, [active, draft]);
   useEffect(() => {
     if (result) feedback.current?.focus();
   }, [result]);
@@ -100,14 +152,19 @@ function Lab() {
   }
 
   async function request(action: "check" | "export") {
-    if (!draft || busy) return;
+    if (!draft || !active || busy) return;
     setBusy(true);
     setError("");
     try {
-      const response = await fetch(endpoint + "/" + action, {
+      const negotiation = draft.negotiation;
+      const response = await fetch(endpoint + active.slug + "/" + action, {
         method: "POST", credentials: "omit",
         headers: { "Content-Type": "application/json", "X-MerchPilot": "1" },
-        body: JSON.stringify({ ...draft, sheet: { ...draft.sheet, quantity: Number(draft.sheet.quantity) } }),
+        body: JSON.stringify({
+          ...draft, sheet: { ...draft.sheet, quantity: Number(draft.sheet.quantity) },
+          ...(negotiation ? { negotiation: { ...negotiation,
+            price: ["counteroffer", "revise"].includes(negotiation.decision) ? negotiation.price : null } } : {}),
+        }),
       });
       if (!response.ok) {
         const problem = await response.json().catch(() => null);
@@ -119,7 +176,8 @@ function Lab() {
         const url = URL.createObjectURL(await response.blob());
         const link = document.createElement("a");
         link.href = url;
-        link.download = "MerchPilot-Lab-Tshirt-Costing.xlsx";
+        link.download = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") ?? "")?.[1] ??
+          "MerchPilot-Lab-Costing.xlsx";
         link.click();
         window.setTimeout(() => URL.revokeObjectURL(url), 1500);
       }
@@ -131,6 +189,9 @@ function Lab() {
   }
 
   const sheet = draft?.sheet;
+  const facts = active?.kind === "drill" && sheet ? drillFacts(active, sheet) : [];
+  const proposal = draft?.negotiation;
+  const proposalPrice = proposal && ["counteroffer", "revise"].includes(proposal.decision);
   const updateSheet = (change: Partial<Sheet>) => {
     if (sheet) update({ sheet: { ...sheet, ...change } });
   };
@@ -141,6 +202,7 @@ function Lab() {
       <div className="lab-wrap lab-nav">
         <a href="/lab/" className="lab-mark"><img src="/mark.svg" alt="" width="32" height="32" /> MerchPilot Lab</a>
         <nav aria-label="Lab navigation">
+          <a href="#cases">Cases &amp; drills</a>
           <a href="#lesson">Lesson</a>
           <a href="#practice">Practice</a>
           <a href="/about/">MerchPilot</a>
@@ -151,21 +213,40 @@ function Lab() {
       <section className="lab-hero" aria-labelledby="lab-title">
         <div>
           <p className="lab-context">Garments Costing</p>
-          <h1 id="lab-title">T-shirt costing<br /><span>হাতে-কলমে শেখো।</span></h1>
+          <h1 id="lab-title">{active?.kind === "case" ? active.title + " costing" : active?.title ?? "T-shirt costing"}<br /><span>হাতে-কলমে শেখো।</span></h1>
           <p>একটি buyer brief থেকে fabric consumption, BOM আর FOB হিসাব করো। নিজের উত্তর মিলিয়ে Excel sheet নিয়ে যাও।</p>
           <a className="lab-primary" href="#practice">Start practice</a>
         </div>
         <aside aria-labelledby="brief-title">
           <h2 id="brief-title">Buyer brief</h2>
           <dl>
-            <div><dt>Practice PO</dt><dd>LAB-PO-7801</dd></div>
-            <div><dt>Style</dt><dd>Basic crew-neck T-shirt</dd></div>
-            <div><dt>Order</dt><dd>1,200 pcs</dd></div>
+            <div><dt>Practice PO</dt><dd>{active?.po ?? "LAB-PO-7801"}</dd></div>
+            <div><dt>Style</dt><dd>{active?.style ?? "Basic crew-neck T-shirt"}</dd></div>
+            <div><dt>Order</dt><dd>{format(starter?.sheet.quantity ?? "1200")} pcs</dd></div>
             <div><dt>Terms</dt><dd>FOB Chattogram · USD</dd></div>
           </dl>
           <p>এটি একটি কাল্পনিক অর্ডার। Draft এই browser-এ থাকে।</p>
         </aside>
       </section>
+
+      {!!catalog.length && <section id="cases" className="lab-catalog" aria-labelledby="catalog-title">
+        <h2 id="catalog-title">Cases &amp; drills</h2>
+        <div className="lab-picker" aria-label="Costing cases">
+          {catalog.filter(item => item.kind !== "drill").map(item => (
+            <button type="button" key={item.slug} aria-pressed={item.slug === active?.slug}
+              disabled={busy} onClick={() => { void load(item); location.hash = "practice"; }}>{item.title}</button>
+          ))}
+        </div>
+        <details open>
+          <summary>৯টি short drill</summary>
+          <div className="lab-picker" aria-label="Short drills">
+            {catalog.filter(item => item.kind === "drill").map(item => (
+              <button type="button" key={item.slug} aria-pressed={item.slug === active?.slug}
+                disabled={busy} onClick={() => { void load(item); location.hash = "practice"; }}>{item.title}</button>
+            ))}
+          </div>
+        </details>
+      </section>}
 
       <section className="lab-lesson" id="lesson" aria-labelledby="lesson-title">
         <h2 id="lesson-title">হিসাবের তিন ধাপ</h2>
@@ -173,6 +254,9 @@ function Lab() {
           <article><h3>এককে মিল আনো</h3><p>Fabric rate যদি USD/kg হয়, net consumption-কে kg/pc-এ আনো। তারপর net-এর ওপর waste একবার যোগ করো।</p></article>
           <article><h3>প্রতি পিসের খরচ বের করো</h3><p>Gross consumption × rate দিয়ে প্রতিটি BOM row-এর cost বের করো। তারপর CM, print, overhead ও seller-side cost যোগ করো।</p></article>
           <article><h3>FOB quote হিসাব করো</h3><p>FOB = unit cost ÷ (1 − commission − margin)। Commission ও margin দুটোই এখানে selling price-এর শতাংশ।</p></article>
+          <article><h3>Tech pack থেকে BOM</h3><p>Main fabric, rib, trims ও packing আলাদা row-এ বসাও। Polo-তে button আর Hoodie-তে zipper বাদ গেলে unit cost কম দেখাবে।</p></article>
+          <article><h3>Setup আর CM আলাদা রাখো</h3><p>CM প্রতি পিসের processing cost। এককালীন setup-কে order quantity দিয়ে ভাগ করো। CM-এর rate-এ overhead আছে কি না দেখে বাড়তি overhead বসাও।</p></article>
+          <article><h3>Buyer quote revise করো</h3><p>Buyer দাম বা quantity কমালে margin ও supplier MOQ যাচাই করো। Scope বদলানোর আগে buyer-এর approval লাগবে।</p></article>
         </div>
         <details className="lab-example">
           <summary>Worked example</summary>
@@ -183,18 +267,32 @@ function Lab() {
 
       <section id="practice" aria-labelledby="practice-title" className="lab-practice">
         <div className="lab-section-heading">
-          <div><h2 id="practice-title">Practice sheet</h2><p>Case-এর দেওয়া inputs দিয়ে শুরু করো। পরে rate, wastage বা order quantity বদলে আবার হিসাব করো।</p></div>
-          {starter && <button type="button" disabled={busy} onClick={() => { update(starter); setHint(0); }}>Reset practice</button>}
+          <div><h2 id="practice-title">{active ? active.title + " practice" : "Practice sheet"}</h2>
+            <p>{active?.prompt ?? "Case-এর দেওয়া inputs দিয়ে শুরু করো।"}</p>
+            {draft && <p>Practice set {draft.variant + 1} / 20</p>}
+          </div>
+          {starter && active && <div className="lab-actions lab-practice-actions">
+            <button type="button" disabled={busy} onClick={() => { update(starter); setHint(0); }}>Reset practice</button>
+            <button type="button" disabled={busy} onClick={() => void load(active, (starter.variant + 1) % 20)}>Retry with new numbers</button>
+          </div>}
         </div>
         {error && <p className="lab-error" role="alert">{error}</p>}
         {!sheet && (error ? <button type="button" onClick={() => void load()}>Try loading again</button> : <p role="status">Practice loading…</p>)}
-        {sheet && draft && <form onSubmit={(event: FormEvent<HTMLFormElement>) => { event.preventDefault(); void request("check"); }}>
-          <fieldset className="lab-fields" disabled={busy}>
+        {sheet && draft && active && <form onSubmit={(event: FormEvent<HTMLFormElement>) => { event.preventDefault(); void request("check"); }}>
+          {active.kind === "capstone" && <p className="lab-buyer-note">
+            Buyer target <strong>USD {sheet.offer}/pc</strong>। Buyer {Number(sheet.quantity) - 200} পিসে নামাতে চায়।
+            Supplier MOQ {Number(sheet.quantity) - 100} পিস। বর্তমান sheet {sheet.quantity} পিস ধরে।
+            Revised scope-এ print ও print setup বাদ দিতে হলে buyer approval লাগবে।
+          </p>}
+          {facts.length > 0 ? <dl className="lab-facts">
+            {facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+          </dl> : <>
+          <fieldset className="lab-fields" disabled={busy || active.kind !== "case"}>
             <legend>BOM ও order inputs</legend>
             <NumberField label="Order quantity" value={sheet.quantity} min="1" max="10000000" step="1"
               unit="pcs" onChange={quantity => updateSheet({ quantity })} />
             <div className="lab-materials">
-              {([["body", "Body fabric"], ["rib", "Collar rib"]] as const).map(([key, name]) => (
+              {([["body", "Body fabric"], ["rib", active.secondary]] as const).map(([key, name]) => (
                 <div key={key} className="lab-material">
                   <h3>{name}</h3>
                   <NumberField label={name + " net"} value={sheet[key].net} min="0.000001" max="10000"
@@ -210,7 +308,7 @@ function Lab() {
                     onChange={rate => updateSheet({ [key]: { ...sheet[key], rate } })} />
                 </div>
               ))}
-              {([["label", "Labels"], ["packaging", "Polybag"]] as const).map(([key, name]) => (
+              {([["label", "Labels"], ["packaging", active.packaging]] as const).map(([key, name]) => (
                 <div key={key} className="lab-material">
                   <h3>{name}</h3>
                   <NumberField label={name + " net"} unit="pcs/pc" value={sheet[key].net} min="0.000001" max="10000"
@@ -219,25 +317,63 @@ function Lab() {
                     onChange={rate => updateSheet({ [key]: { ...sheet[key], rate } })} />
                 </div>
               ))}
+              {Object.entries(active.trims).map(([key, name]) => (
+                <div key={key} className="lab-material">
+                  <h3>{name}</h3>
+                  <NumberField label={name + " net"} unit="pcs/pc" value={sheet.extras[key].net} min="0.000001" max="10000"
+                    onChange={net => updateSheet({ extras: { ...sheet.extras, [key]: { ...sheet.extras[key], net } } })} />
+                  <NumberField label={name + " rate"} unit="USD/pc" value={sheet.extras[key].rate} min="0.000001" max="10000"
+                    onChange={rate => updateSheet({ extras: { ...sheet.extras, [key]: { ...sheet.extras[key], rate } } })} />
+                </div>
+              ))}
             </div>
           </fieldset>
-          <fieldset className="lab-fields" disabled={busy}>
+          <fieldset className="lab-fields" disabled={busy || active.kind !== "case"}>
             <legend>Processing ও quote inputs</legend>
             <div className="lab-grid">
               {costs.map(([key, label]) => {
                 const percent = key === "commission" || key === "margin";
-                return <NumberField key={key} label={label} value={sheet[key]} unit={percent ? "%" : "USD/pc"}
+                return <NumberField key={key} label={label} value={sheet[key]} unit={percent ? "%" : key === "setup" ? "USD/order" : "USD/pc"}
                   min={key === "offer" ? "0.000001" : "0"} max={percent ? "100" : key === "offer" ? "10000" : undefined}
                   onChange={value => updateSheet({ [key]: value })} />;
               })}
             </div>
           </fieldset>
+          </>}
+          {proposal && <fieldset className="lab-fields" disabled={busy}>
+            <legend>Negotiation decision</legend>
+            <div className="lab-grid">
+              <label className="lab-field">Decision
+                <select required value={proposal.decision} onChange={event => update({ negotiation: { ...proposal, decision: event.target.value } })}>
+                  <option value="">Choose a response</option>
+                  <option value="accept">Accept buyer target</option>
+                  <option value="counteroffer">Counteroffer</option>
+                  <option value="revise">Revise scope</option>
+                  <option value="clarify">Ask for clarification</option>
+                </select>
+              </label>
+              <label className="lab-field">Primary reason
+                <select required value={proposal.basis} onChange={event => update({ negotiation: { ...proposal, basis: event.target.value } })}>
+                  <option value="">Choose a reason</option>
+                  <option value="margin">Target margin</option>
+                  <option value="spec">Print scope and approval</option>
+                  <option value="quantity">Order quantity and supplier MOQ</option>
+                </select>
+              </label>
+              {proposalPrice && <NumberField label="Proposed price" unit="USD/pc" min=".01" max="10000"
+                step=".01" value={proposal.price} onChange={price => update({ negotiation: { ...proposal, price } })} />}
+            </div>
+            <label className="lab-field lab-rationale">Buyer reply draft
+              <textarea required maxLength={240} rows={3} value={proposal.note}
+                onChange={event => update({ negotiation: { ...proposal, note: event.target.value } })} />
+            </label>
+          </fieldset>}
           <fieldset className="lab-fields" disabled={busy}>
             <legend>তোমার হিসাব</legend>
             <p>প্রতি পিসের উত্তর ৪ দশমিক পর্যন্ত, আর পুরো অর্ডারের fabric kg ২ দশমিক পর্যন্ত দাও।</p>
             <div className="lab-grid">
-              {answers.map(([key, label, unit]) => <NumberField key={key} label={label + " answer"}
-                value={draft.answers[key]} unit={unit} onChange={value => update({ answers: { ...draft.answers, [key]: value } })} />)}
+              {active.fields.map(({ key, label, unit }) => <NumberField key={key} label={label + " answer"}
+                value={draft.answers[key] ?? ""} unit={unit} onChange={value => update({ answers: { ...draft.answers, [key]: value } })} />)}
             </div>
             <div className="lab-actions">
               <button className="lab-primary" type="submit">{busy ? "Checking…" : "Check my sheet"}</button>
@@ -259,6 +395,7 @@ function Lab() {
             <p>তোমার উত্তর {row.answer} · সঠিক হিসাব {row.expected}</p>
             {!row.correct && <p>{row.hint}</p>}
           </li>)}</ul>
+          {active?.kind !== "drill" && <>
           <h3>Calculated BOM</h3>
           <div className="lab-scroll"><table>
             <thead><tr><th>Material</th><th>Gross per pc</th><th>Order requirement</th><th>USD/pc</th></tr></thead>
@@ -275,6 +412,24 @@ function Lab() {
           </div>
           {Number(result.quote.offer_margin_pct) < Number(sheet?.margin) &&
             <p>Buyer offer-এ target margin পাওয়া যাচ্ছে না। Cost assumptions যাচাই করে quote revise করো।</p>}
+          </>}
+          {result.negotiation && <div className="lab-negotiation">
+            <h3>Negotiation feedback</h3>
+            <p><strong>{result.negotiation.decision}</strong> · {result.negotiation.score}/100</p>
+            <p>{result.negotiation.response}</p>
+            <div className="lab-scroll"><table>
+              <thead><tr><th>Measure</th><th>Buyer scenario</th><th>Your proposal</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">Unit cost · USD</th><td>{result.negotiation.original_cost}</td><td>{result.negotiation.proposed_cost}</td></tr>
+                <tr><th scope="row">Offer · USD/pc</th><td>{result.negotiation.buyer_offer}</td><td>{result.negotiation.proposed_offer ?? "Pending clarification"}</td></tr>
+                <tr><th scope="row">Margin %</th><td>{result.quote.offer_margin_pct}%</td><td>{result.negotiation.proposal_margin === null ? "Pending" : result.negotiation.proposal_margin + "%"}</td></tr>
+              </tbody>
+            </table></div>
+            <p>এই scope-এ target margin রাখতে কমপক্ষে USD {result.negotiation.min_quote}/pc দরকার।</p>
+            <details><summary>Practice rubric</summary><ul>
+              {result.negotiation.rubric.map(row => <li key={row.label}>{row.label} · {row.earned}/{row.max}</li>)}
+            </ul></details>
+          </div>}
         </section>}
       </section>
     </main>
