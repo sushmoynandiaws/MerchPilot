@@ -3,6 +3,7 @@ from uuid import UUID, uuid4
 
 from domain import today
 from floor_sync import temporary_code
+from test_automation import creds, protect
 from test_erp import sign
 from test_floor import post, prepare
 
@@ -121,7 +122,7 @@ def test_supervisor_can_apply_a_conflict_once_against_reviewed_bundle_state(clie
     first = {
         "data": {"kind": "Split bundle", "barcode": barcode, "moving_pieces": 60,
                  "hold_remainder": True, "note": "Isolate defects"},
-        "sync": {"request": str(uuid4()), "login": "reviewer", "temporary_labels": True,
+        "sync": {"request": str(uuid4()), "login": "qa-review", "temporary_labels": True,
                  "basis": {barcode: {"event": 0}}},
     }
     sign(c, "manager")
@@ -129,6 +130,18 @@ def test_supervisor_can_apply_a_conflict_once_against_reviewed_bundle_state(clie
                   hourly=75, overtime_hourly=150)["id"]
     sign(c, "reviewer")
     cutting = post(c, "Scan output", barcode=barcode, stage="Cutting", worker=worker, minutes=20)
+    protect(c)
+    password = "test-staff-review-password"
+    for login, department in (("qa-review", "QA"), ("reporting-review", "Reporting")):
+        added = c.post("/api/staff", json={"login": login, "name": department + " review",
+                       "department": department, "buyers": [], "password": password})
+        assert added.is_success, added.text
+
+    def login_as(login, secret=password):
+        signed = c.post("/api/login", json={"role": login, "password": secret})
+        assert signed.is_success, signed.text
+
+    login_as("qa-review")
     endpoint = "/api/factory-floor"
     queue = endpoint + "/sync-review"
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -139,12 +152,12 @@ def test_supervisor_can_apply_a_conflict_once_against_reviewed_bundle_state(clie
     path = f"{queue}/{ident}"
     decision = {"action": "Apply pending action", "note": "Confirmed after cutting",
                 "events": {barcode: cutting["id"]}}
-    sign(c, "assistant")
+    login_as("reporting-review")
     assert c.get(queue, params={"order": 1}).status_code == 403
     assert c.post(path, json=decision).status_code == 403
-    sign(c, "manager")
+    login_as("manager", creds["manager"])
     assert c.post(path, json=decision).status_code == 403
-    sign(c, "reviewer")
+    login_as("qa-review")
     conflicts = c.get(queue, params={"order": 1}).json()["conflicts"]
     assert [row["id"] for row in conflicts] == [ident]
     assert conflicts[0]["bundles"][barcode]["event"]["id"] == cutting["id"]
