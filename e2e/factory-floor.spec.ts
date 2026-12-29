@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 const floorTest = test.extend({ baseURL: "http://127.0.0.1:8136" });
 
-floorTest("PO-7801 bulletin, qualifications, station WIP, output and payroll stay in sync", async ({ page }) => {
+floorTest("PO-7801 split labels, QC hold, station WIP and production stay in sync", async ({ page }) => {
   test.setTimeout(60000);
   const login = async (role: string) => {
     const response = await page.request.post("/api/login", {
@@ -185,9 +185,45 @@ floorTest("PO-7801 bulletin, qualifications, station WIP, output and payroll sta
     if (stage === "Sewing") {
       await expect(button("Record Sewing")).toBeDisabled();
       await button("Release to stations").click();
+      await page.getByText("Split bundle", { exact: true }).click();
+      await page.getByLabel("Pieces to move").fill("60");
+      await page.getByLabel("Split reason").fill("Forty pieces need inspection");
+      await button("Create split labels").click();
+      await expect(page.getByRole("status").filter({ hasText: "New bundle labels" })).toBeVisible();
+      const moving = await page.getByRole("row").filter({
+        has: page.getByRole("cell", { name: "60", exact: true }),
+      }).getByRole("button", { name: /^MPB-/ }).innerText();
+      const held = await page.getByRole("row").filter({
+        has: page.getByRole("cell", { name: "QC hold", exact: true }),
+      }).getByRole("button", { name: /^MPB-/ }).innerText();
+      await button("Focus scanner").click();
+      await scan.fill(barcode);
+      await scan.press("Enter");
+      await expect(page.getByText("Barcode replaced. Open the current labels.")).toBeVisible();
+      await button("Open " + moving).click();
       await page.getByLabel("Station operator for Collar").selectOption(operator1);
       await page.getByLabel("Station completion").fill(yesterday + "T17:32");
       await button("Complete Collar").click();
+      await button("Shifts").click();
+      await expect(page.getByText(/Largest station queue.*Sleeve join.*60 pcs/)).toBeVisible();
+      const collarRow = page.getByRole("row").filter({
+        has: page.getByRole("rowheader", { name: "Collar", exact: true }),
+      });
+      await expect(collarRow.getByRole("cell", { name: "40", exact: true })).toHaveCount(2);
+      await button("Bundles").click();
+      await button(held).click();
+      await expect(button("Complete Collar")).toBeDisabled();
+      await page.getByLabel("QC result").selectOption("Pass");
+      await page.getByLabel("Inspection note").fill("QA cleared the forty");
+      await button("Save partial bundle QC").click();
+      await page.getByLabel("Station operator for Collar").selectOption(operator1);
+      await page.getByLabel("Station completion").fill(yesterday + "T17:33");
+      await button("Complete Collar").click();
+      await page.getByText("Merge bundles", { exact: true }).click();
+      await page.getByLabel("Bundle to merge").selectOption(moving);
+      await page.getByLabel("Merge reason").fill("Both cleared Collar");
+      await button("Create merged label").click();
+      await expect(page.getByRole("status").filter({ hasText: "New bundle labels" })).toContainText("100 pcs");
       await button("Shifts").click();
       await expect(page.getByText("Largest station queue · Sleeve join · 100 pcs")).toBeVisible();
       await button("Bundles").click();

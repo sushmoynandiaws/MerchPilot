@@ -13,6 +13,7 @@ from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen.canvas import Canvas
 from sqlalchemy import JSON, Column, Index, Integer, String, Table, select
 
+import bundle_flow
 import industrial
 import ledger
 import shift_ops
@@ -144,7 +145,9 @@ class Write(Model):
         | shift_ops.Repair
         | industrial.Bulletin
         | industrial.Skill
-        | industrial.Move,
+        | industrial.Move
+        | bundle_flow.Split
+        | bundle_flow.Merge,
         Field(discriminator="kind"),
     ]
 
@@ -225,9 +228,17 @@ def can_pay(user):
 
 
 def bundle_state(bundle, events):
-    done = {row["stage"] for row in events if row["result"] == "Pass"}
-    qc = next((row for row in reversed(events) if row["stage"] == "Bundle QC"), {})
+    done = set(bundle.get("done", []))
+    done.update(row["stage"] for row in events if row["result"] == "Pass" and row["stage"] in STEPS)
+    qc = next((row for row in reversed(events) if row["stage"] in ("Bundle QC", "Partial QC")), {})
     next_step = next((step for step in STEPS if step not in done), "")
+    sewing = next((row for row in events if row["stage"] == "Sewing"), {})
+    superseded = next((row["superseded_by"] for row in reversed(events) if "superseded_by" in row), [])
+    last = max(
+        (row["completed_at"] for row in events if row.get("completed_at")),
+        default=None,
+    )
+    last = max(filter(None, (last, bundle.get("last_completion"))), default=None)
     return dict(
         bundle,
         barcode=f"MPB-{bundle['id']}",
@@ -236,6 +247,11 @@ def bundle_state(bundle, events):
         events=events,
         qc_hold=qc.get("result") == "Hold",
         qc_revision=qc.get("id"),
+        partial_hold=qc.get("stage") == "Partial QC" and qc.get("result") == "Hold",
+        superseded_by=superseded,
+        done=[step for step in STEPS if step in done],
+        last_completion=last,
+        sewing_shift=sewing.get("shift", bundle.get("sewing_shift")),
         rework=shift_ops.rework_state(events),
     )
 
@@ -331,13 +347,18 @@ def save(c, user, data):
         job = get(c, "Allocation", data.allocation)
         _, item, _ = subject(c, user, job["order"], job["line"])
         require(not item["productionHold"], item["productionHold"])
-        allocated = sum(row["quantity"] for row in history(c, "Bundle", job["id"]))
+        # Successor labels redistribute pieces already charged to this allocation.
+        allocated = sum(row["quantity"] for row in history(c, "Bundle", job["id"]) if not row.get("parents"))
         require(
             allocated + data.quantity <= job["quantity"],
             "Bundle exceeds the allocated pieces",
         )
         traceability.check_bundle(c, job, data.quantity, data.lay)
         return append(c, user, "Bundle", job["id"], body)
+
+    if isinstance(data, (bundle_flow.Split, bundle_flow.Merge)):
+        bundle, job, _, _ = bundle_context(c, user, int(data.barcode[4:]))
+        return bundle_flow.save(c, user, data, bundle, job)
 
     if isinstance(data, (Scan, Check, shift_ops.OpenRework, shift_ops.Repair, industrial.Move)):
         qa = isinstance(data, (Check, shift_ops.OpenRework))
@@ -348,6 +369,7 @@ def save(c, user, data):
         )
         job = get(c, "Allocation", bundle["allocation"])
         po, item, factory = subject(c, user, job["order"], job["line"])
+        require(not bundle["superseded_by"], "This barcode has been replaced. Scan a successor barcode")
         if isinstance(data, industrial.Move):
             return industrial.save_move(c, user, data, bundle, job, item)
         if isinstance(data, (shift_ops.OpenRework, shift_ops.Repair)):
@@ -365,19 +387,21 @@ def save(c, user, data):
                 body["completed_at"] = completed.isoformat(timespec="minutes")
             extra = industrial.finalize(c, plan, bundle["route"], data.worker, completed)
             if completed is not None:
-                require(not any(
-                    event.get("completed_at") and datetime.fromisoformat(event["completed_at"]) > completed
-                    for event in bundle["events"]
-                ), "Completion time cannot precede an already recorded operation")
+                require(not bundle["last_completion"] or datetime.fromisoformat(bundle["last_completion"]) <= completed,
+                        "Completion time cannot precede an already recorded operation")
         else:
-            require(bundle["next"] not in ("Cutting", "Sewing") and (
+            require(bundle["partial_hold"] or (bundle["next"] not in ("Cutting", "Sewing") and (
                 bundle["next"] == stage or bundle["qc_hold"] or data.result == "Hold"
-            ), "Record sewing before QC and reopen only when needed")
+            )), "Record sewing before bundle QC")
+            if bundle["partial_hold"]:
+                stage = "Partial QC"
             ticket = bundle["rework"]
             if ticket and ticket["status"] != "Cleared":
                 require(ticket["status"] == "Awaiting QA", "Complete the rework before QA reinspection")
                 extra = {"rework": ticket["id"], "rework_action": data.result,
                           "rework_shift": ticket["rework_shift"], "pieces": ticket["pieces"]}
+            if bundle["route"]:
+                extra.update(industrial.route_fields(bundle["route"], bundle["next"], "Carried", data.result == "Hold"))
         if bundle.get("lay") and (isinstance(data, Scan) or data.result == "Pass"):
             lay = get(c, "Cutting lay", bundle["lay"])
             require(not traceability.held_rolls(lay, traceability.roll_quality(c)),
@@ -737,7 +761,7 @@ def view(c, user, order, line, month):
 
 
 def bundle_context(c, user, ident):
-    bundle = get(c, "Bundle", ident)
+    bundle = bundle_state(get(c, "Bundle", ident), history(c, "Bundle event", ident))
     job = get(c, "Allocation", bundle["allocation"])
     po, _, factory = subject(c, user, job["order"], job["line"])
     return bundle, job, po, factory
@@ -745,6 +769,7 @@ def bundle_context(c, user, ident):
 
 def label(c, user, ident, stock):
     bundle, job, po, factory = bundle_context(c, user, ident)
+    require(not bundle["superseded_by"], "Print the successor barcode for this bundle")
     lay = get(c, "Cutting lay", bundle["lay"]) if bundle.get("lay") else None
     barcode = f"MPB-{ident}"
     buffer = BytesIO()
@@ -770,7 +795,7 @@ def label(c, user, ident, stock):
                    lquiet=10 * module, rquiet=10 * module)
     code.drawOn(pdf, (width - code.width) / 2, 17)
     pdf.setFont("Helvetica", 8)
-    pdf.drawCentredString(width / 2, 7, barcode)
+    pdf.drawCentredString(width / 2, 7, barcode + (" / QC HOLD" if bundle["qc_hold"] else ""))
     pdf.showPage()
     pdf.save()
     return barcode, buffer.getvalue()

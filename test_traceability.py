@@ -165,6 +165,10 @@ def test_po_7801_roll_recall_carton_release_and_dispatch(client):
     post(c, "Create bundle", 422, allocation=job, quantity=101, lay=lay_a)
     a = post(c, "Create bundle", allocation=job, quantity=100, lay=lay_a)["id"]
     b = post(c, "Create bundle", allocation=job, quantity=200, lay=lay_b)["id"]
+    one, two = post(c, "Split bundle", barcode=f"MPB-{a}", moving_pieces=60, note="Trace split")["replacements"]
+    post(c, "Merge bundles", 422, barcode=one["barcode"], other=f"MPB-{b}", note="Different shade lot")
+    post(c, "Create bundle", 422, allocation=job, quantity=1, lay=lay_a)
+    a = post(c, "Merge bundles", barcode=one["barcode"], other=two["barcode"], note="Same lay")["replacements"][0]["id"]
     change(c, "production", 422, stage="Cutting", count=100)
     for bundle in (a, b):
         barcode = f"MPB-{bundle}"
