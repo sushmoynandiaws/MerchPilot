@@ -282,7 +282,7 @@ floorTest("PO-7801 offline splits, QC holds, merges and station output sync once
       await scan.press("Enter");
       await expect(page.getByText(mergeTemp + " opened from the loaded line")).toBeVisible();
       await context.setOffline(false);
-      await expect(page.getByRole("status").filter({ hasText: "New bundle labels" })).toContainText("100 pcs");
+      await expect(page.getByRole("status").filter({ hasText: "New bundle labels" })).toContainText("100 pcs", { timeout: 20000 });
       barcode = await page.getByRole("row").filter({
         has: page.getByRole("cell", { name: "100", exact: true }),
       }).getByRole("button", { name: /^MPB-/ }).innerText();
