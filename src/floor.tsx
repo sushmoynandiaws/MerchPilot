@@ -5,6 +5,7 @@ import { productionStages, ShiftPlanning } from "./shift-ops";
 import { OperationRegister, SkillMatrix, StationHandoff } from "./industrial";
 import { offlineKinds, projectBundles, useFloorSync } from "./floor-sync";
 import { printTemporaryLabel } from "./temporary-label";
+import { FloorSyncReview } from "./floor-sync-review";
 
 const number = (form: FormData, key: string) => Number(form.get(key));
 const text = (form: FormData, key: string) => String(form.get(key) ?? "");
@@ -46,6 +47,11 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
       if (barcode === entry.data.barcode || barcode === entry.data.other) setBarcode(result.replacements[0].barcode);
       inform("New bundle labels: " + result.replacements.map((row: Values) => row.barcode + " (" + row.quantity +
         " pcs" + (row.qc_hold ? ", QC hold" : "") + ")").join(", "));
+    } else if (result.sync_discarded) {
+      inform("Supervisor kept the recorded state for conflict #" + result.id);
+      setBarcode(previous => state.allocations.some((job: Values) => job.bundles.some(
+        (bundle: Values) => bundle.barcode === previous || bundle.temporary_barcode === previous,
+      )) ? previous : "");
     } else inform(results.length === 1 ? result.kind + " saved" : results.length + " floor operations synced");
     updates?.postMessage("refresh");
     await reload();
@@ -180,6 +186,7 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
   return <div className="stack merch">
     <div className="row wrap-row">
       {["Bundles", "Shifts", "Bulletins", "Skill matrix", "Traceability", "Productivity", ...(access.hr ? ["Attendance"] : []),
+        ...(access.sync_review ? ["Offline Sync Review Queue"] : []),
         ...(access.manager || access.finance ? ["Payroll"] : [])].map(name =>
         <button key={name} className={panel === name ? "primary" : ""} onClick={() => setPanel(name)}>{name}</button>
       )}
@@ -195,12 +202,13 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
       <ul>{sync.queue.map(entry => <li key={entry.key}>
         {entry.data.kind} / {Object.keys(entry.sync.basis).join(" + ")}
         {entry.error && <><p role="alert">{entry.error}</p>
-          <button type="button" onClick={() => sync.discard(entry)}>Discard rejected operation</button></>}
+          {entry.conflict ? <small>Review #{entry.conflict}</small> :
+            <button type="button" onClick={() => sync.discard(entry)}>Discard rejected operation</button>}</>}
       </li>)}</ul>
       {sync.queue.length > 0 && <div><button type="button" onClick={() => void sync.flush()}>Sync now</button></div>}
     </section>}
     {error && <p role="alert">{error}</p>}
-    {["Bundles", "Shifts", "Bulletins", "Skill matrix", "Traceability", "Productivity"].includes(panel) &&
+    {["Bundles", "Shifts", "Bulletins", "Skill matrix", "Traceability", "Productivity", "Offline Sync Review Queue"].includes(panel) &&
       <label>Factory order line
         <select value={key} disabled={busy || sync.offline} onChange={event => {
           setData(undefined); setBarcode(""); setScanText(""); fail(""); select(event.target.value);
@@ -212,10 +220,17 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
         </select>
       </label>
     }
-    {!["Bundles", "Traceability", "Bulletins", "Skill matrix"].includes(panel) && <label>Reporting month
+    {!["Bundles", "Traceability", "Bulletins", "Skill matrix", "Offline Sync Review Queue"].includes(panel) && <label>Reporting month
       <input type="month" value={month} max={panel === "Shifts" ? undefined : d.today.slice(0, 7)}
         onChange={event => { if (event.target.value) setMonth(event.target.value); }} />
     </label>}
+    {panel === "Offline Sync Review Queue" && access.sync_review && (ref ?
+      <FloorSyncReview key={key} order={ref.po.id} line={ref.i} offline={sync.offline} operator={operator}
+        revision={revision + "/" + d.revision} onDecision={async () => {
+          void sync.flush();
+          setData(await api(route));
+          await reload();
+        }} /> : <p>Select a factory order line to review its offline conflicts.</p>)}
     {panel === "Traceability" && <>
       {ref && <CuttingLays key={key} order={ref.po.id} line={ref.i}
         sizes={Object.keys(ref.line.confirmed.sizes || {})} records={lays}

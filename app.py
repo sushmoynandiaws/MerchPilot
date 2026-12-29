@@ -1339,10 +1339,26 @@ def factory_floor_read(order: int = 0, line: int = 0, month: date | None = None,
 @app.post("/api/factory-floor")
 def factory_floor_write(body: floor.Write, request: Request, user=current_user):
     with db.workspace_engine().begin() as c:
-        saved, replay = floor_sync.submit(c, user, body)
+        saved, replay, conflict = floor_sync.submit(c, user, body)
         if not replay:
-            request.state.event = f"Factory floor / {saved['kind']} / #{saved['id']}"
-        return saved
+            kind, ident = ("Offline conflict", saved["conflict_id"]) if conflict else (saved["kind"], saved["id"])
+            request.state.event = f"Factory floor / {kind} / #{ident}"
+    return JSONResponse(saved, status_code=409) if conflict else saved
+
+
+@app.get("/api/factory-floor/sync-review")
+def factory_floor_conflicts(order: int, line: int = 0, user=current_user):
+    require(order > 0 and line >= 0, "Choose an order line")
+    with db.workspace_engine().connect() as c:
+        return {"conflicts": floor_sync.list_conflicts(c, user, order, line)}
+
+
+@app.post("/api/factory-floor/sync-review/{ident}")
+def factory_floor_decision(ident: int, body: floor_sync.Decision, request: Request, user=current_user):
+    with db.workspace_engine().begin() as c:
+        result = floor_sync.decide(c, user, ident, body)
+        request.state.event = f"Factory floor / {body.action} / conflict #{ident}"
+        return result
 
 
 @app.get("/api/factory-floor/bundles/{barcode}")

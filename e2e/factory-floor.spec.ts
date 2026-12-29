@@ -2,8 +2,8 @@ import { expect, test } from "@playwright/test";
 
 const floorTest = test.extend({ baseURL: "http://127.0.0.1:8136" });
 
-floorTest("PO-7801 offline splits, QC holds, merges and station output sync once", async ({ page, context }) => {
-  test.setTimeout(90000);
+floorTest("PO-7801 offline splits, conflicts, QC holds, merges and station output sync once", async ({ page, context, browser }) => {
+  test.setTimeout(105000);
   const login = async (role: string) => {
     const response = await page.request.post("/api/login", {
       data: { role, password: "" }, headers: { "X-MerchPilot": "1" },
@@ -187,6 +187,26 @@ floorTest("PO-7801 offline splits, QC holds, merges and station output sync once
       await button("Release to stations").click();
       await expect(page.getByLabel("Station operator for Collar")).toBeVisible();
       await expect(page.getByRole("heading", { name: "Floor sync" })).toHaveCount(0);
+      const device = await browser.newContext({ baseURL: "http://127.0.0.1:8136" });
+      const deviceLogin = await device.request.post("/api/login", {
+        data: { role: "reviewer", password: "" }, headers: { "X-MerchPilot": "1" },
+      });
+      expect(deviceLogin.ok()).toBe(true);
+      const other = await device.newPage();
+      await other.goto("/#Factory%20floor/1-0");
+      await other.getByRole("button", { name: barcode, exact: true }).click();
+      await device.setOffline(true);
+      await other.getByText("Split bundle", { exact: true }).click();
+      await other.getByLabel("Pieces to move").fill("55");
+      await other.getByLabel("Split reason").fill("Second device requests a competing split");
+      await other.getByRole("button", { name: "Create split labels" }).click();
+      const competingLabel = await other.getByRole("row").filter({
+        has: other.getByRole("cell", { name: "55", exact: true }),
+      }).getByRole("button", { name: /^9[0-9]{23}$/ }).innerText();
+      await other.getByLabel("Station operator for Collar").selectOption(operator1);
+      await other.getByLabel("Station completion").fill(yesterday + "T17:32");
+      await other.getByRole("button", { name: "Complete Collar", exact: true }).click();
+      await expect(other.getByText("Offline / 2 pending")).toBeVisible();
       await context.setOffline(true);
       await expect(page.getByText("Offline / 0 pending")).toBeVisible();
       await scan.fill(barcode);
@@ -234,6 +254,19 @@ floorTest("PO-7801 offline splits, QC holds, merges and station output sync once
       expect(splitRequests).toBe(2);
       expect(new Set(requestIDs).size).toBe(1);
       await page.unroute("**/api/factory-floor");
+      await device.setOffline(false);
+      await expect(other.getByText(/Waiting for a supervisor/)).toBeVisible({ timeout: 20000 });
+      await button("Offline Sync Review Queue").click();
+      await expect(page.getByText("Second device requests a competing split")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Apply pending action" })).toBeDisabled();
+      await page.getByLabel("Resolution note").fill("Verified the 60/40 split on the line");
+      await button("Keep recorded state").click();
+      await expect(page.getByText(/Conflict #\d+ resolved/)).toBeVisible();
+      await expect(other.getByText(/Supervisor kept the recorded state for conflict/)).toBeVisible({ timeout: 20000 });
+      await expect(other.getByRole("button", { name: competingLabel, exact: true })).toHaveCount(0);
+      expect((await page.request.get("/api/factory-floor/bundles/" + competingLabel)).status()).toBe(404);
+      await button("Bundles").click();
+      await device.close();
       const moving = await page.getByRole("row").filter({
         has: page.getByRole("cell", { name: "60", exact: true }),
       }).getByRole("button", { name: /^MPB-/ }).innerText();

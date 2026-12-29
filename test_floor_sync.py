@@ -110,3 +110,51 @@ def test_offline_bundle_retry_checkpoint_dependency_and_conflict(client):
     ]
     assert sum(row["quantity"] for row in final if not row["superseded_by"]) == 100
     assert not any(row["qc_hold"] for row in final)
+
+
+def test_supervisor_can_apply_a_conflict_once_against_reviewed_bundle_state(client):
+    c = client
+    prepare(c)
+    job = post(c, "Allocate line", order=1, line=0, work_line="Line A",
+               size="M", quantity=100, target=today())["id"]
+    barcode = f"MPB-{post(c, 'Create bundle', allocation=job, quantity=100)['id']}"
+    first = {
+        "data": {"kind": "Split bundle", "barcode": barcode, "moving_pieces": 60,
+                 "hold_remainder": True, "note": "Isolate defects"},
+        "sync": {"request": str(uuid4()), "login": "reviewer", "temporary_labels": True,
+                 "basis": {barcode: {"event": 0}}},
+    }
+    sign(c, "manager")
+    worker = post(c, "Register operator", code="QC-01", name="Line operator", factory="Delta Knits",
+                  hourly=75, overtime_hourly=150)["id"]
+    sign(c, "reviewer")
+    cutting = post(c, "Scan output", barcode=barcode, stage="Cutting", worker=worker, minutes=20)
+    endpoint = "/api/factory-floor"
+    queue = endpoint + "/sync-review"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(lambda _: c.post(endpoint, json=first), range(2)))
+    assert all(response.status_code == 409 for response in responses)
+    ident = responses[0].json()["conflict_id"]
+    assert responses[1].json()["conflict_id"] == ident
+    path = f"{queue}/{ident}"
+    decision = {"action": "Apply pending action", "note": "Confirmed after cutting",
+                "events": {barcode: cutting["id"]}}
+    sign(c, "assistant")
+    assert c.get(queue, params={"order": 1}).status_code == 403
+    assert c.post(path, json=decision).status_code == 403
+    sign(c, "manager")
+    assert c.post(path, json=decision).status_code == 403
+    sign(c, "reviewer")
+    conflicts = c.get(queue, params={"order": 1}).json()["conflicts"]
+    assert [row["id"] for row in conflicts] == [ident]
+    assert conflicts[0]["bundles"][barcode]["event"]["id"] == cutting["id"]
+    assert c.post(path, json=decision | {"events": {barcode: 0}}).status_code == 409
+    assert len(c.get(queue, params={"order": 1}).json()["conflicts"]) == 1
+    resolved = c.post(path, json=decision)
+    assert resolved.is_success, resolved.text
+    assert c.post(path, json=decision).json() == resolved.json()
+    assert c.post(endpoint, json=first).json() == resolved.json()["result"]
+    assert c.get(queue, params={"order": 1}).json()["conflicts"] == []
+    rows = c.get(endpoint, params={"order": 1}).json()["allocations"][0]["bundles"]
+    assert sorted((row["quantity"], row["qc_hold"], row["next"]) for row in rows
+                  if not row["superseded_by"]) == [(40, True, "Sewing"), (60, False, "Sewing")]
