@@ -104,6 +104,10 @@ h3 { font-size: 1.02rem; }
 .lab-facts { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; }
 .lab-facts dd { margin: 0; font-weight: 700; }
 .lab-negotiation { margin-top: 1.35rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.lab-pilot-code { max-width: 25rem; }
+.lab-consent { display: flex; align-items: flex-start; gap: .55rem; margin: .7rem 0; }
+.lab-pilot-forms { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; }
+.lab-pilot-forms .lab-field + .lab-field { margin-top: .55rem; }
 .lab-number:has(small) input { padding-inline-end: 3.55rem; }
 .lab-number input::-webkit-inner-spin-button { appearance: none; }
 .lab-number input { appearance: textfield; }
@@ -148,6 +152,7 @@ button:disabled { opacity: .62; cursor: progress; }
   .lab-wrap { width: calc(100% - 1.5rem); }
   .lab-nav { flex-wrap: wrap; gap: .65rem; padding-block: .55rem; }
   .lab-materials, .lab-feedback { grid-template-columns: 1fr; }
+  .lab-pilot-forms { grid-template-columns: 1fr; }
   .lab-section-heading { flex-wrap: wrap; gap: .65rem; }
   .lab-grid { grid-template-columns: 1fr; }
   .lab-hero { margin-top: 1rem; }

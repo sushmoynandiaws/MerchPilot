@@ -41,6 +41,7 @@ import floor_sync
 import shift_closing
 import gateway
 import lab
+import lab_pilot
 import ledger
 import mail_sync as mail
 import merch
@@ -89,6 +90,7 @@ async def life(app):
         vault.cipher()
     db.init()
     saas.init()
+    lab_pilot.init()
     if (
         not passwords
         and not vault.read("access")
@@ -121,6 +123,7 @@ async def life(app):
 
 
 app = FastAPI(lifespan=life, docs_url=None, redoc_url=None)
+app.include_router(lab_pilot.router)
 app.include_router(lab.router)
 passwords = json.loads(os.getenv("ERP_PASSWORDS") or "{}")
 if not isinstance(passwords, dict) or (
@@ -868,6 +871,46 @@ def admin(request: Request):
 
 
 manager = Depends(admin)
+
+
+def lab_manager(request: Request):
+    if db.company_slug.get() or request.scope.get("mp_demo"):
+        raise PermissionError("Use the platform Manager workspace to administer the Lab pilot.")
+    return admin(request)
+
+
+pilot_manager = Depends(lab_manager)
+
+
+@app.get("/api/admin/lab-pilot")
+def pilot_cohorts(authorized=pilot_manager):
+    return lab_pilot.list_cohorts()
+
+
+@app.post("/api/admin/lab-pilot")
+def pilot_create(body: lab_pilot.NewCohort, request: Request, authorized=pilot_manager):
+    ident = lab_pilot.create(body)
+    request.state.event = f"Created Lab pilot cohort #{ident}"
+    return {"id": ident}
+
+
+@app.get("/api/admin/lab-pilot/{ident}")
+def pilot_results(ident: int, authorized=pilot_manager):
+    return lab_pilot.results(ident)
+
+
+@app.post("/api/admin/lab-pilot/{ident}/invites")
+def pilot_invites(ident: int, body: lab_pilot.Issue, request: Request, authorized=pilot_manager):
+    codes = lab_pilot.issue(ident, body.count)
+    request.state.event = f"Issued {len(codes)} Lab pilot invites for cohort #{ident}"
+    return {"codes": codes}
+
+
+@app.post("/api/admin/lab-pilot/{ident}/close")
+def pilot_close(ident: int, request: Request, authorized=pilot_manager):
+    lab_pilot.close(ident)
+    request.state.event = f"Closed Lab pilot cohort #{ident}"
+    return {"ok": True}
 
 
 @app.post("/api/secure")

@@ -1289,6 +1289,9 @@ function App() {
               <a className="about-menu" href="/about/">
                 <Info /> About MerchPilot
               </a>
+              {role === "manager" && !id.demo && !id.company && <a className="about-menu" href="/lab/?pilot-admin">
+                <Info /> Lab pilot dashboard
+              </a>}
               {id.demo ? (
                 <>
                   {id.public_demo && (

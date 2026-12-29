@@ -31,6 +31,7 @@ FILES = [
     "merch",
     "lab",
     "lab_content",
+    "lab_pilot",
     "portal",
     "file_store",
     "ledger",
