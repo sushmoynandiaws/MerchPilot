@@ -38,6 +38,7 @@ FILES = [
     "line_balance",
     "industrial",
     "bundle_flow",
+    "floor_sync",
     "traceability",
     "warehouse",
     "saas",
