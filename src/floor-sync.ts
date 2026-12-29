@@ -12,6 +12,7 @@ type Entry = {
   data: Values;
   sync: { request: string; login: string; basis: Record<string, Basis>; temporary_labels?: boolean };
   error?: string;
+  conflict?: number;
   acknowledged?: Values;
 };
 type Saved = { entry: Entry; result: Values };
@@ -48,13 +49,33 @@ export function useFloorSync(login: string, saved: (results: Saved[]) => Promise
   callback.current = saved;
 
   const refresh = () => setQueue(loadQueue(prefix));
+  function removeChain(entry: Entry) {
+    const removed = new Set([entry.sync.request]);
+    for (const item of loadQueue(prefix)) {
+      if (item.key !== entry.key && !Object.values(item.sync.basis).some(base =>
+        "request" in base && removed.has(base.request))) continue;
+      localStorage.removeItem(item.key);
+      removed.add(item.sync.request);
+    }
+  }
+
   async function flush() {
     if (!login || sending.current || !navigator.onLine) return;
     sending.current = true;
     const sent: Saved[] = [];
     const replay = async () => {
+      const blocked = new Set<string>();
+      setMessage("");
       for (const entry of loadQueue(prefix)) {
-        if (entry.error) break;
+        if (!localStorage.getItem(entry.key)) continue;
+        if (Object.values(entry.sync.basis).some(base => "request" in base && blocked.has(base.request))) {
+          blocked.add(entry.sync.request);
+          continue;
+        }
+        if (entry.error && !entry.conflict && !entry.error.includes("changed since it was scanned")) {
+          setMessage("Sync paused. Review the blocked operation before continuing.");
+          break;
+        }
         if (entry.acknowledged) {
           sent.push({ entry, result: entry.acknowledged });
           continue;
@@ -86,14 +107,28 @@ export function useFloorSync(login: string, saved: (results: Saved[]) => Promise
         }
         if (!response.ok) {
           entry.error = typeof result?.detail === "string" ? result.detail : "Review this operation in Factory floor.";
+          entry.conflict = result?.conflict_id;
           localStorage.setItem(entry.key, JSON.stringify(entry));
-          setMessage("Sync paused. Review the blocked operation before continuing.");
+          setMessage(entry.conflict
+            ? "Waiting for a supervisor to resolve the conflict."
+            : "Sync paused. Review the blocked operation before continuing.");
+          if (entry.conflict) {
+            blocked.add(entry.sync.request);
+            continue;
+          }
           break;
         }
+        if (result!.sync_discarded) {
+          removeChain(entry);
+          sent.push({ entry, result: result! });
+          setMessage("Supervisor kept the recorded state. Dependent scans and temporary labels were discarded.");
+          continue;
+        }
+        delete entry.error;
+        delete entry.conflict;
         entry.acknowledged = result!;
         localStorage.setItem(entry.key, JSON.stringify(entry));
         sent.push({ entry, result: result! });
-        setMessage("");
       }
     };
     try {
@@ -171,14 +206,8 @@ export function useFloorSync(login: string, saved: (results: Saved[]) => Promise
   }
 
   function discard(entry: Entry) {
-    if (!entry.error || !confirm("Discard this rejected operation and any operations that depend on it?")) return;
-    const removed = new Set([entry.sync.request]);
-    for (const item of loadQueue(prefix)) {
-      if (item.key !== entry.key && !Object.values(item.sync.basis).some(base =>
-        "request" in base && removed.has(base.request))) continue;
-      localStorage.removeItem(item.key);
-      removed.add(item.sync.request);
-    }
+    if (!entry.error || entry.conflict || !confirm("Discard this rejected operation and any operations that depend on it?")) return;
+    removeChain(entry);
     setMessage("");
     refresh();
     void flush();
@@ -194,8 +223,13 @@ export function projectBundles(bundles: Values[], queue: Entry[], shifts: Values
     if (bundle.temporary_barcode) lookup.set(bundle.temporary_barcode, bundle);
   }
   const sequence = ["Cutting", "Sewing", "Bundle QC", "Finishing", "Packing"];
+  const blocked = new Set<string>();
   for (const entry of queue) {
-    if (entry.error) continue;
+    if (entry.error || Object.values(entry.sync.basis).some(base =>
+      "request" in base && blocked.has(base.request))) {
+      blocked.add(entry.sync.request);
+      continue;
+    }
     const { data } = entry;
     const sources = Object.entries(entry.sync.basis).map(([code, basis]) => {
       const bundle = lookup.get(code);
@@ -203,7 +237,10 @@ export function projectBundles(bundles: Values[], queue: Entry[], shifts: Values
       if ("event" in basis && basis.event !== (bundle.events.at(-1)?.id ?? 0)) return undefined;
       return bundle;
     });
-    if (sources.some(source => !source)) continue;
+    if (sources.some(source => !source)) {
+      blocked.add(entry.sync.request);
+      continue;
+    }
     const view = lookup.get(data.barcode)!;
     if (entry.acknowledged && view.events.some((event: Values) => event.id === entry.acknowledged?.id)) continue;
     if (changesLabels(data.kind)) {

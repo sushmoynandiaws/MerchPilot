@@ -1,9 +1,10 @@
 """Per-account receipts and optimistic checks for replaying floor operations."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import UUID4, Field
+from sqlalchemy import String, cast, select
 
 from domain import Model, Short, require
 
@@ -35,6 +36,32 @@ class Sync(Model):
     basis: dict[Barcode, Basis] = Field(min_length=1, max_length=2)
 
 
+class Decision(Model):
+    action: Literal["Keep recorded state", "Apply pending action"]
+    note: Short
+    events: dict[Barcode, Annotated[int, Field(ge=0)]] = Field(min_length=1, max_length=2)
+
+
+CONFLICT = "Floor sync conflict"
+DECISION = "Floor sync decision"
+
+
+def needs_qa(data):
+    return data.kind == "Bundle QC" or (
+        data.kind == "Split bundle" and data.hold_remainder
+    )
+
+
+def can_review(user):
+    return user == "manager" or user == "reviewer" or user.permits("QA")
+
+
+def can_apply(user, data):
+    import floor
+
+    return user.permits("QA") if needs_qa(data) else floor.can_plan(user)
+
+
 def receipt(c, user, request: UUID):
     import floor
 
@@ -62,7 +89,11 @@ def checkpoint(c, user, barcode):
     import floor
 
     bundle, _, _, _ = floor.bundle_context(c, user, int(barcode[4:]))
-    return bundle["events"][-1]["id"] if bundle["events"] else 0
+    return last_event(bundle)["id"]
+
+
+def last_event(bundle):
+    return bundle["events"][-1] if bundle["events"] else {"id": 0}
 
 
 def submit(c, user, body):
@@ -76,9 +107,10 @@ def submit(c, user, body):
             if data.kind == "Merge bundles":
                 codes["other"] = resolve(c, data.other)
             data = data.model_copy(update=codes)
-        return floor.save(c, user, data), False
+        return floor.save(c, user, data), False, False
     user.allow(sync.login == user.login)
     require(data.kind in KINDS, "This floor operation requires an online session")
+    user.allow(can_apply(user, data))
     barcodes = {data.barcode}
     if data.kind == "Merge bundles":
         barcodes.add(data.other)
@@ -88,19 +120,35 @@ def submit(c, user, body):
     )
     _, closed = ledger.lock(c)
     official = {barcode: resolve(c, barcode) for barcode in barcodes}
-    current = {barcode: checkpoint(c, user, code) for barcode, code in official.items()}
+    contexts = {
+        barcode: floor.bundle_context(c, user, int(code[4:]))
+        for barcode, code in official.items()
+    }
+    job = contexts[data.barcode][1]
+    scope = floor.scope(job["order"], job["line"])
+    require(
+        all(other["id"] == job["id"] for _, other, _, _ in contexts.values()),
+        "Choose bundles from the same allocation",
+    )
     request = body.model_dump(mode="json")
     saved = receipt(c, user, sync.request)
     if saved:
-        original = saved["request_body"]
-        # Receipts from before temporary labels omit this optional flag.
-        original["sync"].setdefault("temporary_labels", False)
-        if request != original:
-            raise RuntimeError(
-                "This sync request already belongs to a different operation"
-            )
-        return saved["result"], True
+        require_same_request(request, saved["request_body"])
+        return saved["result"], True, False
 
+    require(
+        not sync.temporary_labels or data.kind in ("Split bundle", "Merge bundles"),
+        "Only split and merge produce temporary labels",
+    )
+
+    key = f"{sync.login}/{sync.request}"
+    conflicts = floor.history(c, CONFLICT, key)
+    if conflicts:
+        conflict = conflicts[0]
+        require_same_request(request, conflict["request_body"])
+        return pending(conflict["id"], conflict["detail"]), True, True
+
+    expected_events = {}
     for barcode, base in sync.basis.items():
         require(
             (base.event is None) != (base.request is None),
@@ -114,17 +162,41 @@ def submit(c, user, body):
                     f"An earlier operation for {barcode} is pending or missing"
                 )
             expected = parent["events"][barcode]
-        if current[barcode] != expected:
-            raise RuntimeError(
-                f"{barcode} changed since it was scanned. Review the latest bundle before recording again"
-            )
+        expected_events[barcode] = expected
+    changed = [
+        barcode for barcode, (bundle, _, _, _) in contexts.items()
+        if last_event(bundle)["id"] != expected_events[barcode]
+    ]
+    if changed:
+        detail = f"{', '.join(sorted(changed))} changed since it was scanned. Supervisor review required."
+        conflict = floor.append(c, user, CONFLICT, key, {
+            "order_line": scope,
+            "request_body": request,
+            "expected_events": expected_events,
+            "detail": detail,
+        })
+        return pending(conflict["id"], detail), False, True
 
+    return save_operation(c, user, body, official, closed), False, False
+
+
+def require_same_request(request, original):
+    # Receipts from before temporary labels omit this optional flag.
+    original["sync"].setdefault("temporary_labels", False)
+    if request != original:
+        raise RuntimeError("This sync request already belongs to a different operation")
+
+
+def pending(ident, detail):
+    return {"conflict_id": ident, "detail": detail}
+
+
+def save_operation(c, user, body, official, closed):
+    import floor
+
+    sync, data = body.sync, body.data
     labels = []
     if sync.temporary_labels:
-        require(
-            data.kind in ("Split bundle", "Merge bundles"),
-            "Only split and merge produce temporary labels",
-        )
         labels = [
             temporary_code(sync.request, index)
             for index in range(1, 3 if data.kind == "Split bundle" else 2)
@@ -146,15 +218,98 @@ def submit(c, user, body):
         code = replacement["barcode"]
         floor.append(c, user, "Floor barcode alias", temporary, {"barcode": code})
         events[temporary] = events[code] = checkpoint(c, user, code)
+    save_receipt(c, user, body, saved, events)
+    return saved
+
+
+def save_receipt(c, user, body, result, events):
+    import floor
+
     floor.append(
         c,
         user,
         "Floor sync receipt",
-        f"{user.login}/{sync.request}",
+        f"{body.sync.login}/{body.sync.request}",
         {
-            "request_body": request,
-            "result": saved,
+            "request_body": body.model_dump(mode="json"),
+            "result": result,
             "events": events,
         },
     )
-    return saved, False
+
+
+def review_state(c, user, conflict):
+    import floor
+
+    body = floor.Write.model_validate(conflict["request_body"])
+    bundles = {}
+    for barcode in body.sync.basis:
+        code = resolve(c, barcode)
+        bundle, _, _, _ = floor.bundle_context(c, user, int(code[4:]))
+        bundles[barcode] = {
+            field: bundle[field]
+            for field in ("barcode", "quantity", "qc_hold", "next", "route", "superseded_by")
+        } | {"event": last_event(bundle)}
+    return body, bundles
+
+
+def list_conflicts(c, user, order, line):
+    import floor
+
+    user.allow(can_review(user))
+    floor.subject(c, user, order, line)
+    records = floor.records
+    decision = records.alias()
+    resolved = select(decision.c.id).where(
+        decision.c.kind == DECISION, decision.c.scope == cast(records.c.id, String)
+    ).exists()
+    query = select(records.c.id, records.c.body).where(
+        records.c.kind == CONFLICT,
+        records.c.body["order_line"].as_string() == floor.scope(order, line),
+        ~resolved,
+    ).order_by(records.c.id).limit(100)
+    result = []
+    for ident, conflict in c.execute(query):
+        body, bundles = review_state(c, user, conflict)
+        result.append({
+            "id": ident,
+            "by": conflict["by"],
+            "at": conflict["at"],
+            "data": conflict["request_body"]["data"],
+            "expected": conflict["expected_events"],
+            "bundles": bundles,
+            "can_keep": user == "manager" or user == "reviewer" or needs_qa(body.data),
+            "can_apply": can_apply(user, body.data) and not any(
+                bundle["superseded_by"] for bundle in bundles.values()
+            ),
+        })
+    return result
+
+
+def decide(c, user, ident, decision):
+    import floor
+    import ledger
+
+    user.allow(can_review(user))
+    _, closed = ledger.lock(c)
+    conflict = floor.get(c, CONFLICT, ident)
+    body, bundles = review_state(c, user, conflict)
+    user.allow(user == "manager" or user == "reviewer" or needs_qa(body.data))
+    request = decision.model_dump(mode="json")
+    decided = floor.history(c, DECISION, ident)
+    if decided:
+        if decided[0]["decision"] != request:
+            raise RuntimeError("This conflict was already resolved. Refresh the review queue.")
+        return decided[0]
+    if decision.events != {code: bundle["event"]["id"] for code, bundle in bundles.items()}:
+        raise RuntimeError("The bundle changed during review. Refresh the queue and review again.")
+
+    if decision.action == "Apply pending action":
+        user.allow(can_apply(user, body.data))
+        result = save_operation(
+            c, user, body, {code: bundle["barcode"] for code, bundle in bundles.items()}, closed
+        )
+    else:
+        result = {"kind": CONFLICT, "id": ident, "sync_discarded": True}
+        save_receipt(c, user, body, result, {})
+    return floor.append(c, user, DECISION, ident, {"decision": request, "result": result})

@@ -667,6 +667,7 @@ def view(c, user, order, line, month):
             "qa": user.permits("QA"),
             "hr": can_hr(user),
             "manager": user == "manager",
+            "sync_review": floor_sync.can_review(user),
             "finance": can_pay(user),
         },
         "managed": bool(item.get("floor_managed")),
