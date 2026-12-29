@@ -10,14 +10,23 @@ type Basis = { event: number } | { request: string };
 type Entry = {
   key: string;
   data: Values;
-  sync: { request: string; login: string; basis: Record<string, Basis> };
+  sync: { request: string; login: string; basis: Record<string, Basis>; temporary_labels?: boolean };
   error?: string;
+  acknowledged?: Values;
 };
 type Saved = { entry: Entry; result: Values };
 
 export function loadQueue(prefix: string): Entry[] {
   return Object.keys(localStorage).filter(key => key.startsWith(prefix)).sort().map(key =>
     JSON.parse(localStorage.getItem(key)!) as Entry);
+}
+
+const changesLabels = (kind: string) => kind === "Split bundle" || kind === "Merge bundles";
+
+function temporaryCodes(request: string, kind: string) {
+  const serial = BigInt("0x" + request.replaceAll("-", "").slice(0, 18)).toString().padStart(22, "0");
+  const first = "9" + serial + "1";
+  return kind === "Split bundle" ? [first, "9" + serial + "2"] : [first];
 }
 
 function dhakaMinute() {
@@ -46,6 +55,10 @@ export function useFloorSync(login: string, saved: (results: Saved[]) => Promise
     const replay = async () => {
       for (const entry of loadQueue(prefix)) {
         if (entry.error) break;
+        if (entry.acknowledged) {
+          sent.push({ entry, result: entry.acknowledged });
+          continue;
+        }
         let response: Response;
         let result: Values | null;
         try {
@@ -77,7 +90,8 @@ export function useFloorSync(login: string, saved: (results: Saved[]) => Promise
           setMessage("Sync paused. Review the blocked operation before continuing.");
           break;
         }
-        localStorage.removeItem(entry.key);
+        entry.acknowledged = result!;
+        localStorage.setItem(entry.key, JSON.stringify(entry));
         sent.push({ entry, result: result! });
         setMessage("");
       }
@@ -87,7 +101,10 @@ export function useFloorSync(login: string, saved: (results: Saved[]) => Promise
         if (lock) await replay();
       });
       else await replay();
-      if (sent.length) await callback.current(sent);
+      if (sent.length) {
+        await callback.current(sent);
+        for (const { entry } of sent) localStorage.removeItem(entry.key);
+      }
     } catch (err) {
       setMessage((err as Error).message);
     } finally {
@@ -118,26 +135,29 @@ export function useFloorSync(login: string, saved: (results: Saved[]) => Promise
     };
   }, [prefix]);
 
-  async function enqueue(body: Values, bundles: Values[], shifts: Values[]) {
+  async function enqueue(body: Values, bundles: Values[], shifts: Values[], select: (code: string) => void) {
     const pending = loadQueue(prefix);
     if (pending.length >= 200) throw Error("Sync pending operations before adding more.");
     const request = crypto.randomUUID();
     const basis: Record<string, Basis> = {};
     if (pending.some(entry => JSON.stringify(entry.data) === JSON.stringify(body))) return;
     for (const code of new Set([body.barcode, body.other].filter(Boolean))) {
-      const previous = [...pending].reverse().find(entry => Object.hasOwn(entry.sync.basis, code));
       const bundle = bundles.find(row => row.barcode === code);
+      const previous = [...pending].reverse().find(entry =>
+        Object.hasOwn(entry.sync.basis, code) ||
+        (bundle?.temporary_barcode && Object.hasOwn(entry.sync.basis, bundle.temporary_barcode)));
       if (!bundle) throw Error("Scan a barcode from the loaded factory line.");
-      if (previous && (previous.error || ["Split bundle", "Merge bundles"].includes(previous.data.kind))) {
+      if (previous && (previous.error || changesLabels(previous.data.kind))) {
         throw Error("Sync or review the pending operation for this barcode first.");
       }
-      basis[code] = previous ? { request: previous.sync.request } : { event: bundle.events.at(-1)?.id ?? 0 };
+      const dependency = previous?.sync.request || bundle.producer;
+      basis[code] = dependency ? { request: dependency } : { event: bundle.events.at(-1)?.id ?? 0 };
     }
     const last = Number(pending.at(-1)?.key.slice(prefix.length, prefix.length + 13)) || 0;
     const entry = {
       key: prefix + Math.max(Date.now(), last + 1) + "/" + request,
       data: { ...body },
-      sync: { request, login, basis },
+      sync: { request, login, basis, temporary_labels: changesLabels(body.kind) },
     };
     if (!entry.data.completed_at && (body.kind === "Complete station" || (body.kind === "Scan output" && body.shift))) {
       const when = dhakaMinute();
@@ -146,6 +166,7 @@ export function useFloorSync(login: string, saved: (results: Saved[]) => Promise
     }
     localStorage.setItem(entry.key, JSON.stringify(entry));
     refresh();
+    if (entry.sync.temporary_labels) select(temporaryCodes(request, body.kind)[0]);
     await flush();
   }
 
@@ -165,18 +186,50 @@ export function useFloorSync(login: string, saved: (results: Saved[]) => Promise
   return { queue, offline, message, flush, enqueue, discard };
 }
 
-export function pendingBundle(bundle: Values, queue: Entry[], shifts: Values[]) {
-  const view = { ...bundle };
+export function projectBundles(bundles: Values[], queue: Entry[], shifts: Values[]) {
+  const views = bundles.map(bundle => ({ ...bundle }));
+  const lookup = new Map<string, Values>();
+  for (const bundle of views) {
+    lookup.set(bundle.barcode, bundle);
+    if (bundle.temporary_barcode) lookup.set(bundle.temporary_barcode, bundle);
+  }
   const sequence = ["Cutting", "Sewing", "Bundle QC", "Finishing", "Packing"];
   for (const entry of queue) {
-    const basis = entry.sync.basis[bundle.barcode];
-    if (entry.error || !basis) continue;
-    if ("event" in basis && basis.event !== (bundle.events.at(-1)?.id ?? 0)) break;
+    if (entry.error) continue;
     const { data } = entry;
+    const sources = Object.entries(entry.sync.basis).map(([code, basis]) => {
+      const bundle = lookup.get(code);
+      if (!bundle || bundle.pendingReplacement || bundle.superseded_by?.length) return undefined;
+      if ("event" in basis && basis.event !== (bundle.events.at(-1)?.id ?? 0)) return undefined;
+      return bundle;
+    });
+    if (sources.some(source => !source)) continue;
+    const view = lookup.get(data.barcode)!;
+    if (entry.acknowledged && view.events.some((event: Values) => event.id === entry.acknowledged?.id)) continue;
+    if (changesLabels(data.kind)) {
+      const codes = entry.sync.temporary_labels ? temporaryCodes(entry.sync.request, data.kind) : [];
+      if (codes.some(code => lookup.has(code))) continue;
+      for (const source of sources) {
+        source!.pendingReplacement = true;
+        source!.pendingSuccessors = codes;
+      }
+      const count = data.kind === "Split bundle" ? data.moving_pieces :
+        view.quantity + lookup.get(data.other)!.quantity;
+      codes.forEach((code, index) => {
+        const held = index === 1 && !!data.hold_remainder;
+        const child = {
+          ...view, id: code, barcode: code, temporary_barcode: code, producer: entry.sync.request,
+          quantity: index === 0 ? count : view.quantity - count,
+          events: [], parents: [], superseded_by: [], pendingReplacement: false, pendingSuccessors: [],
+          projectedPending: true, qc_hold: held, partial_hold: held, rework: null,
+        };
+        lookup.set(code, child);
+        views.push(child);
+      });
+      continue;
+    }
     view.projectedPending = true;
-    if (["Split bundle", "Merge bundles"].includes(data.kind)) {
-      view.pendingReplacement = true;
-    } else if (data.kind === "Bundle QC") {
+    if (data.kind === "Bundle QC") {
       view.qc_hold = data.result === "Hold";
       if (data.result === "Pass" && !view.partial_hold && view.next === "Bundle QC") view.next = "Finishing";
       if (data.result === "Pass") view.partial_hold = false;
@@ -192,5 +245,5 @@ export function pendingBundle(bundle: Values, queue: Entry[], shifts: Values[]) 
       view.next = sequence[sequence.indexOf(data.stage) + 1] || "";
     }
   }
-  return view;
+  return views;
 }

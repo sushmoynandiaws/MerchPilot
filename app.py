@@ -1349,10 +1349,13 @@ def factory_floor_write(body: floor.Write, request: Request, user=current_user):
 def factory_floor_find_bundle(barcode: str, user=current_user):
     require(re.fullmatch(floor.BARCODE, barcode), "Enter a MerchPilot bundle barcode")
     with db.workspace_engine().connect() as c:
-        bundle, job, _, _ = floor.bundle_context(c, user, int(barcode[4:]))
+        official = floor_sync.resolve(c, barcode)
+        bundle, job, _, _ = floor.bundle_context(c, user, int(official[4:]))
     result = {"order": job["order"], "line": job["line"]}
     if bundle["superseded_by"]:
         result["superseded_by"] = bundle["superseded_by"]
+    if official != barcode:
+        result["barcode"] = official
     return result
 
 

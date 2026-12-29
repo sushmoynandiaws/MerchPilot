@@ -1,7 +1,8 @@
 from concurrent.futures import ThreadPoolExecutor
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from domain import today
+from floor_sync import temporary_code
 from test_erp import sign
 from test_floor import post, prepare
 
@@ -43,12 +44,18 @@ def test_offline_bundle_retry_checkpoint_dependency_and_conflict(client):
         },
         {barcode: {"event": 0}},
     )
+    split["sync"]["temporary_labels"] = True
     # Both requests represent the same operation and may arrive before either response.
     with ThreadPoolExecutor(max_workers=2) as pool:
         first, retry = list(pool.map(send, [split, split]))
     assert first.status_code == retry.status_code == 200
     assert first.json() == retry.json()
     a, b = first.json()["replacements"]
+    assert a["temporary_barcode"] == temporary_code(UUID(split["sync"]["request"]), 1)
+    assert (
+        c.get(f"/api/factory-floor/bundles/{a['temporary_barcode']}").json()["barcode"]
+        == a["barcode"]
+    )
     state = c.get("/api/factory-floor?order=1&line=0").json()
     held = next(
         row for row in state["allocations"][0]["bundles"] if row["id"] == b["id"]
@@ -81,13 +88,22 @@ def test_offline_bundle_retry_checkpoint_dependency_and_conflict(client):
             b["barcode"]: {"request": clear["sync"]["request"]},
         },
     )
+    alias = b["temporary_barcode"]
+    clear["data"]["barcode"] = alias
+    clear["sync"]["basis"] = {alias: {"request": split["sync"]["request"]}}
+    merge["data"]["other"] = alias
+    merge["sync"]["basis"] = {
+        a["barcode"]: {"event": 0},
+        alias: {"request": clear["sync"]["request"]},
+    }
+    merge["sync"]["temporary_labels"] = True
     assert send(merge).status_code == 409
     assert send(clear).is_success
     result = send(merge)
     assert result.is_success, result.text
     assert send(merge).json() == result.json()
     assert result.json()["replacements"][0]["quantity"] == 100
-    stale = packet(clear["data"], {b["barcode"]: {"event": held["events"][-1]["id"]}})
+    stale = packet(clear["data"], {alias: {"event": held["events"][-1]["id"]}})
     assert send(stale).status_code == 409
     final = c.get("/api/factory-floor?order=1&line=0").json()["allocations"][0][
         "bundles"
