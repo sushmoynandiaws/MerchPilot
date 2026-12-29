@@ -255,7 +255,10 @@ def role(request: Request):
             "Commercial": {"/api/export-docs/save", "/api/shipment-policy"},
             "Finance": {"/api/finance-ops", "/api/ledger", "/api/merch/print", "/api/advanced", "/api/factory-floor"},
         }
-        u.allow(path in allowed or path in department_paths[u.department])
+        sync_review = u.department == "QA" and re.fullmatch(
+            r"/api/factory-floor/sync-review/[0-9]+", path
+        )
+        u.allow(path in allowed or path in department_paths[u.department] or sync_review)
     return u
 
 
