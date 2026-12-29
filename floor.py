@@ -14,6 +14,7 @@ from reportlab.pdfgen.canvas import Canvas
 from sqlalchemy import JSON, Column, Index, Integer, String, Table, select
 
 import bundle_flow
+import floor_sync
 import industrial
 import ledger
 import shift_ops
@@ -127,6 +128,7 @@ class Settlement(Model):
 
 
 class Write(Model):
+    sync: floor_sync.Sync | None = None
     data: Annotated[
         Allocation
         | Bundle
@@ -304,8 +306,9 @@ def payroll_totals(rows, allowance, deduction):
     }
 
 
-def save(c, user, data):
-    _, closed = ledger.lock(c)
+def save(c, user, data, *, closed=None):
+    if closed is None:
+        _, closed = ledger.lock(c)
     body = data.model_dump(mode="json", exclude={"kind"})
     if isinstance(data, traceability.Lay):
         return traceability.save_lay(c, user, data)

@@ -2,8 +2,8 @@ import { expect, test } from "@playwright/test";
 
 const floorTest = test.extend({ baseURL: "http://127.0.0.1:8136" });
 
-floorTest("PO-7801 split labels, QC hold, station WIP and production stay in sync", async ({ page }) => {
-  test.setTimeout(60000);
+floorTest("PO-7801 offline splits, QC holds, merges and station output sync once", async ({ page, context }) => {
+  test.setTimeout(90000);
   const login = async (role: string) => {
     const response = await page.request.post("/api/login", {
       data: { role, password: "" }, headers: { "X-MerchPilot": "1" },
@@ -185,11 +185,39 @@ floorTest("PO-7801 split labels, QC hold, station WIP and production stay in syn
     if (stage === "Sewing") {
       await expect(button("Record Sewing")).toBeDisabled();
       await button("Release to stations").click();
+      await expect(page.getByLabel("Station operator for Collar")).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Floor sync" })).toHaveCount(0);
+      await context.setOffline(true);
+      await expect(page.getByText("Offline / 0 pending")).toBeVisible();
+      await scan.fill(barcode);
+      await scan.press("Enter");
+      await expect(page.getByText(barcode + " opened from the loaded line")).toBeVisible();
       await page.getByText("Split bundle", { exact: true }).click();
       await page.getByLabel("Pieces to move").fill("60");
       await page.getByLabel("Split reason").fill("Forty pieces need inspection");
       await button("Create split labels").click();
-      await expect(page.getByRole("status").filter({ hasText: "New bundle labels" })).toBeVisible();
+      await expect(page.getByText("Offline / 1 pending")).toBeVisible();
+      await expect(page.getByText("Waiting for the server to issue replacement labels.")).toBeVisible();
+      let splitRequests = 0;
+      const requestIDs: string[] = [];
+      await page.route("**/api/factory-floor", async route => {
+        if (route.request().method() === "POST" && route.request().postDataJSON()?.data?.kind === "Split bundle") {
+          splitRequests += 1;
+          requestIDs.push(route.request().postDataJSON().sync.request);
+          if (splitRequests === 1) {
+            const committed = await route.fetch();
+            expect(committed.status()).toBe(200);
+            await route.abort("failed");
+            return;
+          }
+        }
+        await route.continue();
+      });
+      await context.setOffline(false);
+      await expect(page.getByRole("status").filter({ hasText: "New bundle labels" })).toBeVisible({ timeout: 20000 });
+      expect(splitRequests).toBe(2);
+      expect(new Set(requestIDs).size).toBe(1);
+      await page.unroute("**/api/factory-floor");
       const moving = await page.getByRole("row").filter({
         has: page.getByRole("cell", { name: "60", exact: true }),
       }).getByRole("button", { name: /^MPB-/ }).innerText();
@@ -213,6 +241,8 @@ floorTest("PO-7801 split labels, QC hold, station WIP and production stay in syn
       await button("Bundles").click();
       await button(held).click();
       await expect(button("Complete Collar")).toBeDisabled();
+      await context.setOffline(true);
+      await expect(page.getByText("Offline / 0 pending")).toBeVisible();
       await page.getByLabel("QC result").selectOption("Pass");
       await page.getByLabel("Inspection note").fill("QA cleared the forty");
       await button("Save partial bundle QC").click();
@@ -223,6 +253,8 @@ floorTest("PO-7801 split labels, QC hold, station WIP and production stay in syn
       await page.getByLabel("Bundle to merge").selectOption(moving);
       await page.getByLabel("Merge reason").fill("Both cleared Collar");
       await button("Create merged label").click();
+      await expect(page.getByText("Offline / 3 pending")).toBeVisible();
+      await context.setOffline(false);
       await expect(page.getByRole("status").filter({ hasText: "New bundle labels" })).toContainText("100 pcs");
       barcode = await page.getByRole("row").filter({
         has: page.getByRole("cell", { name: "100", exact: true }),

@@ -37,6 +37,7 @@ import export_docs
 import file_store
 import finance_ops
 import floor
+import floor_sync
 import gateway
 import ledger
 import mail_sync as mail
@@ -1338,8 +1339,9 @@ def factory_floor_read(order: int = 0, line: int = 0, month: date | None = None,
 @app.post("/api/factory-floor")
 def factory_floor_write(body: floor.Write, request: Request, user=current_user):
     with db.workspace_engine().begin() as c:
-        saved = floor.save(c, user, body.data)
-        request.state.event = f"Factory floor / {saved['kind']} / #{saved['id']}"
+        saved, replay = floor_sync.submit(c, user, body)
+        if not replay:
+            request.state.event = f"Factory floor / {saved['kind']} / #{saved['id']}"
         return saved
 
 

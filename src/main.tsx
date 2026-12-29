@@ -49,6 +49,7 @@ import { Automation } from "./automation";
 import "./automation.css";
 import { Detail } from "./detail";
 import { FactoryFloor } from "./floor";
+import { useFloorSync } from "./floor-sync";
 import { Forms } from "./forms";
 import { Badge, Empty, Meter, tones, MailReview } from "./shared";
 import {
@@ -481,6 +482,11 @@ function App() {
     });
     return fresh;
   };
+  useFloorSync(id?.role && !id.public_demo && screen !== "Factory floor" ? id.login : "", async results => {
+    updates?.postMessage("refresh");
+    await reload(true);
+    notify(results.length + " floor operations synced");
+  });
   const login = async (r: string, p = "", code = "") => {
     let s = await api("login", { role: r, password: p, code });
     identity(s);
@@ -1813,7 +1819,8 @@ function App() {
                 </section>
               )}
               {screen === "Factory floor" && !id.public_demo &&
-                <FactoryFloor key={num} d={d} initial={num === "0" ? "" : num} reload={reload} go={go} />}
+                <FactoryFloor key={id.login + "/" + num} d={d} login={id.public_demo ? "" : id.login}
+                  initial={num === "0" ? "" : num} reload={reload} go={go} />}
               {screen === "Production" && (
                 <section className="card">
                   <div className="heading">

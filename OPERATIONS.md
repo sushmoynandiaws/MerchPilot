@@ -142,3 +142,10 @@ Use company-approved pay rates, attendance and overtime rules, allowances and de
 - In **Factory floor > Bundles**, scan a bundle, open **Split bundle** and enter the pieces that can move. QA can place the remainder on hold at the same checkpoint. Print the two replacement labels. Scanning an old label opens its lineage and the replacement labels.
 - Scan the released bundle to finish its next station. The held bundle stays in the station count and appears in the **QC hold pcs** column of **Shifts** and **Reports > Station WIP**. QA can clear it separately. Clearing a partial hold does not skip a later bundle inspection.
 - Merge active, unheld bundles from the same allocation, cutting lay and station checkpoint with **Merge bundles**. Print the new label. Cuts, staging, and output already recorded against an older barcode remain on that barcode's history. Only active labels may record new production. Packed labels remain in place for carton and shipment traceability.
+
+### Offline barcode capture
+
+- Sign in and load the factory order line while connected. Keep that Factory floor tab open during an outage. Scan barcodes from the loaded line, then record station release or completion, bundle QC, production output, split or merge. Enter the actual Dhaka completion time for delayed output on an ended shift.
+- **Floor sync** shows pending operations. They stay in the current browser profile and replay in order when the network returns while the signed-in workspace is open. A pending queue survives a browser restart and retries after the same user signs back in. Use a trusted device. Clearing browser site data removes pending operations.
+- Issuing replacement barcodes and downloading labels resumes when each split or merge is confirmed by the server. Until then, keep the physical portions marked locally. Station totals and reports show confirmed figures.
+- If another device changed a barcode, sync pauses and shows the rejected operation. Review the latest state, then discard the rejected operation and its dependent entries before recording the work again. A lost reply can be retried safely using the original request.
