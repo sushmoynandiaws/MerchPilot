@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
+import { PilotAdmin, PilotPanel, usePilot } from "./lab-pilot";
 import "./lab.css";
 
 const endpoint = "/api/lab/";
@@ -87,6 +88,7 @@ function drillFacts(info: Activity, sheet: Sheet): [string, string][] {
 function Lab() {
   const [catalog, setCatalog] = useState<Activity[]>([]);
   const [active, setActive] = useState<Activity>();
+  const pilot = usePilot(active?.slug);
   const [draft, setDraft] = useState<Draft>();
   const [starter, setStarter] = useState<Draft>();
   const [result, setResult] = useState<Result>();
@@ -159,7 +161,10 @@ function Lab() {
       const negotiation = draft.negotiation;
       const response = await fetch(endpoint + active.slug + "/" + action, {
         method: "POST", credentials: "omit",
-        headers: { "Content-Type": "application/json", "X-MerchPilot": "1" },
+        headers: {
+          "Content-Type": "application/json", "X-MerchPilot": "1",
+          ...(action === "check" && pilot.token ? { "X-Lab-Pilot": pilot.token } : {}),
+        },
         body: JSON.stringify({
           ...draft, sheet: { ...draft.sheet, quantity: Number(draft.sheet.quantity) },
           ...(negotiation ? { negotiation: { ...negotiation,
@@ -168,6 +173,7 @@ function Lab() {
       });
       if (!response.ok) {
         const problem = await response.json().catch(() => null);
+        if (pilot.token && [401, 410].includes(response.status)) pilot.leave();
         throw Error(typeof problem?.detail === "string" ? problem.detail : "অনুরোধটি সম্পন্ন হয়নি। আবার চেষ্টা করো।");
       }
       if (action === "check") {
@@ -205,6 +211,7 @@ function Lab() {
           <a href="#cases">Cases &amp; drills</a>
           <a href="#lesson">Lesson</a>
           <a href="#practice">Practice</a>
+          <a href="#pilot">Closed pilot</a>
           <a href="/about/">MerchPilot</a>
         </nav>
       </div>
@@ -432,8 +439,11 @@ function Lab() {
           </div>}
         </section>}
       </section>
+      <PilotPanel pilot={pilot} />
     </main>
   </>;
 }
 
-createRoot(document.getElementById("lab")!).render(<Lab />);
+createRoot(document.getElementById("lab")!).render(
+  new URLSearchParams(location.search).has("pilot-admin") ? <PilotAdmin /> : <Lab />,
+);

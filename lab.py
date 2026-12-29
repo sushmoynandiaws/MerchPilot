@@ -11,6 +11,7 @@ from pydantic import Field
 
 import merch
 import office
+import lab_pilot
 from domain import Model, require
 from lab_content import CAPSTONE, DRILLS, FIELDS, STYLES, STYLE_INPUTS, activity
 
@@ -335,4 +336,7 @@ def check(slug: str, attempt: Attempt, action: Literal["check", "export"], reque
             "Enter a proposed price for a counteroffer or revised scope only.",
         )
     result = evaluate(attempt, info)
-    return export(attempt, result, info) if action == "export" else result
+    if action == "export":
+        return export(attempt, result, info)
+    lab_pilot.record_check(request, slug, attempt.variant, result)
+    return result
