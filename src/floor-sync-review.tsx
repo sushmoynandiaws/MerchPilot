@@ -1,11 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, fmt, type Values } from "./data";
 
-export function FloorSyncReview({ order, line, offline, revision, onDecision }: {
+export function FloorSyncReview({ order, line, offline, revision, operator, onDecision }: {
   order: number;
   line: number;
   offline: boolean;
   revision: string;
+  operator: (id: number) => string;
   onDecision: () => Promise<void>;
 }) {
   const path = "factory-floor/sync-review";
@@ -65,6 +66,9 @@ export function FloorSyncReview({ order, line, offline, revision, onDecision }: 
       const data = conflict.data;
       const summary = [
         data.kind, data.stage, data.code, data.result,
+        data.shift && "Shift #" + data.shift,
+        data.worker && operator(data.worker),
+        data.minutes && fmt(data.minutes) + " min",
         data.moving_pieces && fmt(data.moving_pieces) + " pcs to move",
         data.hold_remainder && "Hold remainder",
         data.completed_at && data.completed_at.replace("T", " ") + " Dhaka",
@@ -89,6 +93,7 @@ export function FloorSyncReview({ order, line, offline, revision, onDecision }: 
           ))}</tbody>
         </table></div>
         <p>Keeping the recorded state discards this pending action and its dependent scans.
+          {["Split bundle", "Merge bundles"].includes(data.kind) && " Retire any temporary labels printed for this action."}
           {Object.values(conflict.bundles as Record<string, Values>).some(bundle => bundle.superseded_by.length > 0) &&
             " Scan the replacement labels to record any remaining work."}
         </p>

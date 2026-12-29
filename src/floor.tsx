@@ -225,7 +225,7 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
         onChange={event => { if (event.target.value) setMonth(event.target.value); }} />
     </label>}
     {panel === "Offline Sync Review Queue" && access.sync_review && (ref ?
-      <FloorSyncReview key={key} order={ref.po.id} line={ref.i} offline={sync.offline}
+      <FloorSyncReview key={key} order={ref.po.id} line={ref.i} offline={sync.offline} operator={operator}
         revision={revision + "/" + d.revision} onDecision={async () => {
           void sync.flush();
           setData(await api(route));
