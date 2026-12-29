@@ -300,10 +300,10 @@ export function FactoryFloor({ d, initial, reload, go }: {
             </form>
           </details>}
           {access.plan && productionStages.includes(current.next) && <StationHandoff
-            key={current.barcode + current.next} bundle={current} shifts={scanShifts} workers={factoryWorkers}
+            key={"handoff/" + current.barcode + current.next} bundle={current} shifts={scanShifts} workers={factoryWorkers}
             blocked={!!ref.line.productionHold || current.qc_hold || !!current.held_rolls?.length}
             busy={busy} save={send} />}
-          {access.plan && productionStages.includes(current.next) && <form key={current.barcode + current.next} className="row wrap-row" onSubmit={submit(form => ({
+          {access.plan && productionStages.includes(current.next) && <form key={"output/" + current.barcode + current.next} className="row wrap-row" onSubmit={submit(form => ({
             kind: "Scan output", barcode: current.barcode, stage: current.next, worker: number(form, "worker"),
             minutes: number(form, "minutes"), shift: number(form, "shift") || null,
             completed_at: text(form, "completed_at") || null,
@@ -352,7 +352,7 @@ export function FactoryFloor({ d, initial, reload, go }: {
               <button disabled={busy}>Complete rework</button>
             </form>}
           {access.qa && ticket?.status !== "Awaiting repair" &&
-            (current.partial_hold || !["Cutting", "Sewing"].includes(current.next)) && <form key={current.barcode + current.qc_revision} className="row wrap-row" onSubmit={submit(form => ({
+            (current.partial_hold || !["Cutting", "Sewing"].includes(current.next)) && <form key={"qc/" + current.barcode + current.qc_revision} className="row wrap-row" onSubmit={submit(form => ({
             kind: "Bundle QC", barcode: current.barcode, result: text(form, "result"), note: text(form, "note"),
           }))}>
             <label>QC result<select name="result">
