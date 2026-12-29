@@ -238,7 +238,7 @@ floorTest("PO-7801 offline splits, QC holds, merges and station output sync once
         has: page.getByRole("cell", { name: "60", exact: true }),
       }).getByRole("button", { name: /^MPB-/ }).innerText();
       const held = await page.getByRole("row").filter({
-        has: page.getByRole("cell", { name: "QC hold", exact: true }),
+        has: page.getByRole("cell", { name: "40", exact: true }),
       }).getByRole("button", { name: /^MPB-/ }).innerText();
       await button("Focus scanner").click();
       await scan.fill(barcode);
@@ -273,6 +273,11 @@ floorTest("PO-7801 offline splits, QC holds, merges and station output sync once
       const mergeTemp = await page.getByRole("row").filter({
         has: page.getByRole("cell", { name: "100", exact: true }),
       }).getByRole("button", { name: /^9[0-9]{23}$/ }).innerText();
+      const [mergedPreview] = await Promise.all([
+        page.waitForEvent("popup"), page.getByRole("button", { name: "Print temporary label" }).click(),
+      ]);
+      await expect(mergedPreview.getByText(mergeTemp, { exact: true })).toBeVisible();
+      await mergedPreview.close();
       await scan.fill(mergeTemp);
       await scan.press("Enter");
       await expect(page.getByText(mergeTemp + " opened from the loaded line")).toBeVisible();
