@@ -274,7 +274,7 @@ floorTest("PO-7801 offline splits, QC holds, merges and station output sync once
     await button("Record " + stage).click();
     await expect(button("Record " + stage)).toHaveCount(0);
   }
-  expect((await order()).lines[0].counts.Packing).toBe(100);
+  await expect.poll(async () => (await order()).lines[0].counts.Packing, { timeout: 15000 }).toBe(100);
   await button("Shifts").click();
   await expect(page.getByText(/Actual 100 pcs · Variance -348 pcs/)).toBeVisible();
   await page.getByText("Hourly target vs actual", { exact: true }).click();

@@ -173,6 +173,7 @@ export function pendingBundle(bundle: Values, queue: Entry[], shifts: Values[]) 
     if (entry.error || !basis) continue;
     if ("event" in basis && basis.event !== (bundle.events.at(-1)?.id ?? 0)) break;
     const { data } = entry;
+    view.projectedPending = true;
     if (["Split bundle", "Merge bundles"].includes(data.kind)) {
       view.pendingReplacement = true;
     } else if (data.kind === "Bundle QC") {

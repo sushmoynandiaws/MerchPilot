@@ -293,6 +293,7 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
                 <td>{bundle.quantity}</td>
                 <td>{bundle.pendingReplacement ? "Replacement pending" :
                   bundle.qc_hold || bundle.held_rolls?.length ? "QC hold" : bundle.next || "Packed"}
+                  {bundle.projectedPending && !bundle.pendingReplacement && <small> / Pending sync</small>}
                   {bundle.lay_reference && <small> · {bundle.lay_reference} / {bundle.shade_lot}</small>}</td>
                 <td>{!sync.offline && !bundle.pendingReplacement && <div className="row wrap-row">
                   <a className="btn" href={apiURL("factory-floor/labels/" + bundle.id +
