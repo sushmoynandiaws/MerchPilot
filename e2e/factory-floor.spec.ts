@@ -136,7 +136,7 @@ floorTest("PO-7801 split labels, QC hold, station WIP and production stay in syn
   await button("Create bundle").click();
   const bundle = page.getByRole("button", { name: /^MPB-/ });
   await expect(bundle).toHaveCount(1);
-  const barcode = await bundle.innerText();
+  let barcode = await bundle.innerText();
   const [download] = await Promise.all([
     page.waitForEvent("download"), page.getByRole("link", { name: "Label PDF" }).click(),
   ]);
@@ -224,6 +224,7 @@ floorTest("PO-7801 split labels, QC hold, station WIP and production stay in syn
       await page.getByLabel("Merge reason").fill("Both cleared Collar");
       await button("Create merged label").click();
       await expect(page.getByRole("status").filter({ hasText: "New bundle labels" })).toContainText("100 pcs");
+      barcode = await page.getByRole("button", { name: /^MPB-/ }).innerText();
       await button("Shifts").click();
       await expect(page.getByText("Largest station queue · Sleeve join · 100 pcs")).toBeVisible();
       await button("Bundles").click();
