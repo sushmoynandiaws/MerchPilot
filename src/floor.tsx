@@ -3,7 +3,8 @@ import { api, apiURL, factoryName, fmt, updates, type Data, type Values } from "
 import { CuttingLays, FabricImpact } from "./traceability";
 import { productionStages, ShiftPlanning } from "./shift-ops";
 import { OperationRegister, SkillMatrix, StationHandoff } from "./industrial";
-import { offlineKinds, pendingBundle, useFloorSync } from "./floor-sync";
+import { offlineKinds, projectBundles, useFloorSync } from "./floor-sync";
+import { printTemporaryLabel } from "./temporary-label";
 
 const number = (form: FormData, key: string) => Number(form.get(key));
 const text = (form: FormData, key: string) => String(form.get(key) ?? "");
@@ -29,7 +30,7 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
   const [revision, refresh] = useState(0);
   const [barcode, setBarcode] = useState("");
   const [scanText, setScanText] = useState("");
-  const [stock, setStock] = useState(() =>
+  const [stock, setStock] = useState<"50x30" | "4x2">(() =>
     localStorage.getItem("merchpilot-bundle-label-stock") === "4x2" ? "4x2" : "50x30",
   );
   const scanner = useRef<HTMLInputElement>(null);
@@ -38,7 +39,7 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
     "&line=" + (ref?.i ?? 0) + "&month=" + month + "-01";
 
   const sync = useFloorSync(login, async results => {
-    const { result, entry } = results.at(-1)!;
+    const { result, entry } = [...results].reverse().find(row => row.result.replacements?.length) ?? results.at(-1)!;
     const state = await api(route);
     setData(state);
     if (result.replacements?.length) {
@@ -70,7 +71,7 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
     inform("");
     try {
       if (login && offlineKinds.has(body.kind)) {
-        await sync.enqueue(body, rawBundles, data?.scan_shifts || []);
+        await sync.enqueue(body, bundles, data?.scan_shifts || [], setBarcode);
         return;
       }
       if (sync.offline) throw Error("Reconnect to save this operation.");
@@ -106,15 +107,16 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
     inform("");
     setBarcode("");
     setScanText("");
-    if (!/^MPB-[1-9][0-9]{0,11}$/.test(code)) {
+    if (!/^(?:MPB-[1-9][0-9]{0,11}|9[0-9]{23})$/.test(code)) {
       fail("Scan or enter a MerchPilot bundle barcode.");
       return;
     }
-    if (sync.offline) {
-      if (!rawBundles.some(bundle => bundle.barcode === code)) {
+    const localBundle = bundles.find(bundle => bundle.barcode === code || bundle.temporary_barcode === code);
+    if (sync.offline || localBundle?.producer) {
+      if (!localBundle) {
         fail("This barcode is outside the loaded line. Reconnect to look it up.");
       } else {
-        setBarcode(code);
+        setBarcode(localBundle.barcode);
         inform(code + " opened from the loaded line");
       }
       return;
@@ -129,11 +131,12 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
       } else {
         setData(await api(route));
       }
-      setBarcode(code);
-      inform(match.superseded_by ? code + " has been replaced" : code + " opened");
+      setBarcode(match.barcode || code);
+      inform(match.superseded_by ? code + " has been replaced" :
+        match.barcode ? code + " mapped to " + match.barcode : code + " opened");
     } catch (err) {
-      if (err instanceof TypeError && rawBundles.some(bundle => bundle.barcode === code)) {
-        setBarcode(code);
+      if (err instanceof TypeError && localBundle) {
+        setBarcode(localBundle.barcode);
         inform(code + " opened from the loaded line");
       } else fail((err as Error).message);
     } finally {
@@ -149,8 +152,8 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
   const rawBundles: Values[] = jobs.flatMap(job => (job.bundles as Values[]).map(bundle => ({
     ...bundle, workLine: job.work_line, size: job.size,
   })));
-  const bundles = rawBundles.map(bundle => pendingBundle(bundle, sync.queue, data.scan_shifts || []));
-  const current = bundles.find(bundle => bundle.barcode === barcode.trim().toUpperCase());
+  const bundles = projectBundles(rawBundles, sync.queue, data.scan_shifts || []);
+  const current = bundles.find(bundle => bundle.barcode === barcode || bundle.temporary_barcode === barcode);
   const shifts = (data.shifts || []) as Values[];
   const stationJobs = jobs.map<Values>(job => ({ ...job, bundles: bundles.filter(bundle => bundle.allocation === job.id) }));
   const scanShifts = ((data.scan_shifts || []) as Values[]).filter(shift => current &&
@@ -188,7 +191,7 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
       <h3>Floor sync</h3>
       <p role="status">{sync.offline ? "Offline" : "Connected"} / {sync.queue.length} pending</p>
       {sync.message && <p>{sync.message}</p>}
-      {sync.offline && <p>Scan barcodes on this loaded line. Reports, labels and station totals reflect the last server update.</p>}
+      {sync.offline && <p>Scan barcodes on this loaded line. Reports and station totals reflect the last server update.</p>}
       <ul>{sync.queue.map(entry => <li key={entry.key}>
         {entry.data.kind} / {Object.keys(entry.sync.basis).join(" + ")}
         {entry.error && <><p role="alert">{entry.error}</p>
@@ -258,7 +261,7 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
         <h3>Line work and bundle labels</h3>
         <label>Thermal label size
           <select value={stock} onChange={event => {
-            const size = event.target.value;
+            const size = event.target.value === "4x2" ? "4x2" : "50x30";
             setStock(size);
             localStorage.setItem("merchpilot-bundle-label-stock", size);
           }}>
@@ -268,7 +271,7 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
         </label>
         {bundles.length > 0 && <p>Open Print label, select matching printer stock and use Actual size (100%).</p>}
         {stationJobs.map(job => {
-          const active = (job.bundles as Values[]).filter(bundle => !bundle.superseded_by?.length);
+          const active = (job.bundles as Values[]).filter(bundle => !bundle.superseded_by?.length && !bundle.pendingSuccessors?.length);
           const remaining = job.quantity - active.reduce((sum, bundle) => sum + bundle.quantity, 0);
           return <section key={job.id} className="stack">
             <h4>{job.work_line} · {job.size} · {fmt(job.quantity)} pcs · {job.target}</h4>
@@ -294,8 +297,15 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
                 <td>{bundle.pendingReplacement ? "Replacement pending" :
                   bundle.qc_hold || bundle.held_rolls?.length ? "QC hold" : bundle.next || "Packed"}
                   {bundle.projectedPending && !bundle.pendingReplacement && <small> / Pending sync</small>}
+                  {!bundle.producer && bundle.temporary_barcode && <small> / Temporary {bundle.temporary_barcode}</small>}
                   {bundle.lay_reference && <small> · {bundle.lay_reference} / {bundle.shade_lot}</small>}</td>
-                <td>{!sync.offline && !bundle.pendingReplacement && <div className="row wrap-row">
+                <td>{bundle.producer ? <button type="button" onClick={() => {
+                  try {
+                    printTemporaryLabel(bundle.barcode, bundle.quantity, bundle.qc_hold, stock);
+                  } catch (err) {
+                    fail((err as Error).message);
+                  }
+                }}>Print temporary label</button> : !sync.offline && !bundle.pendingReplacement && <div className="row wrap-row">
                   <a className="btn" href={apiURL("factory-floor/labels/" + bundle.id +
                     "?stock=" + stock + "&preview=true")} target="_blank" rel="noopener">Print label</a>
                   <a className="btn" href={apiURL("factory-floor/labels/" + bundle.id + "?stock=" + stock)}>Label PDF</a>
@@ -326,7 +336,11 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
             Barcode replaced. Open the current labels.
             {current.superseded_by.map((ident: number) => <button type="button" key={ident}
               onClick={() => setBarcode("MPB-" + ident)}>Open MPB-{ident}</button>)}
-          </div> : current.pendingReplacement ? <p>Waiting for the server to issue replacement labels.</p> : <>
+          </div> : current.pendingReplacement ? <div className="row wrap-row">
+            {current.pendingSuccessors?.length ? <>Open the temporary labels.
+              {current.pendingSuccessors.map((code: string) => <button key={code} type="button"
+                onClick={() => setBarcode(code)}>Open {code}</button>)}</> : <p>Waiting for replacement labels.</p>}
+          </div> : <>
           {canReshape(current) && (access.qa || access.plan) && current.quantity > 1 && <details key={current.id + "/split"}>
             <summary>Split bundle</summary>
             <form className="row wrap-row" onSubmit={submit(form => ({

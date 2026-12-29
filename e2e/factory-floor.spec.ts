@@ -197,7 +197,23 @@ floorTest("PO-7801 offline splits, QC holds, merges and station output sync once
       await page.getByLabel("Split reason").fill("Forty pieces need inspection");
       await button("Create split labels").click();
       await expect(page.getByText("Offline / 1 pending")).toBeVisible();
-      await expect(page.getByText("Waiting for the server to issue replacement labels.")).toBeVisible();
+      const temporaryRow = page.getByRole("row").filter({
+        has: page.getByRole("cell", { name: "60", exact: true }),
+      });
+      const temp = await temporaryRow.getByRole("button", { name: /^9[0-9]{23}$/ }).innerText();
+      const [previewLabel] = await Promise.all([
+        page.waitForEvent("popup"), temporaryRow.getByRole("button", { name: "Print temporary label" }).click(),
+      ]);
+      await expect(previewLabel.getByText(temp, { exact: true })).toBeVisible();
+      await expect(previewLabel.locator("svg rect").first()).toBeVisible();
+      await previewLabel.close();
+      await scan.fill(temp);
+      await scan.press("Enter");
+      await expect(page.getByText(temp + " opened from the loaded line")).toBeVisible();
+      await page.getByLabel("Station operator for Collar").selectOption(operator1);
+      await page.getByLabel("Station completion").fill(yesterday + "T17:32");
+      await button("Complete Collar").click();
+      await expect(page.getByText("Offline / 2 pending")).toBeVisible();
       let splitRequests = 0;
       const requestIDs: string[] = [];
       await page.route("**/api/factory-floor", async route => {
@@ -222,16 +238,16 @@ floorTest("PO-7801 offline splits, QC holds, merges and station output sync once
         has: page.getByRole("cell", { name: "60", exact: true }),
       }).getByRole("button", { name: /^MPB-/ }).innerText();
       const held = await page.getByRole("row").filter({
-        has: page.getByRole("cell", { name: "QC hold", exact: true }),
+        has: page.getByRole("cell", { name: "40", exact: true }),
       }).getByRole("button", { name: /^MPB-/ }).innerText();
       await button("Focus scanner").click();
       await scan.fill(barcode);
       await scan.press("Enter");
       await expect(page.getByText("Barcode replaced. Open the current labels.")).toBeVisible();
-      await button("Open " + moving).click();
-      await page.getByLabel("Station operator for Collar").selectOption(operator1);
-      await page.getByLabel("Station completion").fill(yesterday + "T17:32");
-      await button("Complete Collar").click();
+      await scan.fill(temp);
+      await scan.press("Enter");
+      await expect(page.getByText(temp + " mapped to " + moving)).toBeVisible();
+      await expect(button("Complete Sleeve join")).toBeVisible();
       await button("Shifts").click();
       await expect(page.getByText(/Largest station queue.*Sleeve join.*60 pcs/)).toBeVisible();
       const collarRow = page.getByRole("row").filter({
@@ -254,8 +270,19 @@ floorTest("PO-7801 offline splits, QC holds, merges and station output sync once
       await page.getByLabel("Merge reason").fill("Both cleared Collar");
       await button("Create merged label").click();
       await expect(page.getByText("Offline / 3 pending")).toBeVisible();
+      const mergeTemp = await page.getByRole("row").filter({
+        has: page.getByRole("cell", { name: "100", exact: true }),
+      }).getByRole("button", { name: /^9[0-9]{23}$/ }).innerText();
+      const [mergedPreview] = await Promise.all([
+        page.waitForEvent("popup"), page.getByRole("button", { name: "Print temporary label" }).click(),
+      ]);
+      await expect(mergedPreview.getByText(mergeTemp, { exact: true })).toBeVisible();
+      await mergedPreview.close();
+      await scan.fill(mergeTemp);
+      await scan.press("Enter");
+      await expect(page.getByText(mergeTemp + " opened from the loaded line")).toBeVisible();
       await context.setOffline(false);
-      await expect(page.getByRole("status").filter({ hasText: "New bundle labels" })).toContainText("100 pcs");
+      await expect(page.getByRole("status").filter({ hasText: "New bundle labels" })).toContainText("100 pcs", { timeout: 20000 });
       barcode = await page.getByRole("row").filter({
         has: page.getByRole("cell", { name: "100", exact: true }),
       }).getByRole("button", { name: /^MPB-/ }).innerText();

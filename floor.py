@@ -36,7 +36,7 @@ LineIndex = Annotated[int, Field(ge=0)]
 Minutes = Annotated[int, Field(ge=0, le=1440)]
 STEPS = ("Cutting", "Sewing", "Bundle QC", "Finishing", "Packing")
 PRODUCTION = Literal["Cutting", "Sewing", "Finishing", "Packing"]
-BARCODE = r"^MPB-[1-9][0-9]{0,11}$"
+BARCODE = floor_sync.BARCODE
 LabelStock = Literal["standard", "50x30", "4x2"]
 LABEL_SIZES = {"standard": (4 * inch, 2.5 * inch), "50x30": (50 * mm, 30 * mm), "4x2": (4 * inch, 2 * inch)}
 
@@ -306,7 +306,7 @@ def payroll_totals(rows, allowance, deduction):
     }
 
 
-def save(c, user, data, *, closed=None):
+def save(c, user, data, *, closed=None, temporary_labels=()):
     if closed is None:
         _, closed = ledger.lock(c)
     body = data.model_dump(mode="json", exclude={"kind"})
@@ -361,7 +361,7 @@ def save(c, user, data, *, closed=None):
 
     if isinstance(data, (bundle_flow.Split, bundle_flow.Merge)):
         bundle, job, _, _ = bundle_context(c, user, int(data.barcode[4:]))
-        return bundle_flow.save(c, user, data, bundle, job)
+        return bundle_flow.save(c, user, data, bundle, job, temporary_labels)
 
     if isinstance(data, (Scan, Check, shift_ops.OpenRework, shift_ops.Repair, industrial.Move)):
         qa = isinstance(data, (Check, shift_ops.OpenRework))

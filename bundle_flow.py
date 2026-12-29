@@ -1,12 +1,9 @@
 """Bundle lineage changes preserve recorded output and retire original labels."""
 
-from typing import Annotated, Literal
-
-from pydantic import Field
+from typing import Literal
 
 from domain import Model, Qty, Short, require
-
-Barcode = Annotated[str, Field(pattern=r"^MPB-[1-9][0-9]{0,11}$")]
+from floor_sync import Barcode
 
 
 class Split(Model):
@@ -46,7 +43,7 @@ def checkpoint(bundle):
     )
 
 
-def save(c, user, data, bundle, job):
+def save(c, user, data, bundle, job, temporary_labels=()):
     import floor
     import industrial
     import traceability
@@ -96,9 +93,12 @@ def save(c, user, data, bundle, job):
         )["route"]
         route = route | {"last_completion": latest_route["last_completion"]}
     replacements = []
-    for quantity, held in portions:
+    for index, (quantity, held) in enumerate(portions):
+        alias = (
+            {"temporary_barcode": temporary_labels[index]} if temporary_labels else {}
+        )
         child = floor.append(
-            c, user, "Bundle", job["id"], inherited | {"quantity": quantity}
+            c, user, "Bundle", job["id"], inherited | {"quantity": quantity} | alias
         )
         child_id = child["id"]
         if route:
@@ -136,6 +136,7 @@ def save(c, user, data, bundle, job):
                 "barcode": f"MPB-{child_id}",
                 "quantity": quantity,
                 "qc_hold": held,
+                **alias,
             }
         )
     ids = [child["id"] for child in replacements]

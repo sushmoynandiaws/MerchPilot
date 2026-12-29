@@ -10,6 +10,7 @@ from pydantic import Field
 from sqlalchemy import select
 
 from domain import Model, Short, require
+from floor_sync import Barcode
 
 ID = Annotated[int, Field(gt=0)]
 Stage = Literal["Cutting", "Sewing", "Finishing", "Packing"]
@@ -44,7 +45,7 @@ class Skill(Model):
 
 class Move(Model):
     kind: Literal["Release to stations", "Complete station", "Cancel station release"]
-    barcode: str = Field(pattern=r"^MPB-[1-9][0-9]{0,11}$")
+    barcode: Barcode
     shift: ID
     code: OperationCode | None = None
     worker: ID | None = None
