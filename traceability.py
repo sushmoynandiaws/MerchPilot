@@ -311,7 +311,8 @@ def pack_links(c, order, line, cartons, links, other_packs):
         seen.add((link.carton, link.bundle))
         bundle = bundles.get(link.bundle)
         require(
-            bundle and not bundle["superseded_by"] and bundle.get("lay") in by_lay and not bundle["next"],
+            bundle and not bundle["superseded_by"] and not bundle["rejected"]
+            and bundle.get("lay") in by_lay and not bundle["next"],
             "Choose a packed, traced bundle from this allocation",
         )
         require(

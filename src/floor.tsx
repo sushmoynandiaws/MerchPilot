@@ -166,7 +166,7 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
     shift.work_line.toLowerCase() === current.workLine.toLowerCase() && shift.stage === current.next);
   const shiftRequired = scanShifts.some(shift => shift.end.slice(0, 10) >= d.today);
   const ticket = current?.rework;
-  const canReshape = (bundle: Values) => !bundle.pendingReplacement && !bundle.superseded_by?.length && bundle.next
+  const canReshape = (bundle: Values) => !bundle.rejected && !bundle.pendingReplacement && !bundle.superseded_by?.length && bundle.next
     && !bundle.qc_hold && !bundle.held_rolls?.length && (!bundle.rework || bundle.rework.status === "Cleared");
   const mergeOptions = current && canReshape(current) ? bundles.filter(bundle => bundle.id !== current.id
     && canReshape(bundle) && bundle.allocation === current.allocation && bundle.lay === current.lay
@@ -239,7 +239,9 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
         "Shipment Management/documents/" + row.order + "-" + row.line + "/" + row.booking)} />
     </>}
     {panel === "Shifts" && ref && <ShiftPlanning key={key} plans={shifts} jobs={jobs}
-      order={ref.po.id} line={ref.i} today={d.today} allowed={access.plan} busy={busy} save={send}
+      order={ref.po.id} line={ref.i} today={d.today} allowed={access.plan}
+      supervisor={access.close_shift} closing={data.shift_closing || {}}
+      busy={busy || sync.offline} save={send}
       states={bulletins} workers={factoryWorkers} skills={skills} />}
     {panel === "Bulletins" && ref && <>
       <label>Bulletin stage<select value={bulletinStage} onChange={event => setBulletinStage(event.target.value)}>
@@ -309,7 +311,7 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
               <tr key={bundle.id}>
                 <td><button onClick={() => setBarcode(bundle.barcode)}>{bundle.barcode}</button></td>
                 <td>{bundle.quantity}</td>
-                <td>{bundle.pendingReplacement ? "Replacement pending" :
+                <td>{bundle.rejected ? "Rejected" : bundle.pendingReplacement ? "Replacement pending" :
                   bundle.qc_hold || bundle.held_rolls?.length ? "QC hold" : bundle.next || "Packed"}
                   {bundle.projectedPending && !bundle.pendingReplacement && <small> / Pending sync</small>}
                   {!bundle.producer && bundle.temporary_barcode && <small> / Temporary {bundle.temporary_barcode}</small>}
@@ -342,7 +344,7 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
         </form>
         <p>Use a keyboard-mode scanner with an Enter suffix, or type a barcode and press Enter.</p>
         {current && <>
-          <p>{current.barcode} · {current.workLine} · {current.quantity} pcs · {current.next || "Packed"}</p>
+          <p>{current.barcode} · {current.workLine} · {current.quantity} pcs · {current.rejected ? "Rejected" : current.next || "Packed"}</p>
           {!!current.parents?.length && <div className="row wrap-row">
             Source labels {current.parents.map((ident: number) => <button type="button" key={ident}
               onClick={() => setBarcode("MPB-" + ident)}>Original MPB-{ident}</button>)}
@@ -355,7 +357,7 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
             {current.pendingSuccessors?.length ? <>Open the temporary labels.
               {current.pendingSuccessors.map((code: string) => <button key={code} type="button"
                 onClick={() => setBarcode(code)}>Open {code}</button>)}</> : <p>Waiting for replacement labels.</p>}
-          </div> : <>
+          </div> : current.rejected ? <p role="status">QA rejected this bundle. Its pieces were removed from station WIP.</p> : <>
           {canReshape(current) && (access.qa || access.plan) && current.quantity > 1 && <details key={current.id + "/split"}>
             <summary>Split bundle</summary>
             <form className="row wrap-row" onSubmit={submit(form => ({
@@ -411,6 +413,22 @@ export function FactoryFloor({ d, initial, login, reload, go }: {
                   current.route.next_index === shift.stations.length))}>Record {current.next}</button>
           </form>}
           {!!current.held_rolls?.length && <p role="status">Fabric QC hold · {current.held_rolls.join(", ")}</p>}
+          {access.qa && current.qc_hold && current.route && <details key={"reject/" + current.barcode}>
+            <summary>Reject QC-held bundle</summary>
+            <form className="row wrap-row" onSubmit={submit(form => ({
+              kind: "Reject held bundle", barcode: current.barcode,
+              shift: number(form, "reject_shift"), completed_at: text(form, "reject_time"), note: text(form, "reject_note"),
+            }))}>
+              <label>Reject shift<select name="reject_shift" required defaultValue="">
+                <option value="">Choose a shift</option>
+                {scanShifts.filter(shift => shift.bulletin === current.route.bulletin).map(shift =>
+                  <option key={shift.id} value={shift.id}>{shift.name} · {shift.start.replace("T", " ")}</option>)}
+              </select></label>
+              <label>Reject time (Dhaka)<input name="reject_time" type="datetime-local" required /></label>
+              <label>Reject reason<input name="reject_note" required maxLength={90} /></label>
+              <button disabled={busy || sync.offline}>Reject {current.quantity} pcs</button>
+            </form>
+          </details>}
           {ticket && <p role="status">Rework · {ticket.status} · {ticket.pieces} pcs · {ticket.defect}</p>}
           {access.qa && current.qc_hold && (!ticket || ticket.status === "Cleared") &&
             <form className="row wrap-row" onSubmit={submit(form => ({

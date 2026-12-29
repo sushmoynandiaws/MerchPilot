@@ -1,15 +1,100 @@
 from datetime import datetime
 from io import BytesIO
+from uuid import uuid4
 
 from openpyxl import load_workbook
 
 import line_balance
+import floor
 import shift_ops
-from domain import today
+from domain import DHAKA, today
 from test_erp import sign
 from test_floor import order, post, prepare
 
 pytest_plugins = ("test_erp",)
+
+
+def test_po_7801_shift_close_reconciles_transfers_holds_rejects_and_late_movements(client, monkeypatch):
+    c = client
+    day = today()
+    clock = [datetime.fromisoformat(day + "T08:30")]
+    monkeypatch.setattr(shift_ops, "local_now", lambda: clock[0])
+    monkeypatch.setattr(floor, "now", lambda: clock[0].replace(tzinfo=DHAKA).isoformat())
+    prepare(c)
+    sign(c, "manager")
+    worker = post(c, "Register operator", code="CLOSE-01", name="Line operator",
+                  factory="Delta Knits", hourly=75, overtime_hourly=150)["id"]
+    post(c, "Record operator skill", worker=worker, code="SEW", machine="Lockstitch",
+         level="Qualified", evidence="Operator assessment")
+    sign(c, "reviewer")
+    job = post(c, "Allocate line", order=1, line=0, work_line="Line A",
+               size="M", quantity=110, target=day)["id"]
+    operation = {"code": "SEW", "name": "Sew", "machine": "Lockstitch", "smv": "1"}
+    subject = {"order": 1, "line": 0, "stage": "Sewing"}
+    draft = post(c, "Draft bulletin", **subject, operations=[operation])["id"]
+    bulletin = post(c, "Approve bulletin", **subject, expected=draft)["id"]
+    slots = {"work_line": "Line A", "break_minutes": 0, "bulletin": bulletin, "staffing": {"SEW": [worker]}}
+    shift = post(c, "Plan shift", **subject, **slots, name="Shift A",
+                 start=day + "T08:00", end=day + "T12:00")["id"]
+    second = post(c, "Plan shift", **subject, **slots, name="Shift B",
+                  start=day + "T12:00", end=day + "T16:00")["id"]
+    first_barcode = "MPB-" + str(post(c, "Create bundle", allocation=job, quantity=100)["id"])
+    returned = "MPB-" + str(post(c, "Create bundle", allocation=job, quantity=10)["id"])
+    for barcode in (first_barcode, returned):
+        post(c, "Scan output", barcode=barcode, stage="Cutting", worker=worker, minutes=10)
+        post(c, "Release to stations", barcode=barcode, shift=shift)
+    post(c, "Cancel station release", barcode=returned, shift=shift)
+    clock[0] = datetime.fromisoformat(day + "T12:05")
+    release = c.get("/api/factory-floor?order=1&line=0").json()["allocations"][0]["bundles"][0]["events"][-1]
+    offline_split = c.post("/api/factory-floor", json={
+        "data": {"kind": "Split bundle", "barcode": first_barcode, "moving_pieces": 60,
+                 "hold_remainder": True, "note": "Segregate defects"},
+        "sync": {"login": "reviewer", "request": str(uuid4()), "occurred_at": day + "T10:30",
+                 "basis": {first_barcode: {"event": release["id"]}}},
+    })
+    assert offline_split.is_success, offline_split.text
+    moving, held = offline_split.json()["replacements"]
+    post(c, "Complete station", barcode=moving["barcode"], shift=shift, code="SEW", worker=worker,
+         completed_at=day + "T10:35")
+    post(c, "Scan output", barcode=moving["barcode"], stage="Sewing", shift=shift,
+         worker=worker, minutes=20, completed_at=day + "T10:40")
+
+    def state(ident=shift):
+        return c.get("/api/factory-floor?order=1&line=0").json()["shift_closing"][str(ident)]
+
+    expected = {"opening": 0, "received": 110, "transferred": 60, "returned": 10,
+                "rejected": 0, "closing": 40, "held": 40}
+    assert state()["expected"] == expected
+    assert state(second)["expected"]["opening"] == 40
+    assert state(second)["expected"]["held"] == 40
+    sewing = c.get("/api/factory-floor?order=1&line=0").json()["shifts"][0]
+    assert sewing["balance"]["stations"][0]["held_wip"] == 40
+    counted = post(c, "Record shift count", shift=shift, revision=0,
+                   observed=expected | {"transferred": 59}, note="Handover sheet 7801")
+    assert state()["status"] == "Needs review"
+    sign(c, "assistant")
+    post(c, "Close shift", 403, shift=shift, revision=counted["id"], expected=expected, note="Denied")
+    sign(c, "manager")
+    closed = post(c, "Close shift", shift=shift, revision=counted["id"], expected=expected,
+                  note="Extra transfer confirmed on the station scan")
+    assert state()["status"] == "Closed with variance"
+    sign(c, "reviewer")
+    post(c, "Reject held bundle", barcode=held["barcode"], shift=shift,
+         completed_at=day + "T11:55", note="QA confirmed unrecoverable defects")
+    post(c, "Bundle QC", 422, barcode=held["barcode"], result="Pass", note="Already rejected")
+    assert state()["status"] == "Needs recheck"
+    assert state(second)["expected"]["opening"] == 0
+    latest = expected | {"held": 0, "rejected": 40, "closing": 0}
+    assert state()["expected"] == latest
+    counted = post(c, "Record shift count", shift=shift, revision=closed["id"],
+                   observed=latest, note="Count corrected using QA disposition")
+    post(c, "Close shift", 409, shift=shift, revision=counted["id"], expected=expected, note="Old snapshot")
+    post(c, "Close shift", shift=shift, revision=counted["id"], expected=latest, note="Count and ledger match")
+    params = {"ids": [1], "end": day, "view": "Shift closing", "format": "json"}
+    reports = [row for row in c.post("/api/report", json=params).json()["rows"] if row["Shift"] == "Shift A"]
+    assert {row["Status"] for row in reports} == {"Closed"}
+    assert {row["Measure"]: row["System"] for row in reports}["Rejected"] == 40
+    assert c.post("/api/report", json=params | {"format": "pdf"}).content.startswith(b"%PDF")
 
 
 def test_po_7801_shift_output_and_rework_feed_the_report(client, monkeypatch):

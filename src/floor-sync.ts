@@ -10,7 +10,7 @@ type Basis = { event: number } | { request: string };
 type Entry = {
   key: string;
   data: Values;
-  sync: { request: string; login: string; basis: Record<string, Basis>; temporary_labels?: boolean };
+  sync: { request: string; login: string; basis: Record<string, Basis>; temporary_labels?: boolean; occurred_at?: string };
   error?: string;
   conflict?: number;
   acknowledged?: Values;
@@ -192,7 +192,10 @@ export function useFloorSync(login: string, saved: (results: Saved[]) => Promise
     const entry = {
       key: prefix + Math.max(Date.now(), last + 1) + "/" + request,
       data: { ...body },
-      sync: { request, login, basis, temporary_labels: changesLabels(body.kind) },
+      sync: {
+        request, login, basis, temporary_labels: changesLabels(body.kind),
+        occurred_at: body.kind === "Complete station" || body.kind === "Scan output" ? undefined : dhakaMinute(),
+      },
     };
     if (!entry.data.completed_at && (body.kind === "Complete station" || (body.kind === "Scan output" && body.shift))) {
       const when = dhakaMinute();

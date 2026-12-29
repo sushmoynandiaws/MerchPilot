@@ -17,6 +17,7 @@ import bundle_flow
 import floor_sync
 import industrial
 import ledger
+import shift_closing
 import shift_ops
 import store as db
 import traceability
@@ -145,6 +146,9 @@ class Write(Model):
         | shift_ops.Downtime
         | shift_ops.OpenRework
         | shift_ops.Repair
+        | shift_closing.Count
+        | shift_closing.Close
+        | shift_closing.Reject
         | industrial.Bulletin
         | industrial.Skill
         | industrial.Move
@@ -248,6 +252,7 @@ def bundle_state(bundle, events):
         route=industrial.route_state(events, next_step),
         events=events,
         qc_hold=qc.get("result") == "Hold",
+        rejected=any(row["result"] == "Rejected" for row in events),
         qc_revision=qc.get("id"),
         partial_hold=qc.get("stage") == "Partial QC" and qc.get("result") == "Hold",
         superseded_by=superseded,
@@ -306,7 +311,7 @@ def payroll_totals(rows, allowance, deduction):
     }
 
 
-def save(c, user, data, *, closed=None, temporary_labels=()):
+def save(c, user, data, *, closed=None, temporary_labels=(), wip_at=None):
     if closed is None:
         _, closed = ledger.lock(c)
     body = data.model_dump(mode="json", exclude={"kind"})
@@ -316,6 +321,26 @@ def save(c, user, data, *, closed=None, temporary_labels=()):
         return industrial.save_register(c, user, data)
     if isinstance(data, (shift_ops.Plan, shift_ops.Downtime)):
         return shift_ops.save(c, user, data)
+    if isinstance(data, (shift_closing.Count, shift_closing.Close)):
+        return shift_closing.save(c, user, data)
+    if isinstance(data, shift_closing.Reject):
+        user.allow(user.permits("QA"))
+        bundle, job, _, _ = bundle_context(c, user, int(data.barcode[4:]))
+        route = bundle["route"]
+        require(route and bundle["qc_hold"] and not bundle["rejected"],
+                "Reject only an active QC-held station bundle")
+        plan = shift_ops.for_scan(c, job, bundle["next"], data.shift, data.completed_at)
+        require(plan.get("bulletin") == route["bulletin"], "Choose a shift using the bundle bulletin")
+        require(
+            not bundle["last_completion"] or data.completed_at >= datetime.fromisoformat(bundle["last_completion"]),
+            "Reject time cannot precede the last operation",
+        )
+        return append(c, user, "Bundle event", bundle["id"], {
+            **industrial.route_fields(route, bundle["next"], "Rejected"),
+            "stage": "Partial QC", "result": "Rejected", "day": today(),
+            "station_shift": plan["id"], "work_line": job["work_line"], "quantity": bundle["quantity"],
+            "completed_at": data.completed_at.isoformat(timespec="minutes"), "note": data.note,
+        })
     if isinstance(data, Allocation):
         user.allow(can_plan(user))
         po, item, factory = subject(c, user, data.order, data.line)
@@ -361,7 +386,7 @@ def save(c, user, data, *, closed=None, temporary_labels=()):
 
     if isinstance(data, (bundle_flow.Split, bundle_flow.Merge)):
         bundle, job, _, _ = bundle_context(c, user, int(data.barcode[4:]))
-        return bundle_flow.save(c, user, data, bundle, job, temporary_labels)
+        return bundle_flow.save(c, user, data, bundle, job, temporary_labels, wip_at=wip_at)
 
     if isinstance(data, (Scan, Check, shift_ops.OpenRework, shift_ops.Repair, industrial.Move)):
         qa = isinstance(data, (Check, shift_ops.OpenRework))
@@ -373,8 +398,9 @@ def save(c, user, data, *, closed=None, temporary_labels=()):
         job = get(c, "Allocation", bundle["allocation"])
         po, item, factory = subject(c, user, job["order"], job["line"])
         require(not bundle["superseded_by"], "This barcode has been replaced. Scan a successor barcode")
+        require(not bundle["rejected"], "This bundle was rejected and cannot be processed")
         if isinstance(data, industrial.Move):
-            return industrial.save_move(c, user, data, bundle, job, item)
+            return industrial.save_move(c, user, data, bundle, job, item, wip_at=wip_at)
         if isinstance(data, (shift_ops.OpenRework, shift_ops.Repair)):
             return shift_ops.save_rework(c, user, data, bundle, job, factory)
         stage = "Bundle QC" if isinstance(data, Check) else data.stage
@@ -405,6 +431,7 @@ def save(c, user, data, *, closed=None, temporary_labels=()):
                           "rework_shift": ticket["rework_shift"], "pieces": ticket["pieces"]}
             if bundle["route"]:
                 extra.update(industrial.route_fields(bundle["route"], bundle["next"], "Carried", data.result == "Hold"))
+                extra["wip_at"] = wip_at
         if bundle.get("lay") and (isinstance(data, Scan) or data.result == "Pass"):
             lay = get(c, "Cutting lay", bundle["lay"])
             require(not traceability.held_rolls(lay, traceability.roll_quality(c)),
@@ -668,6 +695,7 @@ def view(c, user, order, line, month):
             "hr": can_hr(user),
             "manager": user == "manager",
             "sync_review": floor_sync.can_review(user),
+            "close_shift": shift_closing.can_close(user),
             "finance": can_pay(user),
         },
         "managed": bool(item.get("floor_managed")),
@@ -688,9 +716,9 @@ def view(c, user, order, line, month):
         ]).values())
         plans = [plan for plan in shift_ops.active_plans(c, [order]) if plan["line"] == line]
         stamp = shift_ops.local_now().isoformat(timespec="minutes")
-        result["shifts"] = shift_ops.summaries(c, [
-            plan for plan in plans if plan["start"][:7] <= month <= plan["end"][:7]
-        ])
+        monthly = [plan for plan in plans if plan["start"][:7] <= month <= plan["end"][:7]]
+        result["shifts"] = shift_ops.summaries(c, monthly)
+        result["shift_closing"] = shift_closing.views(c, monthly)
         result["scan_shifts"] = [
             {field: plan[field] for field in ("id", "name", "start", "end", "work_line", "stage")}
             | {"bulletin": plan.get("bulletin"), "stations": plan.get("stations", [])}

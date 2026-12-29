@@ -4,13 +4,15 @@ import { ShiftStations } from "./industrial";
 
 export const productionStages = ["Cutting", "Sewing", "Finishing", "Packing"];
 
-export function ShiftPlanning({ plans, jobs, order, line, today, allowed, busy, save, states, workers, skills }: {
+export function ShiftPlanning({ plans, jobs, order, line, today, allowed, supervisor, closing, busy, save, states, workers, skills }: {
   plans: Values[];
   jobs: Values[];
   order: number;
   line: number;
   today: string;
   allowed: boolean;
+  supervisor: boolean;
+  closing: Record<number, Values>;
   busy: boolean;
   save: (data: Values) => Promise<void>;
   states: Values[];
@@ -94,8 +96,10 @@ export function ShiftPlanning({ plans, jobs, order, line, today, allowed, busy, 
         {stop.start.replace("T", " ")} to {stop.end.replace("T", " ")} · {stop.minutes} min · {stop.reason}{stop.station && " · " + stop.station} · {stop.note}
       </li>)}</ul>}
       <LinePerformance shift={shift} workers={workers} />
+      {closing[shift.id] && <ShiftClosing shift={shift.id} state={closing[shift.id]}
+        canCount={allowed} canClose={supervisor} busy={busy} save={save} />}
       {allowed && <>
-        {!shift.actual && !shift.downtime.length && !shift.station_activity &&
+        {!shift.actual && !shift.downtime.length && !shift.station_activity && !closing[shift.id]?.revision &&
           <button type="button" disabled={busy} onClick={() => { edit(shift.id); setStage(shift.stage); }}>Edit plan</button>}
         {shift.started && <form key={shift.downtime.length} className="row wrap-row" onSubmit={event => {
           event.preventDefault();
@@ -119,6 +123,61 @@ export function ShiftPlanning({ plans, jobs, order, line, today, allowed, busy, 
     </section>)}
     {!plans.length && <p>No shift plans for this PO line and month.</p>}
   </div>;
+}
+
+const closingFields = [
+  ["opening", "Opening WIP"], ["received", "Received"], ["transferred", "Transferred out"],
+  ["returned", "Returned"], ["rejected", "Rejected"], ["closing", "Closing WIP"], ["held", "Closing QC hold"],
+];
+
+function ShiftClosing({ shift, state, canCount, canClose, busy, save }: {
+  shift: number; state: Values; canCount: boolean; canClose: boolean; busy: boolean;
+  save: (data: Values) => Promise<void>;
+}) {
+  const locked = state.status === "Closed" || state.status === "Closed with variance";
+  const observed = state.observed;
+  const gap = observed && observed.closing - (
+    observed.opening + observed.received - observed.transferred - observed.returned - observed.rejected
+  );
+  return <details>
+    <summary>Shift closing · {state.ended ? state.status : "In progress"}</summary>
+    <p>Opening WIP plus received, less transferred out, returned and rejected, equals closing WIP.
+      QC hold is included in closing WIP.</p>
+    {state.status === "Needs recheck" && <p role="status">Recorded movement changed after close. Recount and review this shift.</p>}
+    {state.last && <p>{state.last.by} · {state.last.note}</p>}
+    <form key={state.revision} className="stack" onSubmit={event => {
+      event.preventDefault();
+      const fields = new FormData(event.currentTarget);
+      void save({ kind: "Record shift count", shift, revision: state.revision, note: fields.get("note"),
+        observed: Object.fromEntries(closingFields.map(([key]) => [key, Number(fields.get(key))])) });
+    }}>
+      <div className="scroll"><table>
+        <thead><tr><th>Pieces</th><th>System</th><th>Counted</th><th>Variance</th></tr></thead>
+        <tbody>{closingFields.map(([key, label]) => <tr key={key}>
+          <th scope="row">{label}</th>
+          <td>{state.expected[key]}</td>
+          <td>{canCount && state.ended && !locked ?
+            <input aria-label={"Counted " + label} name={key} type="number" min={0} step={1}
+              defaultValue={observed?.[key] ?? ""} required disabled={busy} /> : observed?.[key] ?? "—"}</td>
+          <td>{state.differences[key] ?? "—"}</td>
+        </tr>)}</tbody>
+      </table></div>
+      {!!gap && <p role="status">Physical count does not balance by {gap} pcs.</p>}
+      {canCount && state.ended && !locked && <div className="row wrap-row">
+        <label>Count reference or note<input name="note" required maxLength={90} disabled={busy} /></label>
+        <button disabled={busy}>Save closing count</button>
+      </div>}
+    </form>
+    {canClose && state.ended && observed && !locked && state.status !== "Needs recheck" &&
+      <form key={"close-" + state.revision} className="row wrap-row" onSubmit={event => {
+        event.preventDefault();
+        void save({ kind: "Close shift", shift, revision: state.revision, expected: state.expected,
+          note: new FormData(event.currentTarget).get("note") });
+      }}>
+        <label>Supervisor decision note<input name="note" required maxLength={90} disabled={busy} /></label>
+        <button className="primary" disabled={busy}>{state.variance ? "Approve variance and close" : "Close reconciled shift"}</button>
+      </form>}
+  </details>;
 }
 
 function Stations({ initial }: { initial: Values[] }) {

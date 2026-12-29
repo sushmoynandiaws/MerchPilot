@@ -24,6 +24,7 @@ class Merge(Model):
 def eligible(bundle):
     return (
         not bundle["superseded_by"]
+        and not bundle["rejected"]
         and bundle["next"]
         and not bundle["qc_hold"]
         and (not bundle["rework"] or bundle["rework"]["status"] == "Cleared")
@@ -43,7 +44,7 @@ def checkpoint(bundle):
     )
 
 
-def save(c, user, data, bundle, job, temporary_labels=()):
+def save(c, user, data, bundle, job, temporary_labels=(), *, wip_at=None):
     import floor
     import industrial
     import traceability
@@ -113,6 +114,7 @@ def save(c, user, data, bundle, job, temporary_labels=()):
                     "day": floor.today(),
                     "quantity": quantity,
                     "note": data.note,
+                    "wip_at": wip_at,
                     **industrial.route_fields(route, bundle["next"], "Carried", held),
                 },
             )
@@ -158,6 +160,7 @@ def save(c, user, data, bundle, job, temporary_labels=()):
                 "day": floor.today(),
                 "note": data.note,
                 "superseded_by": ids,
+                "wip_at": wip_at,
                 **fields,
             },
         )
