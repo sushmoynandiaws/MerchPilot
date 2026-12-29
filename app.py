@@ -747,6 +747,7 @@ class Report(Model):
         "Production movements",
         "Shift performance",
         "Hourly production",
+        "Station WIP",
         "Data exceptions",
         "Milestones",
         "PO revisions",
@@ -795,8 +796,10 @@ def report(q: Report, request: Request, user=current_user):
             if q.view == "Milestones"
             else []
         )
-        if q.view in ("Shift performance", "Hourly production"):
-            result, links = shift_ops.report(c, orders, start, end, hourly=q.view == "Hourly production")
+        if q.view in ("Shift performance", "Hourly production", "Station WIP"):
+            result, links = shift_ops.report(
+                c, orders, start, end, hourly=q.view == "Hourly production", station_wip=q.view == "Station WIP"
+            )
         elif q.view == "Follow-ups":
             tasks, _ = digest.followups(
                 c,

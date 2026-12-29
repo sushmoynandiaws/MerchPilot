@@ -8,14 +8,12 @@ from typing import Annotated, Literal
 from pydantic import Field
 from sqlalchemy import select
 
+import industrial
 import line_balance
 from domain import DHAKA, Model, Qty, Short, require
+from industrial import SMV, Stage
 
 ID = Annotated[int, Field(gt=0)]
-Stage = Literal["Cutting", "Sewing", "Finishing", "Packing"]
-
-
-SMV = Annotated[Decimal, Field(gt=0, le=1440, decimal_places=3)]
 Operators = Annotated[int, Field(gt=0, le=2000)]
 
 
@@ -35,8 +33,12 @@ class Plan(Model):
     start: datetime
     end: datetime
     break_minutes: Annotated[int, Field(ge=0, le=1439)]
-    operators: Operators
-    smv: SMV
+    operators: Operators = 1
+    smv: SMV = Decimal(1)
+    bulletin: ID | None = None
+    staffing: dict[
+        industrial.OperationCode, Annotated[list[ID], Field(max_length=2000)]
+    ] = Field(default_factory=dict, max_length=40)
     stations: list[Station] = Field(default_factory=list, max_length=40)
     break_start: datetime | None = None
     target_efficiency: Annotated[Decimal, Field(gt=0, le=150, decimal_places=2)] = (
@@ -117,7 +119,7 @@ def save(c, user, data):
     duration, start, end = interval(data.start, data.end)
     body = data.model_dump(mode="json", exclude={"kind"}) | {"start": start, "end": end}
     if isinstance(data, Plan):
-        _, _, factory = floor.subject(c, user, data.order, data.line)
+        po, item, factory = floor.subject(c, user, data.order, data.line)
         key = floor.scope(data.order, data.line)
         jobs = floor.history(c, "Allocation", key)
         name = next(
@@ -141,6 +143,19 @@ def save(c, user, data):
                 "The planned break must fall inside the shift",
             )
             body["break_start"] = pause
+        require(
+            not data.staffing or data.bulletin,
+            "Choose a bulletin to assign named operators",
+        )
+        require(
+            not data.bulletin or not data.stations,
+            "Bulletin stations are taken from the approved revision",
+        )
+        if not data.bulletin:
+            require(
+                {"operators", "smv"} <= data.model_fields_set,
+                "Enter shift operators and SMV",
+            )
         if data.stations:
             require(
                 len({station.name.casefold() for station in data.stations})
@@ -164,7 +179,8 @@ def save(c, user, data):
             )
             require(
                 not floor.history(c, "Shift downtime", data.replace)
-                and not scan_events(c, [data.replace]),
+                and not scan_events(c, [data.replace])
+                and not industrial.has_station_activity(c, data.replace),
                 "Shift plans with recorded activity are locked",
             )
         require(
@@ -179,6 +195,10 @@ def save(c, user, data):
             ),
             "This factory line and operation already have an overlapping shift",
         )
+        if data.bulletin:
+            body.update(
+                industrial.staffing(c, data, po, item, factory, plans, start, end)
+            )
         return floor.append(
             c,
             user,
@@ -253,6 +273,7 @@ def for_scan(c, job, stage, shift, completed_at):
                 plan["start"] <= completed < plan["end"] and completed_at <= when,
                 "Completion must be in the selected shift and no later than now",
             )
+        return plan
     else:
         require(completed_at is None, "Select a shift to record the completion time")
         require(
@@ -353,6 +374,19 @@ def summaries(c, plans):
 
     ids = [plan["id"] for plan in plans]
     stops = floor.groups(c, ("Shift downtime",), ids)
+    routed = [plan for plan in plans if plan.get("bulletin")]
+    pending, station_completed, station_activity = industrial.wip(
+        c, [plan["id"] for plan in routed]
+    )
+    skills = industrial.qualifications(
+        c,
+        {
+            worker
+            for plan in routed
+            for station in plan["stations"]
+            for worker in station["workers"]
+        },
+    )
     actual = Counter()
     minutes = Counter()
     scans = defaultdict(list)
@@ -379,7 +413,24 @@ def summaries(c, plans):
         smv = Decimal(plan["smv"])
         run = plan["minutes"] - plan["break_minutes"]
         stopped = sum(row["minutes"] for row in stops[ident])
-        capacity, balance = line_balance.balance(plan, stops[ident])
+        capacity, balance = line_balance.balance(plan, stops[ident], skills)
+        if plan.get("bulletin"):
+            for index, station in enumerate(balance["stations"]):
+                station.update(
+                    wip=pending[ident, index],
+                    completed=station_completed[ident, station["code"]],
+                )
+            balance["largest_queue"] = max(
+                balance["stations"], key=lambda station: station["wip"]
+            )
+            balance["staffing_issues"] = [
+                station["name"]
+                for station in plan["stations"]
+                if any(
+                    not industrial.qualified(skills, worker, station)
+                    for worker in station["workers"]
+                )
+            ]
         hours, unallocated = line_balance.slots(
             plan, stops[ident], scans[ident], capacity, when
         )
@@ -409,6 +460,8 @@ def summaries(c, plans):
                 downtime_minutes=stopped,
                 downtime=stops[ident],
                 balance=balance,
+                ready_for_output=pending[ident, len(balance["stations"])],
+                station_activity=ident in station_activity,
                 hours=hours,
                 unallocated=unallocated,
                 shortfall=shortfall,
@@ -420,13 +473,15 @@ def summaries(c, plans):
     return rows
 
 
-def report(c, orders, start, end, *, hourly=False):
+def report(c, orders, start, end, *, hourly=False, station_wip=False):
     by_id = {order["id"]: order for order in orders}
     plans = [
         plan for plan in active_plans(c, by_id) if start <= plan["start"][:10] <= end
     ]
     rows = []
     links = []
+    if station_wip:
+        plans = [plan for plan in plans if plan.get("bulletin")]
     for shift in summaries(c, plans):
         identity = {
             "PO": by_id[shift["order"]]["ref"],
@@ -436,6 +491,14 @@ def report(c, orders, start, end, *, hourly=False):
             "Shift": shift["name"],
         }
         link = (shift["order"], shift["line"])
+        if station_wip:
+            detail = industrial.report_rows(
+                shift,
+                identity | {"Shift start (Dhaka)": shift["start"].replace("T", " ")},
+            )
+            rows.extend(detail)
+            links.extend([link] * len(detail))
+            continue
         if hourly:
             for hour in shift["hours"]:
                 rows.append(
@@ -498,6 +561,11 @@ def report(c, orders, start, end, *, hourly=False):
                     dict.fromkeys(stop["reason"] for stop in shift["downtime"])
                 ),
                 "Capacity bottleneck": ", ".join(balance["bottlenecks"]),
+                "Bulletin revision": shift.get("bulletin_revision", ""),
+                "Station WIP": sum(
+                    station.get("wip", 0) for station in balance["stations"]
+                )
+                + shift["ready_for_output"],
                 "Line balance %": balance["efficiency"]
                 if balance["efficiency"] is not None
                 else "",
