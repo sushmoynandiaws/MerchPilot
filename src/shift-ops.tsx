@@ -149,23 +149,25 @@ function LinePerformance({ shift, workers }: { shift: Values; workers: Values[] 
   const suggestion = balance.suggestion;
   const candidate = workers.find(worker => worker.id === suggestion?.worker);
   const queue = balance.largest_queue;
+  const available = queue ? queue.wip - queue.held_wip : 0;
   const time = (timestamp: string) => timestamp.replace("T", " ");
   return <>
     {balance.stations.length > 0 && <details open>
       <summary>Line balance · {balance.efficiency}%</summary>
       <p>Capacity bottleneck · {balance.bottlenecks.join(", ")}</p>
-      {shift.bulletin && <p>Bulletin revision {shift.bulletin_revision} · {shift.ready_for_output} pcs ready for output</p>}
-      {!!queue?.wip && <p>Largest station queue · {queue.name} · {queue.wip} pcs</p>}
+      {shift.bulletin && !!shift.held_ready && <p>{shift.held_ready} pcs on QC hold at output</p>}
+      {shift.bulletin && <p>Bulletin revision {shift.bulletin_revision} · {shift.ready_for_output - shift.held_ready} pcs ready for output</p>}
+      {available > 0 && <p>Largest station queue · {queue.name} · {available} pcs</p>}
       {!!balance.staffing_issues?.length && <p role="status">Check current qualifications · {balance.staffing_issues.join(", ")}</p>}
       {suggestion && <p>{candidate ? "Qualified operator " + candidate.name + ": move" : "If skills and equipment allow, move one operator"}
         {" "}from {suggestion.from} to {suggestion.to} for a projected {suggestion.pieces_per_hour} pcs/hour.</p>}
       <div className="scroll"><table><thead><tr>
         <th>Station</th><th>Operators</th><th>SMV</th><th>Min per piece</th><th>Capacity pcs/hour</th><th>Line stop min</th>
-        {shift.bulletin && <><th>WIP pcs</th><th>Station completions</th></>}
+        {shift.bulletin && <><th>WIP pcs</th><th>QC hold pcs</th><th>Station completions</th></>}
       </tr></thead><tbody>{balance.stations.map((station: Values) => <tr key={station.name}>
         <th scope="row">{station.name}</th><td>{station.operators}</td><td>{station.smv}</td><td>{station.cycle}</td>
         <td>{station.pieces_per_hour}</td><td>{station.downtime_minutes}</td>
-        {shift.bulletin && <><td>{station.wip}</td><td>{station.completed}</td></>}
+        {shift.bulletin && <><td>{station.wip}</td><td>{station.held_wip}</td><td>{station.completed}</td></>}
       </tr>)}</tbody></table></div>
     </details>}
     <details>

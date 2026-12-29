@@ -327,12 +327,11 @@ def save_rework(c, user, data, bundle, job, factory):
             data.pieces <= bundle["quantity"],
             "Rework pieces exceed the bundle quantity",
         )
-        sewing = next(
-            (event for event in bundle["events"] if event["stage"] == "Sewing"), {}
-        )
+        route = bundle["route"]
         extra = {
             "rework_action": "Open",
-            "rework_shift": sewing.get("shift"),
+            "rework_shift": bundle["sewing_shift"]
+            or (route["origin"] if route and bundle["next"] == "Sewing" else None),
             "pieces": data.pieces,
         }
     else:
@@ -375,7 +374,7 @@ def summaries(c, plans):
     ids = [plan["id"] for plan in plans]
     stops = floor.groups(c, ("Shift downtime",), ids)
     routed = [plan for plan in plans if plan.get("bulletin")]
-    pending, station_completed, station_activity = industrial.wip(
+    pending, held, station_completed, station_activity = industrial.wip(
         c, [plan["id"] for plan in routed]
     )
     skills = industrial.qualifications(
@@ -418,10 +417,12 @@ def summaries(c, plans):
             for index, station in enumerate(balance["stations"]):
                 station.update(
                     wip=pending[ident, index],
+                    held_wip=held[ident, index],
                     completed=station_completed[ident, station["code"]],
                 )
             balance["largest_queue"] = max(
-                balance["stations"], key=lambda station: station["wip"]
+                balance["stations"],
+                key=lambda station: station["wip"] - station["held_wip"],
             )
             balance["staffing_issues"] = [
                 station["name"]
@@ -461,6 +462,7 @@ def summaries(c, plans):
                 downtime=stops[ident],
                 balance=balance,
                 ready_for_output=pending[ident, len(balance["stations"])],
+                held_ready=held[ident, len(balance["stations"])],
                 station_activity=ident in station_activity,
                 hours=hours,
                 unallocated=unallocated,
@@ -566,6 +568,10 @@ def report(c, orders, start, end, *, hourly=False, station_wip=False):
                     station.get("wip", 0) for station in balance["stations"]
                 )
                 + shift["ready_for_output"],
+                "QC-held WIP": sum(
+                    station.get("held_wip", 0) for station in balance["stations"]
+                )
+                + shift["held_ready"],
                 "Line balance %": balance["efficiency"]
                 if balance["efficiency"] is not None
                 else "",

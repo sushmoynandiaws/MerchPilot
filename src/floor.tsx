@@ -49,8 +49,12 @@ export function FactoryFloor({ d, initial, reload, go }: {
     inform("");
     try {
       const saved = await api("factory-floor", { data: body });
-      inform(saved.kind + " saved");
       setData(await api(route));
+      if (saved.replacements?.length) {
+        setBarcode(saved.replacements[0].barcode);
+        inform("New bundle labels: " + saved.replacements.map((row: Values) => row.barcode + " (" + row.quantity +
+          " pcs" + (row.qc_hold ? ", QC hold" : "") + ")").join(", "));
+      } else inform(saved.kind + " saved");
       if (body.kind === "Plan shift" &&
           (saved.start.slice(0, 7) > month || saved.end.slice(0, 7) < month)) setMonth(saved.start.slice(0, 7));
       await reload();
@@ -91,7 +95,7 @@ export function FactoryFloor({ d, initial, reload, go }: {
         setData(await api(route));
       }
       setBarcode(code);
-      inform(code + " opened");
+      inform(match.superseded_by ? code + " has been replaced" : code + " opened");
     } catch (err) {
       fail((err as Error).message);
     } finally {
@@ -113,6 +117,13 @@ export function FactoryFloor({ d, initial, reload, go }: {
     shift.work_line.toLowerCase() === current.workLine.toLowerCase() && shift.stage === current.next);
   const shiftRequired = scanShifts.some(shift => shift.end.slice(0, 10) >= d.today);
   const ticket = current?.rework;
+  const canReshape = (bundle: Values) => !bundle.superseded_by?.length && bundle.next
+    && !bundle.qc_hold && !bundle.held_rolls?.length && (!bundle.rework || bundle.rework.status === "Cleared");
+  const mergeOptions = current && canReshape(current) ? bundles.filter(bundle => bundle.id !== current.id
+    && canReshape(bundle) && bundle.allocation === current.allocation && bundle.lay === current.lay
+    && bundle.next === current.next && bundle.sewing_shift === current.sewing_shift
+    && bundle.route?.origin === current.route?.origin && bundle.route?.bulletin === current.route?.bulletin
+    && bundle.route?.next_index === current.route?.next_index) : [];
   const bulletins = (data.bulletins || []) as Values[];
   const skills = (data.skills || []) as Values[];
   const operator = (id: number) => {
@@ -205,7 +216,8 @@ export function FactoryFloor({ d, initial, reload, go }: {
         </label>
         {bundles.length > 0 && <p>Open Print label, select matching printer stock and use Actual size (100%).</p>}
         {jobs.map(job => {
-          const remaining = job.quantity - job.bundles.reduce((sum: number, bundle: Values) => sum + bundle.quantity, 0);
+          const active = (job.bundles as Values[]).filter(bundle => !bundle.superseded_by?.length);
+          const remaining = job.quantity - active.reduce((sum, bundle) => sum + bundle.quantity, 0);
           return <section key={job.id} className="stack">
             <h4>{job.work_line} · {job.size} · {fmt(job.quantity)} pcs · {job.target}</h4>
             <p>{fmt(remaining)} pcs available to bundle</p>
@@ -223,7 +235,7 @@ export function FactoryFloor({ d, initial, reload, go }: {
             </form>}
             <div className="scroll"><table><thead><tr>
               <th>Bundle</th><th>Pieces</th><th>Next operation</th><th>Label</th>
-            </tr></thead><tbody>{job.bundles.map((bundle: Values) =>
+            </tr></thead><tbody>{active.map(bundle =>
               <tr key={bundle.id}>
                 <td><button onClick={() => setBarcode(bundle.barcode)}>{bundle.barcode}</button></td>
                 <td>{bundle.quantity}</td>
@@ -252,11 +264,46 @@ export function FactoryFloor({ d, initial, reload, go }: {
         <p>Use a keyboard-mode scanner with an Enter suffix, or type a barcode and press Enter.</p>
         {current && <>
           <p>{current.barcode} · {current.workLine} · {current.quantity} pcs · {current.next || "Packed"}</p>
+          {!!current.parents?.length && <div className="row wrap-row">
+            Source labels {current.parents.map((ident: number) => <button type="button" key={ident}
+              onClick={() => setBarcode("MPB-" + ident)}>Original MPB-{ident}</button>)}
+          </div>}
+          {current.superseded_by?.length ? <div className="row wrap-row" role="status">
+            Barcode replaced. Open the current labels.
+            {current.superseded_by.map((ident: number) => <button type="button" key={ident}
+              onClick={() => setBarcode("MPB-" + ident)}>Open MPB-{ident}</button>)}
+          </div> : <>
+          {canReshape(current) && (access.qa || access.plan) && current.quantity > 1 && <details key={current.id + "/split"}>
+            <summary>Split bundle</summary>
+            <form className="row wrap-row" onSubmit={submit(form => ({
+              kind: "Split bundle", barcode: current.barcode, moving_pieces: number(form, "moving"),
+              hold_remainder: !access.plan || form.has("hold"), note: text(form, "note"),
+            }))}>
+              <label>Pieces to move<input type="number" name="moving" min={1} max={current.quantity - 1} required /></label>
+              {access.qa && (access.plan ? <label><input type="checkbox" name="hold" defaultChecked /> QC hold remainder</label> :
+                <p>The remainder goes on QC hold.</p>)}
+              <label>Split reason<input name="note" maxLength={90} required /></label>
+              <button disabled={busy}>Create split labels</button>
+            </form>
+          </details>}
+          {access.plan && mergeOptions.length > 0 && <details key={current.id + "/merge"}>
+            <summary>Merge bundles</summary>
+            <form className="row wrap-row" onSubmit={submit(form => ({
+              kind: "Merge bundles", barcode: current.barcode, other: text(form, "other"), note: text(form, "note"),
+            }))}>
+              <label>Bundle to merge<select name="other" required defaultValue="">
+                <option value="">Select barcode</option>{mergeOptions.map(bundle => <option key={bundle.id}
+                  value={bundle.barcode}>{bundle.barcode} / {bundle.quantity} pcs</option>)}
+              </select></label>
+              <label>Merge reason<input name="note" maxLength={90} required /></label>
+              <button disabled={busy}>Create merged label</button>
+            </form>
+          </details>}
           {access.plan && productionStages.includes(current.next) && <StationHandoff
-            key={current.barcode + current.next} bundle={current} shifts={scanShifts} workers={factoryWorkers}
+            key={"handoff/" + current.barcode + current.next} bundle={current} shifts={scanShifts} workers={factoryWorkers}
             blocked={!!ref.line.productionHold || current.qc_hold || !!current.held_rolls?.length}
             busy={busy} save={send} />}
-          {access.plan && productionStages.includes(current.next) && <form key={current.barcode + current.next} className="row wrap-row" onSubmit={submit(form => ({
+          {access.plan && productionStages.includes(current.next) && <form key={"output/" + current.barcode + current.next} className="row wrap-row" onSubmit={submit(form => ({
             kind: "Scan output", barcode: current.barcode, stage: current.next, worker: number(form, "worker"),
             minutes: number(form, "minutes"), shift: number(form, "shift") || null,
             completed_at: text(form, "completed_at") || null,
@@ -304,14 +351,15 @@ export function FactoryFloor({ d, initial, reload, go }: {
               <label>Repair details<input name="note" required maxLength={90} /></label>
               <button disabled={busy}>Complete rework</button>
             </form>}
-          {access.qa && ticket?.status !== "Awaiting repair" && !["Cutting", "Sewing"].includes(current.next) && <form key={current.barcode + current.qc_revision} className="row wrap-row" onSubmit={submit(form => ({
+          {access.qa && ticket?.status !== "Awaiting repair" &&
+            (current.partial_hold || !["Cutting", "Sewing"].includes(current.next)) && <form key={"qc/" + current.barcode + current.qc_revision} className="row wrap-row" onSubmit={submit(form => ({
             kind: "Bundle QC", barcode: current.barcode, result: text(form, "result"), note: text(form, "note"),
           }))}>
             <label>QC result<select name="result">
               {(current.next === "Bundle QC" || current.qc_hold) && <option>Pass</option>}<option>Hold</option>
             </select></label>
             <label>Inspection note<input name="note" required maxLength={90} /></label>
-            <button className="primary" disabled={busy}>{ticket?.status === "Awaiting QA" ? "Save QA reinspection" : "Save bundle QC"}</button>
+            <button className="primary" disabled={busy}>{ticket?.status === "Awaiting QA" ? "Save QA reinspection" : current.partial_hold ? "Save partial bundle QC" : "Save bundle QC"}</button>
           </form>}
           <ul>{current.events.map((event: Values) => <li key={event.id}>
             {event.day} · {event.stage} · {event.result}
@@ -319,6 +367,7 @@ export function FactoryFloor({ d, initial, reload, go }: {
             {event.station_code && " · " + event.station_code + " · " + operator(event.station_worker)}
             {event.repair_worker && " · " + operator(event.repair_worker) + " · " + event.repair_minutes + " min"}
           </li>)}</ul>
+          </>}
         </>}
       </section>
     </>}

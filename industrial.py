@@ -214,9 +214,21 @@ def staffing(c, data, po, item, factory, plans, start, end):
     }
 
 
+def route_fields(route, stage, action, held=False):
+    return {
+        "route_origin": route["origin"],
+        "route_stage": stage,
+        "route_action": action,
+        "bulletin": route["bulletin"],
+        "next_index": route["next_index"],
+        "completed_at": route["last_completion"],
+        "route_held": held,
+    }
+
+
 def route_state(events, stage):
     rows = [event for event in events if event.get("route_stage") == stage]
-    if not rows or rows[-1]["route_action"] in ("Cancelled", "Output"):
+    if not rows or rows[-1]["route_action"] in ("Cancelled", "Output", "Retired"):
         return None
     latest = rows[-1]
     return {
@@ -269,8 +281,8 @@ def save_move(c, user, data, bundle, job, item):
             )
             shift_ops.for_scan(c, job, stage, plan["id"], completed_at)
             require(
-                not route["last_completion"]
-                or completed_at >= datetime.fromisoformat(route["last_completion"]),
+                not bundle["last_completion"]
+                or completed_at >= datetime.fromisoformat(bundle["last_completion"]),
                 "Completion time cannot precede the previous station",
             )
             index += 1
@@ -278,11 +290,12 @@ def save_move(c, user, data, bundle, job, item):
         else:
             require(
                 not index
+                and not bundle["qc_hold"]
                 and route["origin"] == plan["id"]
                 and not data.code
                 and not data.worker
                 and not data.completed_at,
-                "Only an unstarted release can be cancelled on its original shift",
+                "Only an unstarted, unheld release can be cancelled on its original shift",
             )
             action = "Cancelled"
     if action != "Cancelled":
@@ -370,7 +383,7 @@ def wip(c, ids):
     import floor
 
     if not ids:
-        return Counter(), Counter(), set()
+        return Counter(), Counter(), Counter(), set()
     table = floor.records
     rows = c.execute(
         select(table.c.scope, table.c.body)
@@ -390,10 +403,14 @@ def wip(c, ids):
         if row["route_action"] == "Completed":
             completed[row["station_shift"], row["station_code"]] += row["quantity"]
     pending = Counter()
+    held = Counter()
     for row in latest.values():
-        if row["route_action"] in ("Released", "Completed"):
-            pending[row["route_origin"], row["next_index"]] += row["quantity"]
-    return pending, completed, activity
+        if row["route_action"] in ("Released", "Completed", "Carried"):
+            key = row["route_origin"], row["next_index"]
+            pending[key] += row["quantity"]
+            if row.get("route_held"):
+                held[key] += row["quantity"]
+    return pending, held, completed, activity
 
 
 def report_rows(shift, identity):
@@ -408,6 +425,7 @@ def report_rows(shift, identity):
             "Assigned operators": station["operators"],
             "Capacity pcs/hour": station["pieces_per_hour"],
             "WIP pcs": station["wip"],
+            "QC hold pcs": station["held_wip"],
             "Station completions": station["completed"],
             "Line stop min": station["downtime_minutes"],
             "Bottleneck": "Capacity"
@@ -426,6 +444,7 @@ def report_rows(shift, identity):
             "Assigned operators": "",
             "Capacity pcs/hour": "",
             "WIP pcs": shift["ready_for_output"],
+            "QC hold pcs": shift["held_ready"],
             "Station completions": "",
             "Line stop min": "",
             "Bottleneck": "",

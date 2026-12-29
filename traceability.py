@@ -254,7 +254,7 @@ def check_bundle(c, job, pieces, lay_id):
         bundle["quantity"]
         for rows in by_job.values()
         for bundle in rows
-        if bundle.get("lay") == lay_id
+        if bundle.get("lay") == lay_id and not bundle.get("parents")
     )
     require(
         used + pieces <= lay["sizes"].get(job["size"], 0),
@@ -311,7 +311,7 @@ def pack_links(c, order, line, cartons, links, other_packs):
         seen.add((link.carton, link.bundle))
         bundle = bundles.get(link.bundle)
         require(
-            bundle and bundle.get("lay") in by_lay and not bundle["next"],
+            bundle and not bundle["superseded_by"] and bundle.get("lay") in by_lay and not bundle["next"],
             "Choose a packed, traced bundle from this allocation",
         )
         require(
