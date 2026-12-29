@@ -262,8 +262,7 @@ floorTest("PO-7801 offline splits, conflicts, QC holds, merges and station outpu
       await page.getByLabel("Resolution note").fill("Verified the 60/40 split on the line");
       await button("Keep recorded state").click();
       await expect(page.getByText(/Conflict #\d+ resolved/)).toBeVisible();
-      await other.getByRole("button", { name: "Sync now" }).click();
-      await expect(other.getByText(/Supervisor kept the recorded state for conflict/)).toBeVisible();
+      await expect(other.getByText(/Supervisor kept the recorded state for conflict/)).toBeVisible({ timeout: 20000 });
       await expect(other.getByRole("button", { name: competingLabel, exact: true })).toHaveCount(0);
       expect((await page.request.get("/api/factory-floor/bundles/" + competingLabel)).status()).toBe(404);
       await button("Bundles").click();
