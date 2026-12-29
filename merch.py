@@ -530,7 +530,11 @@ def calculate(v, rows, qty, currency):
         all(D(m["rate"]) > 0 for m in bom["materials"]),
         "Complete missing material rates",
     )
-    base = D(bom["materials_cost"]) + sum(
+    return {"bom": bom["revision"], **cost_quote(v, D(bom["materials_cost"]), qty, currency)}
+
+
+def cost_quote(v, materials, qty, currency):
+    base = materials + sum(
         x
         for k, x in v.model_dump().items()
         if k not in ("kind", "commission_pct", "margin_pct", "offer")
@@ -542,7 +546,6 @@ def calculate(v, rows, qty, currency):
     fob = base * 100 / (100 - v.margin_pct - v.commission_pct)
     profit = (v.offer or fob) * (100 - v.commission_pct) / 100 - base
     return {
-        "bom": bom["revision"],
         "currency": currency,
         "quantity": qty,
         "unit_cost": money(base),

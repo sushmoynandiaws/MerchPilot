@@ -29,6 +29,7 @@ FILES = [
     "advanced",
     "carrier",
     "merch",
+    "lab",
     "portal",
     "file_store",
     "ledger",

@@ -60,7 +60,7 @@ def recent_batches(c, u):
     return items
 
 
-def workbook(sheets):
+def workbook(sheets, *, formulas=None):
     wb = Workbook()
     wb.remove(wb.active)
     for title, rows in sheets.items():
@@ -85,14 +85,16 @@ def workbook(sheets):
         sheet.row_dimensions[1].height = 26
         sheet.auto_filter.ref = sheet.dimensions
         sheet.freeze_panes = "C2"
+        for address, expression in (formulas or {}).get(title, {}).items():
+            sheet[address] = expression
     stream = BytesIO()
     wb.save(stream)
     return stream.getvalue()
 
 
-def download(sheets, name):
+def download(sheets, name, *, formulas=None):
     return Response(
-        workbook(sheets),
+        workbook(sheets, formulas=formulas),
         media_type=MIME,
         headers={"Content-Disposition": f'attachment; filename="{name}.xlsx"'},
     )

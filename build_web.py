@@ -142,6 +142,9 @@ if origin:
 else:
     app = app.replace("<head>", '<head><meta name="backend-pending">')
 write("index.html", app)
+lab = target / "lab"
+lab.mkdir(exist_ok=True)
+shutil.copyfile(dist / "lab" / "index.html", lab / "index.html")
 if not os.getenv("VERCEL"):
     write("vercel.json", json.dumps(cfg, indent=2))
 print("Frontend ready", "API enabled" if origin else "sign-in disabled")

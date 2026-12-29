@@ -40,6 +40,7 @@ import floor
 import floor_sync
 import shift_closing
 import gateway
+import lab
 import ledger
 import mail_sync as mail
 import merch
@@ -120,6 +121,7 @@ async def life(app):
 
 
 app = FastAPI(lifespan=life, docs_url=None, redoc_url=None)
+app.include_router(lab.router)
 passwords = json.loads(os.getenv("ERP_PASSWORDS") or "{}")
 if not isinstance(passwords, dict) or (
     passwords
@@ -137,6 +139,7 @@ app.add_middleware(
 
 @app.middleware("http")
 async def guard(request, call_next):
+    training = request.url.path.startswith("/api/lab/")
     if request.url.path.rstrip("/") == "/internal/scheduled":
         # Neon strips client-supplied x-neon-* headers at its native ingress.
         ident = request.headers.get("x-neon-trigger-invocation-id")
@@ -167,10 +170,13 @@ async def guard(request, call_next):
             != "1"
         ):
             return JSONResponse({"detail": "Missing request header"}, 403)
+        limit = 4096 if training else 3200000
         if (
             not request.headers.get("content-length", "").isdigit()
-            or int(request.headers["content-length"]) > 3200000
+            or int(request.headers["content-length"]) > limit
         ):
+            if training:
+                return JSONResponse({"detail": "Use a costing sheet under 4 KB."}, 413)
             return JSONResponse({"detail": "Upload limit is 3 MB"}, 413)
     r = await call_next(request)
     path = request.url.path
@@ -178,7 +184,7 @@ async def guard(request, call_next):
         request.method == "GET"
         and "attachment" in r.headers.get("Content-Disposition", "").lower()
     )
-    if not request.scope.get("mp_demo") and path.startswith("/api/") and (
+    if not training and not request.scope.get("mp_demo") and path.startswith("/api/") and (
         request.method == "POST"
         or path
         in ("/api/staff", "/api/sessions", "/api/security/review", "/api/system-health")

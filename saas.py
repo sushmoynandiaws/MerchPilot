@@ -549,11 +549,17 @@ class CompanyScope:
         if scope["type"] != "http":
             return await self.default(scope, receive, send)
         path = scope["path"]
+        if path.startswith("/api/lab/"):
+            return await self.app(scope, receive, send)
+        if path.startswith("/api/demo/lab/"):
+            return await JSONResponse({"detail": "Use /api/lab/ for training."}, 404)(scope, receive, send)
         if path.startswith("/api/demo/"):
             return await self.public_demo(scope, receive, send)
         match = re.fullmatch(rf"/api/company/({SLUG})/(.+)", path)
         if match:
             slug, route = match.groups()
+            if route.startswith("lab/"):
+                return await JSONResponse({"detail": "Use /api/lab/ for training."}, 404)(scope, receive, send)
             path = "/api/" + route
         elif path == "/api/google/callback":
             state = parse_qs(scope["query_string"].decode("ascii", "replace")).get(
