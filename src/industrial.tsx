@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 import type { Values } from "./data";
 
 function label(worker: Values) {
-  return worker.code + " Â· " + worker.name;
+  return worker.code + " · " + worker.name;
 }
 
 type Submit = (body: Values) => Promise<void>;
@@ -29,11 +29,11 @@ export function OperationRegister({ stage, states, order, line, style, allowed, 
     });
   };
   return <section className="card sheet stack">
-    <h3>Operation bulletin Â· {style}</h3>
-    {approved && <p>Approved revision {approved.revision} Â· {approved.operations.length} stations</p>}
-    {latest && <p>{latest.status} revision {latest.revision} Â· {latest.by}</p>}
+    <h3>Operation bulletin · {style}</h3>
+    {approved && <p>Approved revision {approved.revision} · {approved.operations.length} stations</p>}
+    {latest && <p>{latest.status} revision {latest.revision} · {latest.by}</p>}
     {latest && !allowed && <ol>{latest.operations.map((op: Values) =>
-      <li key={op.code}>{op.code} Â· {op.name} Â· {op.machine} Â· SMV {op.smv}</li>)}</ol>}
+      <li key={op.code}>{op.code} · {op.name} · {op.machine} · SMV {op.smv}</li>)}</ol>}
     {allowed && <form className="stack" onSubmit={submit}>
       {rows.map((op, i) => <fieldset className="row wrap-row" key={op.key}>
         <legend>Operation {i + 1}</legend>
@@ -123,7 +123,7 @@ export function ShiftStations({ stage, states, draft, workers, skills, manual }:
         const qualified = workers.filter(worker => skills.some(skill => skill.worker === worker.id
           && skill.code === op.code && String(skill.machine).toLowerCase() === String(op.machine).toLowerCase()
           && ["Qualified", "Trainer"].includes(skill.level)));
-        return <label key={op.code}>{op.name} operators Â· {op.machine} Â· SMV {op.smv}
+        return <label key={op.code}>{op.name} operators · {op.machine} · SMV {op.smv}
           <select multiple name={"staff/" + op.code} aria-label={op.name + " operators"}
             defaultValue={assigned.map(String)} required>
             {qualified.map(worker => <option key={worker.id} value={worker.id}>{label(worker)}</option>)}
@@ -157,7 +157,7 @@ export function StationHandoff({ bundle, shifts, workers, blocked, busy, save }:
         } : { kind: "Release to stations", barcode: bundle.barcode, shift: shift.id });
       }}>
         <label>Station shift<select value={shift.id} onChange={event => choose(Number(event.target.value))}>
-          {options.map(option => <option key={option.id} value={option.id}>{option.name} Â· {option.start.replace("T", " ")}</option>)}
+          {options.map(option => <option key={option.id} value={option.id}>{option.name} · {option.start.replace("T", " ")}</option>)}
         </select></label>
         {route && next && <>
           <label>Station operator for {next.name}<select key={shift.id + "/" + index} name="worker" required defaultValue="">
