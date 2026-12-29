@@ -49,12 +49,12 @@ export function FactoryFloor({ d, initial, reload, go }: {
     inform("");
     try {
       const saved = await api("factory-floor", { data: body });
+      setData(await api(route));
       if (saved.replacements?.length) {
         setBarcode(saved.replacements[0].barcode);
         inform("New bundle labels: " + saved.replacements.map((row: Values) => row.barcode + " (" + row.quantity +
           " pcs" + (row.qc_hold ? ", QC hold" : "") + ")").join(", "));
       } else inform(saved.kind + " saved");
-      setData(await api(route));
       if (body.kind === "Plan shift" &&
           (saved.start.slice(0, 7) > month || saved.end.slice(0, 7) < month)) setMonth(saved.start.slice(0, 7));
       await reload();

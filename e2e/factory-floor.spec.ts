@@ -224,7 +224,9 @@ floorTest("PO-7801 split labels, QC hold, station WIP and production stay in syn
       await page.getByLabel("Merge reason").fill("Both cleared Collar");
       await button("Create merged label").click();
       await expect(page.getByRole("status").filter({ hasText: "New bundle labels" })).toContainText("100 pcs");
-      barcode = await page.getByRole("button", { name: /^MPB-/ }).innerText();
+      barcode = await page.getByRole("row").filter({
+        has: page.getByRole("cell", { name: "100", exact: true }),
+      }).getByRole("button", { name: /^MPB-/ }).innerText();
       await button("Shifts").click();
       await expect(page.getByText("Largest station queue · Sleeve join · 100 pcs")).toBeVisible();
       await button("Bundles").click();
