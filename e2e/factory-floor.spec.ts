@@ -166,7 +166,7 @@ floorTest("PO-7801 split labels, QC hold, station WIP and production stay in syn
       await button("Save bundle QC").click();
       await expect(page.getByRole("cell", { name: "QC hold" })).toBeVisible();
       await button("Focus scanner").click();
-      await scan.pressSequentially(barcode);
+      await scan.fill(barcode);
       await scan.press("Enter");
       await expect(page.getByRole("status").filter({ hasText: barcode + " opened" })).toBeVisible();
       await expect(button("Record Finishing")).toHaveCount(0);
