@@ -50,3 +50,43 @@ test("T-shirt Lab teaches, resumes, grades and exports without ERP session acces
     await guest.close();
   }
 });
+
+test("Lab Phase 2 switches cases, retries a drill and exports the negotiation capstone", async ({ page }) => {
+  await page.goto("/lab/?case=hoodie");
+  await expect(page.getByRole("heading", { name: /Hoodie costing/ })).toBeVisible();
+  await expect(page.locator('[aria-label="Short drills"]').getByRole("button")).toHaveCount(9);
+  await expect(page.getByLabel("Zipper net")).toHaveValue("1");
+  await page.getByRole("button", { name: "Polo", exact: true }).click();
+  await expect(page.getByLabel("Buttons net")).toHaveValue("3");
+  await page.getByLabel("Body fabric answer (kg/pc)", { exact: true }).fill("0.252");
+  await page.getByRole("button", { name: "Button cost", exact: true }).click();
+  await page.getByLabel("First extra trim cost answer").fill("0.15");
+  await page.getByRole("button", { name: "Check my sheet" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "1 / 1" })).toBeVisible();
+  await page.getByRole("button", { name: "Retry with new numbers" }).click();
+  await expect(page.getByText("Practice set 2 / 20", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("First extra trim cost answer")).toHaveValue("");
+  await page.reload();
+  await expect(page.getByText("Practice set 2 / 20", { exact: true })).toBeVisible();
+  await page.getByLabel("First extra trim cost answer").fill("0.165");
+  await page.getByRole("button", { name: "Check my sheet" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "1 / 1" })).toBeVisible();
+  await page.getByRole("button", { name: "Polo", exact: true }).click();
+  await expect(page.getByLabel("Body fabric answer (kg/pc)", { exact: true })).toHaveValue("0.252");
+
+  await page.getByRole("button", { name: "Buyer negotiation", exact: true }).click();
+  await page.getByRole("combobox", { name: "Decision", exact: true }).selectOption("counteroffer");
+  await page.getByRole("combobox", { name: "Primary reason", exact: true }).selectOption("margin");
+  await page.getByLabel("Proposed price").fill("3.04");
+  await page.getByLabel("Buyer reply draft").fill("We can offer USD 3.04 for 1,200 pieces at the original specification.");
+  const answers = [
+    ["BOM material total answer (USD/pc)", "1.5184"], ["Body fabric answer (kg/pc)", "0.252"],
+    ["Order body fabric answer (kg)", "302.40"], ["Total unit cost answer (USD/pc)", "2.5784"],
+    ["Target FOB answer (USD/pc)", "3.0334"],
+  ];
+  for (const [label, value] of answers) await page.getByLabel(label, { exact: true }).fill(value);
+  await page.getByRole("button", { name: "Check my sheet" }).click();
+  await expect(page.getByText(/Counteroffer at full specification.*100\/100/)).toBeVisible();
+  const [file] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export Excel" }).click()]);
+  expect(file.suggestedFilename()).toBe("MerchPilot-Lab-Buyer-Negotiation-Costing.xlsx");
+});

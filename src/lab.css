@@ -30,7 +30,7 @@ h1, h2, h3 { line-height: 1.3; margin: 0; }
 p { margin: .65rem 0; }
 h2 { font-size: clamp(1.45rem, 2.8vw, 2.1rem); }
 h3 { font-size: 1.02rem; }
-#lesson, #practice { scroll-margin-top: 1.25rem; }
+#cases, #lesson, #practice { scroll-margin-top: 1.25rem; }
 
 .lab-hero {
   display: grid;
@@ -58,6 +58,10 @@ h3 { font-size: 1.02rem; }
 .lab-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.25rem; margin: 1.1rem 0; }
 .lab-steps article { border-top: 2px solid #9fbeac; padding-top: .85rem; }
 .lab-steps p { color: var(--muted); }
+.lab-catalog { margin: 0 0 2.4rem; }
+.lab-picker { display: flex; flex-wrap: wrap; gap: .55rem; margin: .75rem 0; }
+.lab-picker button[aria-pressed="true"] { color: #fff; background: var(--green); }
+.lab-catalog summary { cursor: pointer; color: var(--muted); font-weight: 650; }
 .lab-example { border: 1px solid var(--line); border-radius: .85rem; background: #fff; padding: .85rem 1.1rem; }
 .lab-example summary { cursor: pointer; font-weight: 700; }
 .lab-example p { max-width: 70ch; }
@@ -85,11 +89,21 @@ h3 { font-size: 1.02rem; }
   position: absolute; inset-inline-end: .6rem; top: 50%; transform: translateY(-50%);
   pointer-events: none; color: var(--muted); font-size: .69rem;
 }
-.lab-field input, .lab-field select {
+.lab-field input, .lab-field select, .lab-field textarea {
   width: 100%; min-height: 2.75rem; min-width: 0;
   border: 1px solid #a9bcb0; border-radius: .52rem; background: #fff; color: var(--ink);
   padding: .46rem .55rem; font-variant-numeric: tabular-nums;
 }
+.lab-field textarea { resize: vertical; }
+.lab-rationale { margin-top: .7rem; }
+.lab-practice-actions { margin-top: 0 !important; }
+.lab-buyer-note, .lab-facts {
+  border: 1px solid var(--line); background: #edf3e9; border-radius: .7rem;
+  margin: 0 0 1rem; padding: .75rem 1rem;
+}
+.lab-facts { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; }
+.lab-facts dd { margin: 0; font-weight: 700; }
+.lab-negotiation { margin-top: 1.35rem; padding-top: 1rem; border-top: 1px solid var(--line); }
 .lab-number:has(small) input { padding-inline-end: 3.55rem; }
 .lab-number input::-webkit-inner-spin-button { appearance: none; }
 .lab-number input { appearance: textfield; }
