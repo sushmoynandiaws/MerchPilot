@@ -229,7 +229,7 @@ def route_fields(route, stage, action, held=False):
 
 def route_state(events, stage):
     rows = [event for event in events if event.get("route_stage") == stage]
-    if not rows or rows[-1]["route_action"] in ("Cancelled", "Output", "Retired"):
+    if not rows or rows[-1]["route_action"] in ("Cancelled", "Output", "Retired", "Rejected"):
         return None
     latest = rows[-1]
     return {
@@ -240,7 +240,7 @@ def route_state(events, stage):
     }
 
 
-def save_move(c, user, data, bundle, job, item):
+def save_move(c, user, data, bundle, job, item, *, wip_at=None):
     import floor
     import shift_ops
     import traceability
@@ -327,6 +327,7 @@ def save_move(c, user, data, bundle, job, item):
             "station_shift": plan["id"],
             "station_code": data.code.upper() if data.code else None,
             "station_worker": data.worker,
+            "wip_at": wip_at,
             "completed_at": completed_at.isoformat(timespec="minutes")
             if action == "Completed"
             else None,

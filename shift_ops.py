@@ -179,6 +179,7 @@ def save(c, user, data):
             )
             require(
                 not floor.history(c, "Shift downtime", data.replace)
+                and not floor.history(c, "Shift closing", data.replace)
                 and not scan_events(c, [data.replace])
                 and not industrial.has_station_activity(c, data.replace),
                 "Shift plans with recorded activity are locked",

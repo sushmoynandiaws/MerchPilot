@@ -38,6 +38,7 @@ import file_store
 import finance_ops
 import floor
 import floor_sync
+import shift_closing
 import gateway
 import ledger
 import mail_sync as mail
@@ -752,6 +753,7 @@ class Report(Model):
         "Shift performance",
         "Hourly production",
         "Station WIP",
+        "Shift closing",
         "Data exceptions",
         "Milestones",
         "PO revisions",
@@ -804,6 +806,8 @@ def report(q: Report, request: Request, user=current_user):
             result, links = shift_ops.report(
                 c, orders, start, end, hourly=q.view == "Hourly production", station_wip=q.view == "Station WIP"
             )
+        elif q.view == "Shift closing":
+            result, links = shift_closing.report(c, orders, start, end)
         elif q.view == "Follow-ups":
             tasks, _ = digest.followups(
                 c,

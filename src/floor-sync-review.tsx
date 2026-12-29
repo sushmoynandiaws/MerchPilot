@@ -82,7 +82,7 @@ export function FloorSyncReview({ order, line, offline, revision, operator, onDe
           <tbody>{Object.entries(conflict.bundles as Record<string, Values>).map(([code, bundle]) => (
             <tr key={code}>
               <td>{code}</td>
-              <td>{bundle.barcode} · {fmt(bundle.quantity)} pcs · {bundle.qc_hold ? "QC hold" : "No bundle QC hold"}
+              <td>{bundle.barcode} · {fmt(bundle.quantity)} pcs · {bundle.rejected ? "Rejected" : bundle.qc_hold ? "QC hold" : "No bundle QC hold"}
                 {bundle.superseded_by.length ? " · Replaced by " + bundle.superseded_by.map((id: number) => "MPB-" + id).join(", ")
                   : " · " + (bundle.next || "Completed") + (bundle.route ? " · " + bundle.route.next_index + " stations completed" : "")}
               </td>

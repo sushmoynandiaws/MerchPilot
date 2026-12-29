@@ -35,6 +35,7 @@ FILES = [
     "finance_ops",
     "floor",
     "shift_ops",
+    "shift_closing",
     "line_balance",
     "industrial",
     "bundle_flow",

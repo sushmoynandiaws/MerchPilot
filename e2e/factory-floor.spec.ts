@@ -372,4 +372,30 @@ floorTest("PO-7801 offline splits, conflicts, QC holds, merges and station outpu
   await expect(sleeveRow.getByRole("cell", { name: "Capacity", exact: true })).toBeVisible();
   await expect(sleeveRow.getByRole("cell", { name: "100", exact: true })).toBeVisible();
   await expect(sleeveRow.getByRole("cell", { name: "0", exact: true }).first()).toBeVisible();
+
+  await page.goto("/#Factory%20floor/1-0");
+  await button("Shifts").click();
+  await page.getByText("Shift closing · Awaiting count", { exact: true }).click();
+  const physicalCounts = {
+    "Opening WIP": "0", "Received": "100", "Transferred out": "99",
+    "Returned": "0", "Rejected": "0", "Closing WIP": "0", "Closing QC hold": "0",
+  };
+  for (const [label, value] of Object.entries(physicalCounts)) {
+    await page.getByLabel("Counted " + label, { exact: true }).fill(value);
+  }
+  await page.getByLabel("Count reference or note").fill("Shift sheet PO-7801");
+  await button("Save closing count").click();
+  await expect(page.getByText("Shift closing · Needs review")).toBeVisible();
+  await page.getByLabel("Supervisor decision note").fill("Scan trail confirms the additional transfer");
+  await button("Approve variance and close").click();
+  await expect(page.getByText("Shift closing · Closed with variance")).toBeVisible();
+  await page.goto("/#Reports");
+  await page.getByLabel("Period").selectOption("7");
+  await page.getByLabel("Report type").selectOption("Shift closing");
+  const transfer = page.getByRole("row").filter({
+    has: page.getByRole("cell", { name: "Transferred out", exact: true }),
+  });
+  for (const value of ["PO-7801", "Closed with variance", "100", "99", "-1"]) {
+    await expect(transfer.getByRole("cell", { name: value, exact: true })).toBeVisible();
+  }
 });

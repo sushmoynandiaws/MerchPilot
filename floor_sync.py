@@ -1,5 +1,6 @@
 """Per-account receipts and optimistic checks for replaying floor operations."""
 
+from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -33,6 +34,7 @@ class Sync(Model):
     request: UUID4
     login: Short
     temporary_labels: bool = False
+    occurred_at: datetime | None = None
     basis: dict[Barcode, Basis] = Field(min_length=1, max_length=2)
 
 
@@ -99,6 +101,7 @@ def last_event(bundle):
 def submit(c, user, body):
     import floor
     import ledger
+    import shift_ops
 
     sync, data = body.sync, body.data
     if sync is None:
@@ -111,6 +114,14 @@ def submit(c, user, body):
     user.allow(sync.login == user.login)
     require(data.kind in KINDS, "This floor operation requires an online session")
     user.allow(can_apply(user, data))
+    when = sync.occurred_at
+    if when is not None:
+        require(
+            data.kind in ("Bundle QC", "Split bundle", "Merge bundles", "Release to stations", "Cancel station release")
+            and when.tzinfo is None and not when.second and not when.microsecond
+            and when <= shift_ops.local_now(),
+            "Use the device's local Dhaka scan time no later than now",
+        )
     barcodes = {data.barcode}
     if data.kind == "Merge bundles":
         barcodes.add(data.other)
@@ -183,6 +194,7 @@ def submit(c, user, body):
 def require_same_request(request, original):
     # Receipts from before temporary labels omit this optional flag.
     original["sync"].setdefault("temporary_labels", False)
+    original["sync"].setdefault("occurred_at", None)
     if request != original:
         raise RuntimeError("This sync request already belongs to a different operation")
 
@@ -207,7 +219,8 @@ def save_operation(c, user, body, official, closed):
     if data.kind == "Merge bundles":
         codes["other"] = official[data.other]
     saved = floor.save(
-        c, user, data.model_copy(update=codes), closed=closed, temporary_labels=labels
+        c, user, data.model_copy(update=codes), closed=closed, temporary_labels=labels,
+        wip_at=sync.occurred_at.isoformat(timespec="minutes") if sync.occurred_at else None,
     )
     events = {}
     for barcode, code in official.items():
@@ -248,7 +261,7 @@ def review_state(c, user, conflict):
         bundle, _, _, _ = floor.bundle_context(c, user, int(code[4:]))
         bundles[barcode] = {
             field: bundle[field]
-            for field in ("barcode", "quantity", "qc_hold", "next", "route", "superseded_by")
+            for field in ("barcode", "quantity", "qc_hold", "next", "route", "superseded_by", "rejected")
         } | {"event": last_event(bundle)}
     return body, bundles
 
@@ -280,7 +293,7 @@ def list_conflicts(c, user, order, line):
             "bundles": bundles,
             "can_keep": user == "manager" or user == "reviewer" or needs_qa(body.data),
             "can_apply": can_apply(user, body.data) and not any(
-                bundle["superseded_by"] for bundle in bundles.values()
+                bundle["superseded_by"] or bundle["rejected"] for bundle in bundles.values()
             ),
         })
     return result
