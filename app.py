@@ -41,6 +41,7 @@ import floor_sync
 import shift_closing
 import gateway
 import lab
+import lab_learning
 import lab_pilot
 import ledger
 import mail_sync as mail
@@ -91,6 +92,7 @@ async def life(app):
     db.init()
     saas.init()
     lab_pilot.init()
+    lab_learning.init()
     if (
         not passwords
         and not vault.read("access")
@@ -123,6 +125,7 @@ async def life(app):
 
 
 app = FastAPI(lifespan=life, docs_url=None, redoc_url=None)
+app.include_router(lab_learning.router)
 app.include_router(lab_pilot.router)
 app.include_router(lab.router)
 passwords = json.loads(os.getenv("ERP_PASSWORDS") or "{}")
@@ -875,11 +878,23 @@ manager = Depends(admin)
 
 def lab_manager(request: Request):
     if db.company_slug.get() or request.scope.get("mp_demo"):
-        raise PermissionError("Use the platform Manager workspace to administer the Lab pilot.")
+        raise PermissionError("Use the platform Manager workspace to administer the Lab.")
     return admin(request)
 
 
 pilot_manager = Depends(lab_manager)
+
+
+@app.get("/api/admin/lab-mentors")
+def lab_mentors(authorized=pilot_manager):
+    return lab_learning.mentors()
+
+
+@app.post("/api/admin/lab-mentors")
+def change_lab_mentor(body: lab_learning.MentorAccess, request: Request, authorized=pilot_manager):
+    lab_learning.set_mentor(body)
+    request.state.event = "Updated Lab mentor access"
+    return {"ok": True}
 
 
 @app.get("/api/admin/lab-pilot")
