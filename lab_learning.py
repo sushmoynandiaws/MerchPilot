@@ -16,7 +16,7 @@ import lab_assessment as assessment
 import store as db
 import vault
 from domain import Model, require
-from lab_journey_content import SLUG as JOURNEY, TITLE as JOURNEY_TITLE
+from lab_journey_content import SLUG as JOURNEY, STAGES as JOURNEY_STAGES, TITLE as JOURNEY_TITLE
 from lab_track_content import TRACKS
 
 PATH = "/api/lab/learning"
@@ -322,7 +322,8 @@ def progress_report(request: Request):
         return {
             "practice": [
                 {"slug": row["slug"], "best": row["best"]} | (
-                    {"title": JOURNEY_TITLE, "journey": True} if row["slug"] == JOURNEY
+                    {"title": JOURNEY_TITLE, "journey": True,
+                     "best": row["best"] | {"total": len(JOURNEY_STAGES)} if row["best"] else None} if row["slug"] == JOURNEY
                     else {"title": TRACKS[row["slug"]][0], "expanded": True} if row["slug"] in TRACKS
                     else {"title": lab.get_activity(row["slug"])["title"]}
                 ) for row in rows

@@ -12,7 +12,11 @@ import lab_tracks
 import office
 import reports
 from domain import Model, require
-from lab_journey_content import COST_BASIS, COST_FIELDS, COST_INPUTS, PO, REVISION, SLUG, STAGES, TITLE
+from lab_journey_content import (
+    APPROVED_FOB, BALANCE_APPROVAL_STEP, BALANCE_QUANTITY, BALANCE_SHIPMENT_STEP, COST_BASIS, COST_FIELDS,
+    COST_INPUTS, ORDER_QUANTITY, PARTIAL_QUANTITY, PARTIAL_SHIPMENT_STEP, PO, PREVIOUS_REVISION,
+    REINSPECTION_STEP, REVISION, REWORK_STEP, SLUG, STAGES, TITLE,
+)
 
 router = APIRouter(prefix="/api/lab/journey")
 learner_router = APIRouter(prefix=learning.PATH + "/journey")
@@ -21,7 +25,7 @@ ExportKind = Literal["excel", "decisions", "daily"]
 
 
 class History(Model):
-    revision: Literal[REVISION] = REVISION
+    revision: Literal[PREVIOUS_REVISION, REVISION] = REVISION
     steps: Annotated[list[Answers], Field(max_length=len(STAGES))] = Field(default_factory=list)
 
 
@@ -61,16 +65,33 @@ def grade(stage, answers):
 
 
 def checked_steps(history):
+    # The first six decisions are unchanged, so a v1 journey can continue at rework.
+    if history.revision == PREVIOUS_REVISION:
+        require(len(history.steps) <= PARTIAL_SHIPMENT_STEP, "The earlier journey revision ends at partial shipment.")
     for stage, answers in zip(STAGES, history.steps):
         require(all(field["correct"] for field in grade(stage, answers)), "Saved journey history contains an unverified decision.")
     return history.steps
 
 
+def shipment_state(completed):
+    partial = PARTIAL_QUANTITY if completed >= PARTIAL_SHIPMENT_STEP else 0
+    balance = BALANCE_QUANTITY if completed >= BALANCE_SHIPMENT_STEP else 0
+    shipped = partial + balance
+    return {
+        "partial": partial, "balance": balance, "shipped": shipped,
+        "open": ORDER_QUANTITY - shipped, "invoiced": shipped * APPROVED_FOB,
+        "held": BALANCE_QUANTITY if 5 <= completed < REINSPECTION_STEP else 0,
+        "closed": completed == len(STAGES),
+    }
+
+
 def state_report(completed):
     if not completed:
         return []
+    shipment = shipment_state(completed)
     rows = [
-        {"Item": "PO and order quantity", "Status": f"{PO} · 1,200 pcs · Woven shirt", "Evidence / action": "E02 · issued buyer PO"},
+        {"Item": "PO and order quantity", "Status": f"{PO} · {ORDER_QUANTITY:,} pcs · Woven shirt",
+         "Evidence / action": "E02 · issued buyer PO"},
         {"Item": "Original buyer request", "Status": "12 Mar 2027 · requested handover", "Evidence / action": "E02 · retain original request"},
     ]
     if completed >= 2:
@@ -83,14 +104,42 @@ def state_report(completed):
         rows.append({"Item": "T&A milestones", "Status": "Cutting 09 Mar · inspection 14 Mar · handover forecast 15 Mar",
                      "Evidence / action": "E05–E06 · forecast recorded separately from the buyer request"})
     if completed >= 5:
-        rows.append({"Item": "QA disposition", "Status": "1,140 pcs cleared · C-020 (60 pcs) on hold",
-                     "Evidence / action": "E07 · QA to reinspect C-020 by 18 Mar"})
-    if completed == len(STAGES):
-        rows.append({"Item": "Shipment and invoice", "Status": "16 Mar · 19 cartons · 1,140 pcs shipped · invoice USD 7,980.00",
-                     "Evidence / action": "E08–E10 · 60 pcs open for separate approved release"})
+        if completed >= REINSPECTION_STEP:
+            rows.append({"Item": "QA disposition", "Status": "C-020 passed reinspection · 0 pcs on QA hold",
+                         "Evidence / action": "E11–E12 · rework verified and all 60 pcs QA-cleared"})
+        elif completed >= REWORK_STEP:
+            rows.append({"Item": "QA disposition", "Status": "C-020 reworked · 60 pcs remain on QA hold",
+                         "Evidence / action": "E11 · independent reinspection pending"})
+        else:
+            rows.append({"Item": "QA disposition", "Status": "1,140 pcs cleared · C-020 (60 pcs) on hold",
+                         "Evidence / action": "E07 · QA to reinspect C-020 by 18 Mar"})
+    if shipment["partial"]:
+        rows.append({"Item": "Partial shipment", "Status": f"16 Mar · 19 cartons · {shipment['partial']:,} pcs shipped · "
+                     f"invoice USD {shipment['partial'] * APPROVED_FOB:,.2f}", "Evidence / action": "E08–E10"})
+        if shipment["balance"]:
+            rows.append({"Item": "Balance shipment", "Status": f"19 Mar · C-020 · {shipment['balance']:,} pcs shipped · "
+                         f"invoice USD {shipment['balance'] * APPROVED_FOB:,.2f}", "Evidence / action": "E13–E15"})
+        elif completed >= BALANCE_APPROVAL_STEP:
+            rows.append({"Item": "Balance shipment", "Status": "60 pcs approved for 19 Mar · handover pending",
+                         "Evidence / action": "E13 · separate buyer approval for C-020"})
+        elif completed >= REINSPECTION_STEP:
+            rows.append({"Item": "Balance shipment", "Status": "60 pcs QA-cleared · buyer approval pending",
+                         "Evidence / action": "E12 · no balance handover recorded"})
+        rows.append({"Item": "Shipment totals", "Status": f"{shipment['shipped']:,} pcs shipped · {shipment['open']:,} pcs open · "
+                     f"{shipment['held']:,} pcs on QA hold · USD {shipment['invoiced']:,.2f} invoiced",
+                     "Evidence / action": "Reconciled against E02 and verified handovers"})
     else:
         rows.append({"Item": "Shipment", "Status": "0 pcs dispatched",
                      "Evidence / action": "Partial approval pending" if completed == 5 else "Release gates still open"})
+    if shipment["closed"]:
+        rows.append({"Item": "PO status", "Status": "Closed on 20 Mar 2027 · zero open balance",
+                     "Evidence / action": "E16 · buyer receipt and two-invoice reconciliation confirmed"})
+    elif shipment["balance"]:
+        rows.append({"Item": "PO status", "Status": "Open · final reconciliation pending",
+                     "Evidence / action": "Obtain receipt confirmation and reconcile both invoices before close"})
+    else:
+        rows.append({"Item": "PO status", "Status": "Open",
+                     "Evidence / action": "Close follows final shipment and reconciliation"})
     rows.append({"Item": "Next action", "Status": STAGES[completed - 1]["next"], "Evidence / action": STAGES[completed - 1]["date"]})
     return rows
 
@@ -153,15 +202,23 @@ def attachment(steps, kind):
             "Evidence": [{"Reference": item["ref"], "Date": item["date"], "From": item["sender"],
                           "Subject": item["subject"], "Message": item["body"]} for item in archived_evidence(steps)],
         })
-        if len(steps) == len(STAGES):
+        if len(steps) >= PARTIAL_SHIPMENT_STEP:
+            shipment = shipment_state(len(steps))
             sheets["Shipment"] = [
-                {"Measure": "Order quantity (pcs)", "Value": 1200},
-                {"Measure": "Shipped quantity (pcs)", "Value": 1140},
-                {"Measure": "Approved FOB (USD/pc)", "Value": D("7.00")},
-                {"Measure": "Invoice total (USD)", "Value": D("7980.00")},
-                {"Measure": "Held balance (pcs)", "Value": 60},
+                {"Measure": "Order quantity (pcs)", "Value": ORDER_QUANTITY},
+                {"Measure": "Shipped quantity (pcs)", "Value": shipment["shipped"]},
+                {"Measure": "Approved FOB (USD/pc)", "Value": APPROVED_FOB},
+                {"Measure": "Invoice total (USD)", "Value": shipment["invoiced"]},
+                {"Measure": "Open shipment balance (pcs)", "Value": shipment["open"]},
+                {"Measure": "QA hold (pcs)", "Value": shipment["held"]},
+                {"Measure": "PO status", "Value": "Closed" if shipment["closed"] else "Open"},
+                {"Measure": "Partial shipment quantity · E08–E10 (pcs)", "Value": shipment["partial"]},
+                {"Measure": "Partial invoice (USD)", "Value": shipment["partial"] * APPROVED_FOB},
+                {"Measure": "Balance shipment quantity · E13–E15 (pcs)", "Value": shipment["balance"]},
+                {"Measure": "Balance invoice (USD)", "Value": shipment["balance"] * APPROVED_FOB},
             ]
-            formulas["Shipment"] = {"B5": "=B3*B4", "B6": "=B2-B3"}
+            formulas["Shipment"] = {"B3": "=SUM(B9,B11)", "B5": "=SUM(B10,B12)", "B6": "=B2-B3",
+                                    "B10": "=B9*B4", "B12": "=B11*B4"}
         return office.download(sheets, filename + "-Costing", formulas=formulas)
     if kind == "decisions":
         return Response(reports.export(log, TITLE, "csv"), media_type="text/csv",
