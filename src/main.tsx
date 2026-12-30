@@ -1295,6 +1295,9 @@ function App() {
               {role === "manager" && !id.demo && !id.company && <a className="about-menu" href="/lab/?mentor-admin">
                 <Info /> Lab mentor access
               </a>}
+              {role === "manager" && !id.demo && !id.company && <a className="about-menu" href="/lab/?institute-admin">
+                <Info /> Lab institute cohorts
+              </a>}
               {id.demo ? (
                 <>
                   {id.public_demo && (

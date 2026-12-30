@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { PilotAdmin, PilotPanel, usePilot } from "./lab-pilot";
 import { learn, LearnerGate, LearnerHome, MentorAdmin, MentorQueue } from "./lab-learning";
+import { InstituteAdmin, InstituteLab } from "./lab-institute";
+import { ExpandedLab } from "./lab-tracks";
 import "./lab.css";
 
 const endpoint = "/api/lab/";
@@ -239,6 +241,7 @@ function Lab({ learner = false }: { learner?: boolean }) {
           <a href="#cases">Cases &amp; drills</a>
           <a href="#lesson">Lesson</a>
           <a href="#practice">Practice</a>
+          <a href={learner ? "/lab/?track-learning" : "/lab/?tracks"}>Expanded training</a>
           {!learner && <a href="#pilot">Closed pilot</a>}
           <a href="/lab/?learn">{learner ? "Learner workspace" : "Learner sign-in"}</a>
           <a href="/about/">MerchPilot</a>
@@ -481,6 +484,10 @@ function App() {
   if (view.has("pilot-admin")) return <PilotAdmin />;
   if (view.has("mentor-admin")) return <MentorAdmin />;
   if (view.has("mentor")) return <LearnerGate>{user => <MentorQueue user={user} />}</LearnerGate>;
+  if (view.has("institute-admin")) return <InstituteAdmin />;
+  if (view.has("institutes")) return <LearnerGate>{() => <InstituteLab />}</LearnerGate>;
+  if (view.has("track-learning")) return <LearnerGate>{() => <ExpandedLab learner />}</LearnerGate>;
+  if (view.has("tracks")) return <ExpandedLab />;
   if (view.has("learner-practice")) return <LearnerGate>{() => <Lab learner />}</LearnerGate>;
   if (view.has("learn")) return <LearnerGate>{user => <LearnerHome user={user} />}</LearnerGate>;
   return <Lab />;

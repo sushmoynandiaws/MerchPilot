@@ -9,9 +9,9 @@ export class LearningError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
 
-export async function learn<T>(route: string, body?: object): Promise<T> {
+export async function learn<T>(route: string, body?: object, credentials: RequestCredentials = "same-origin"): Promise<T> {
   const response = await fetch(route.startsWith("/api/") ? route : path + route, {
-    credentials: "same-origin",
+    credentials,
     ...(body ? { method: "POST", headers: { "Content-Type": "application/json", "X-MerchPilot": "1" },
       body: JSON.stringify(body) } : {}),
   });
@@ -34,7 +34,7 @@ type Brief = {
 };
 type Attempt = Report & { version: number; brief: Brief; answers: Record<string, string> };
 type Progress = {
-  practice: { slug: string; title: string; best: {
+  practice: { slug: string; title: string; expanded?: boolean; best: {
     correct: number; total: number; revision: string; scenario: number; at: number;
   } | null }[];
   assessments: Report[];
@@ -49,16 +49,16 @@ const answerFields = [
   ["fob", "Target FOB", "USD/pc · 4 decimals"],
 ] as const;
 
-const when = (epoch: number) => new Date(epoch * 1000).toLocaleString("en-GB", {
+export const when = (epoch: number) => new Date(epoch * 1000).toLocaleString("en-GB", {
   dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Dhaka",
 }) + " Dhaka";
 
-function formData(event: FormEvent<HTMLFormElement>) {
+export function formData(event: FormEvent<HTMLFormElement>) {
   event.preventDefault();
   return new FormData(event.currentTarget);
 }
 
-function useAction() {
+export function useAction() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   async function run(action: () => Promise<void>) {
@@ -71,7 +71,7 @@ function useAction() {
   return { run, pending, error };
 }
 
-function Heading({ title, children }: { title: string; children?: ReactNode }) {
+export function Heading({ title, children }: { title: string; children?: ReactNode }) {
   return <header className="lab-section-heading">
     <h1>{title}</h1>
     <nav className="lab-actions" aria-label="Learner navigation">
@@ -158,6 +158,8 @@ export function LearnerHome({ user }: { user: Learner }) {
   }
   return <main className="lab-wrap lab-practice">
     <Heading title="Learner workspace">
+      <a href="/lab/?track-learning">Expanded training</a>
+      <a href="/lab/?institutes">Institute cohorts</a>
       {user.mentor && <a href="/lab/?mentor">Mentor review queue</a>}
       <button disabled={pending} type="button" onClick={() => void run(async () => {
         await learn("/logout", {});
@@ -172,7 +174,7 @@ export function LearnerHome({ user }: { user: Learner }) {
       <p>Worksheet sync করতে Save and sync চাপো। Check করলে draft এবং practice result একসঙ্গে save হয়।</p>
       <a className="lab-primary" href="/lab/?learner-practice#practice">Open synced practice</a>
       {!!progress?.practice.length && <ul className="lab-progress-list">{progress.practice.map(row => <li key={row.slug}>
-        <a href={"/lab/?learner-practice&case=" + row.slug + "#practice"}>{row.title}</a>
+        <a href={row.expanded ? "/lab/?track-learning&track=" + row.slug : "/lab/?learner-practice&case=" + row.slug + "#practice"}>{row.title}</a>
         {row.best ? <> · {row.best.correct}/{row.best.total} correct · Set {row.best.scenario} · {row.best.revision} · {when(row.best.at)}</> : " · Draft saved"}
       </li>)}</ul>}
     </section>
