@@ -155,6 +155,18 @@ button:disabled { opacity: .62; cursor: progress; }
 .lab-track-answers legend { font-weight: 700; padding: 0; }
 .lab-track-answers .lab-field { max-width: 38rem; margin-top: .6rem; }
 .lab-institute-select { margin: .75rem 0; }
+.lab-journey-steps {
+  padding: 0; margin: 0 0 1.35rem; list-style: none; display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: .65rem;
+}
+.lab-journey-steps li { padding: .7rem .85rem; border: 1px solid var(--line); border-radius: .7rem; background: #fff; }
+.lab-journey-steps small { display: block; color: var(--muted); }
+.lab-journey-steps [aria-current="step"] { border-color: var(--green); background: #edf3e9; }
+.lab-evidence { list-style: none; padding: 0; margin: 1rem 0; display: grid; gap: .6rem; }
+.lab-evidence > * { border-inline-start: 3px solid var(--line); padding: .6rem .9rem; background: #f5f8f4; }
+.lab-evidence p { margin: .3rem 0 0; }
+.lab-evidence dd { margin: .15rem 0 0; }
+.lab-evidence-byline { color: var(--muted); font-size: .85rem; }
 
 @media (max-width: 760px) {
   .lab-hero { grid-template-columns: 1fr; }

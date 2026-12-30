@@ -101,7 +101,7 @@ def grade(body, info, fields):
     return {"correct": sum(row["correct"] for row in feedback), "total": len(feedback), "feedback": feedback}
 
 
-def workbook(info, specs, fields, result):
+def cost_sheet(specs, fields, result):
     assumptions = [{"Input": label, "Value": amount, "Unit": unit} for label, amount, unit in specs.values()]
     positions = {key: f"Assumptions!B{i}" for i, key in enumerate(specs, 2)}
     rows = [{
@@ -109,13 +109,17 @@ def workbook(info, specs, fields, result):
         "Unit": row["unit"], "Learner answer": D(feedback["answer"]), "Correct": feedback["correct"],
     } for row, feedback in zip(fields, result["feedback"])]
     formulas = {f"B{i}": row["formula"].format(**positions) for i, row in enumerate(fields, 2)}
-    return office.download({
-        "Cost Sheet": rows, "Assumptions": assumptions,
+    return {"Cost Sheet": rows, "Assumptions": assumptions}, {"Cost Sheet": formulas}
+
+
+def workbook(info, specs, fields, result):
+    sheets, formulas = cost_sheet(specs, fields, result)
+    return office.download(sheets | {
         "Case": [{"Measure": key, "Value": value} for key, value in (
             ("Case", "MerchPilot Lab · " + info["title"]), ("Revision", info["revision"]),
             ("Practice set", info["variant"] + 1), ("Basis", info["notes"]),
         )],
-    }, "MerchPilot-Lab-" + info["title"].replace(" ", "-") + "-Costing", formulas={"Cost Sheet": formulas})
+    }, "MerchPilot-Lab-" + info["title"].replace(" ", "-") + "-Costing", formulas=formulas)
 
 
 @router.get("")

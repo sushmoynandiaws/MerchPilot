@@ -114,6 +114,7 @@ export function ExpandedLab({ learner = false }: { learner?: boolean }) {
     <Heading title="Expanded training">
       <a href={learner ? "/lab/?learn" : "/lab/?track-learning" }>{learner ? "Learner workspace" : "Sign in to sync progress"}</a>
       <a href="/lab/?institutes">Institute cohorts</a>
+      <a href={learner ? "/lab/?learner-journey" : "/lab/?journey"}>Buyer PO Journey</a>
     </Heading>
     <section className="lab-fields">
       <h2>Costing cases</h2>
