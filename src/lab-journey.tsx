@@ -111,7 +111,7 @@ export function BuyerJourney({ learner = false }: { learner?: boolean }) {
     <Heading title="Buyer PO Journey">
       <a href={learner ? "/lab/?learn" : "/lab/?learner-journey"}>{learner ? "Learner workspace" : "Sign in to save to your account"}</a>
     </Heading>
-    <p>একটি কাল্পনিক buyer email থেকে শুরু করে costing, approvals, QA hold ও shipment পর্যন্ত একই PO নিয়ে কাজ করো।
+    <p>একটি কাল্পনিক buyer email থেকে শুরু করে costing, approvals, QA hold, shipment ও closeout পর্যন্ত একই PO নিয়ে কাজ করো।
       {learner ? " Verified steps তোমার Lab account-এ sync হবে।" : " Verified steps এই browser-এ save হবে।"}</p>
     {error && <p role="alert" className="lab-error">{error}</p>}
     {!journey && error && <div className="lab-actions">
@@ -162,8 +162,8 @@ export function BuyerJourney({ learner = false }: { learner?: boolean }) {
           <ul>{journey.feedback.filter(row => !row.correct).map(row => <li key={row.label}><strong>{row.label}</strong> · {row.hint}</li>)}</ul>
         </div>}
       </section> : <section className="lab-fields">
-        <h2 ref={heading} tabIndex={-1}>Journey complete</h2>
-        <p>Approved partial shipment record করা হয়েছে। QA hold balance ও follow-up daily report-এ আছে।</p>
+        <h2 ref={heading} tabIndex={-1}>PO closed</h2>
+        <p>দুই shipment ও invoice reconcile হয়েছে। ১,২০০ পিস shipped, open balance ও QA hold দুটোই শূন্য।</p>
       </section>}
       {count > 0 && <>
         <section className="lab-fields">

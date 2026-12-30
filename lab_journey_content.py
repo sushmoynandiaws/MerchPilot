@@ -1,12 +1,24 @@
 """Versioned, fictional buyer-to-shipment case for MerchPilot Lab."""
 
+from decimal import Decimal as D
+
 from lab_track_content import costing
 
 SLUG = "buyer-po-journey"
-REVISION = SLUG + "-v1"
+PREVIOUS_REVISION = SLUG + "-v1"
+REVISION = SLUG + "-v2"
 TITLE = "Buyer PO Journey"
 PO = "LAB-PO-7810"
 COST_BASIS, COST_INPUTS, COST_FIELDS = costing("woven-shirt", 0)
+ORDER_QUANTITY = int(COST_INPUTS["qty"][1])
+PARTIAL_QUANTITY = 1140
+BALANCE_QUANTITY = ORDER_QUANTITY - PARTIAL_QUANTITY
+APPROVED_FOB = D("7.00")
+PARTIAL_SHIPMENT_STEP = 6
+REWORK_STEP = 7
+REINSPECTION_STEP = 8
+BALANCE_APPROVAL_STEP = 9
+BALANCE_SHIPMENT_STEP = 10
 
 
 def choose(key, label, expected, hint, *options):
@@ -142,5 +154,95 @@ STAGES = (
         ],
         "action": "Dispatched 19 cartons (1,140 pcs) on 16 Mar. Invoice USD 7,980.00. C-020 (60 pcs) remains on hold.",
         "next": "QA · reinspect C-020 by 18 Mar. Commercial · arrange a separate release after approval.",
+    },
+    {
+        "title": "Balance rework", "date": "17 Mar 2027",
+        "prompt": "C-020-এর rework record করো। Rework শেষ হলেও QA status evidence দেখে ঠিক করো।",
+        "evidence": [
+            evidence("E11", "17 Mar", "Factory rework lead", "C-020 rework completed",
+                     "The team reworked carton C-020 against the original QA hold. All 60 pcs were reconciled and returned to the QA hold area. This rework record does not include an independent reinspection."),
+        ],
+        "fields": [
+            number("reworked", "Reworked quantity", BALANCE_QUANTITY, "1", "Use the reconciled count for C-020 in E11.", "pcs"),
+            choose("status", "Status after rework", "Keep C-020 on QA hold · await reinspection",
+                   "Rework completion does not release the QA hold. Wait for independent reinspection.",
+                   "Release C-020 because rework is complete", "Keep C-020 on QA hold · await reinspection", "Close the PO"),
+        ],
+        "action": "Rework completed for all 60 pcs in C-020. QA hold remains until independent reinspection.",
+        "next": "QA · independently reinspect and document all 60 pcs.",
+    },
+    {
+        "title": "QA reinspection", "date": "18 Mar 2027",
+        "prompt": "Reinspection evidence দিয়ে QA hold release করো। Buyer shipment approval-এর status আলাদা রাখো।",
+        "evidence": [
+            evidence("E12", "18 Mar", "Factory QA", "C-020 reinspection passed",
+                     "Independent reinspection covered all 60 pcs in C-020. Zero critical defects and zero outstanding major defects were recorded. QA clears the carton for the next approval gate. The buyer has not yet approved this balance shipment."),
+        ],
+        "fields": [
+            number("cleared", "Balance QA-cleared quantity", BALANCE_QUANTITY, "1", "E12 clears the 60 reinspected pieces in C-020.", "pcs"),
+            choose("status", "Status after passing reinspection", "Clear QA hold · await buyer approval",
+                   "The signed QA reinspection clears the hold. Buyer approval is still needed to release shipment.",
+                   "Clear QA hold · await buyer approval", "Ship C-020 now", "Keep C-020 on QA hold after the pass"),
+        ],
+        "action": "Reinspection passed on 18 Mar. C-020 (60 pcs) is QA-cleared, with buyer approval still pending.",
+        "next": "Merchandiser · obtain written approval for the balance shipment.",
+    },
+    {
+        "title": "Buyer balance approval", "date": "18 Mar 2027",
+        "prompt": "আগের partial approval আর এই balance shipment-এর approval আলাদা করে record করো।",
+        "evidence": [
+            evidence("E13", "18 Mar", "Northline Buying", "Written approval for remaining 60 pcs",
+                     "We approve only carton C-020, 60 pcs, for a separate handover on 19 March at the existing USD 7.00 FOB per piece. Use a separate packing list and invoice. The 16 March partial shipment stays unchanged."),
+        ],
+        "fields": [
+            choose("authority", "Evidence for balance shipment approval", "E13 · Buyer balance approval",
+                   "The prior partial approval excluded C-020. E13 authorizes its separate shipment.",
+                   "E08 · Original partial approval", "E12 · QA reinspection", "E13 · Buyer balance approval"),
+            number("approved", "Buyer-approved balance quantity", BALANCE_QUANTITY, "1", "E13 approves C-020 and no other carton.", "pcs"),
+            choose("status", "Status after buyer approval", "Approved · await handover evidence",
+                   "Written approval allows the shipment to proceed. Actual shipment requires handover evidence.",
+                   "Approved · await handover evidence", "Record C-020 as already shipped", "Close the PO"),
+        ],
+        "action": "Buyer approved C-020 (60 pcs) for separate 19 Mar handover at USD 7.00 FOB per piece.",
+        "next": "Commercial · reconcile balance documents and obtain forwarder handover.",
+    },
+    {
+        "title": "Balance shipment", "date": "19 Mar 2027",
+        "prompt": "C-020-এর packing list, invoice ও actual handover মিলিয়ে shipment record করো।",
+        "evidence": [
+            evidence("E14", "19 Mar", "Commercial desk", "Balance packing list and separate invoice",
+                     "Packing list: C-020 only, 1 carton, 60 pcs. Invoice: 60 pcs at USD 7.00 FOB. The earlier 19 cartons and their invoice remain on the partial shipment."),
+            evidence("E15", "19 Mar", "Forwarder", "C-020 handover confirmed",
+                     "Carton C-020 (60 pcs) was handed over separately on 19 March against the buyer approval E13 and the documents E14."),
+        ],
+        "fields": [
+            choose("scope", "Balance release scope", "Dispatch C-020 only",
+                   "E14 and E15 cover the one outstanding carton. Do not duplicate the earlier 19 cartons.",
+                   "Dispatch all 20 cartons again", "Dispatch C-020 only", "Record shipment without confirmed handover"),
+            number("shipped", "Balance shipped quantity", BALANCE_QUANTITY, "1", "Match C-020 on both the packing list and forwarder handover.", "pcs"),
+            number("invoice", "Balance commercial invoice value", BALANCE_QUANTITY * APPROVED_FOB, ".01",
+                   "Multiply 60 pcs by the approved USD 7.00 FOB price.", "USD"),
+        ],
+        "action": "Dispatched C-020 (60 pcs) on 19 Mar. Separate invoice USD 420.00. Total shipped 1,200 pcs.",
+        "next": "Merchandiser · reconcile both shipments and confirm buyer receipt before PO close.",
+    },
+    {
+        "title": "PO close", "date": "20 Mar 2027",
+        "prompt": "দুই shipment ও invoice reconcile করো। সব পিস shipped ও accounted for হলে PO close করো।",
+        "evidence": [
+            evidence("E16", "20 Mar", "Northline Buying and Commercial", "Receipt and PO reconciliation confirmed",
+                     "Buyer confirms both handovers: 1,140 pcs from 16 March and 60 pcs from 19 March. Commercial matched the two invoices, USD 7,980.00 and USD 420.00, to the issued PO and approved USD 7.00 FOB price. The QA hold is resolved and no pieces are outstanding."),
+        ],
+        "fields": [
+            number("total", "Total shipped quantity", ORDER_QUANTITY, "1", "Add the two handover quantities: 1,140 + 60.", "pcs"),
+            number("open", "Open PO balance at close", 0, "1", "Subtract all verified shipped pieces from the 1,200-pc PO.", "pcs"),
+            number("invoiced", "Total invoiced value", ORDER_QUANTITY * APPROVED_FOB, ".01",
+                   "Add the two commercial invoices: USD 7,980.00 + USD 420.00.", "USD"),
+            choose("status", "PO close decision", "Close PO with zero open balance",
+                   "E16 confirms receipt and reconciliation. Both shipments are accounted for and the QA hold is resolved.",
+                   "Close PO with C-020 still on hold", "Close PO with zero open balance", "Flag a short shipment"),
+        ],
+        "action": "Closed LAB-PO-7810 on 20 Mar. 1,200 pcs shipped, 0 pcs open, 0 pcs on QA hold, USD 8,400.00 invoiced.",
+        "next": "No open PO actions.",
     },
 )
