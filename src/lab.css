@@ -151,6 +151,10 @@ button:disabled { opacity: .62; cursor: progress; }
 .lab-progress-list { margin: .75rem 0; padding-inline-start: 1.2rem; }
 .lab-progress-list li { margin-bottom: .45rem; }
 .lab-mentor-note { white-space: pre-wrap; overflow-wrap: anywhere; }
+.lab-track-answers { min-width: 0; border: 0; margin: 0; padding: 0; }
+.lab-track-answers legend { font-weight: 700; padding: 0; }
+.lab-track-answers .lab-field { max-width: 38rem; margin-top: .6rem; }
+.lab-institute-select { margin: .75rem 0; }
 
 @media (max-width: 760px) {
   .lab-hero { grid-template-columns: 1fr; }

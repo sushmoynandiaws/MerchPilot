@@ -16,6 +16,7 @@ import lab_assessment as assessment
 import store as db
 import vault
 from domain import Model, require
+from lab_track_content import TRACKS
 
 PATH = "/api/lab/learning"
 SCHEMA = "merchpilot_lab_learning"
@@ -214,11 +215,14 @@ def logout(request: Request, response: Response):
 
 @router.post("/delete-account")
 def delete_account(body: VerifyPassword, request: Request, response: Response):
+    from lab_institute import forget_learner
+
     lab.allow_request(request, "learner-delete", 8)
     with engine().begin() as c:
         user = locked_account(c, request)
         if not vault.check({user["handle"]: user["password"]}, user["handle"], body.password.get_secret_value()):
             raise HTTPException(403, "Enter your current Lab password to delete your account.")
+        forget_learner(c, user["id"])
         for table in (assessments, practice, sessions):
             c.execute(table.delete().where(table.c.learner == user["id"]))
         c.execute(accounts.delete().where(accounts.c.id == user["id"]))
@@ -233,6 +237,10 @@ def practice_row(c, ident, slug):
 @router.get("/practice/{slug}")
 def get_practice(slug: str, request: Request):
     lab.get_activity(slug)
+    return get_saved_practice(slug, request)
+
+
+def get_saved_practice(slug, request):
     with engine().connect() as c:
         row = practice_row(c, signed_in(c, request)["id"], slug)
     return {"version": row["version"], "draft": row["draft"]} if row else {"version": 0, "draft": None}
@@ -241,6 +249,24 @@ def get_practice(slug: str, request: Request):
 def expect_version(current, incoming):
     if current != incoming:
         raise HTTPException(409, "Progress changed on another device. Reload the saved version before editing.")
+
+
+def persist_practice(c, ident, slug, version, draft, result, total):
+    row = practice_row(c, ident, slug)
+    expect_version(row["version"] if row else 0, version)
+    updated = {"version": version + 1, "draft": draft}
+    if result:
+        best = row["best"] if row else None
+        if not best or best["revision"] != draft["revision"] or result["correct"] >= best["correct"]:
+            updated["best"] = {
+                "correct": result["correct"], "total": total, "revision": draft["revision"],
+                "scenario": draft["variant"] + 1, "at": now(),
+            }
+    if row:
+        c.execute(practice.update().where(practice.c.learner == ident, practice.c.slug == slug).values(**updated))
+    else:
+        c.execute(practice.insert().values(learner=ident, slug=slug, **updated))
+    return updated["version"]
 
 
 @router.post("/practice/{slug}/{action}")
@@ -263,21 +289,8 @@ def save_practice(slug: str, action: Literal["save", "check"], body: SavePractic
         result, _ = lab.grade(slug, attempt)
     with engine().begin() as c:
         ident = locked_account(c, request)["id"]
-        row = practice_row(c, ident, slug)
-        expect_version(row["version"] if row else 0, body.version)
-        updated = {"version": body.version + 1, "draft": draft.model_dump(mode="json")}
-        if result:
-            best = row["best"] if row else None
-            if not best or best["revision"] != draft.revision or result["correct"] >= best["correct"]:
-                updated["best"] = {
-                    "correct": result["correct"], "total": len(info["fields"]), "revision": draft.revision,
-                    "scenario": draft.variant + 1, "at": now(),
-                }
-        if row:
-            c.execute(practice.update().where(practice.c.learner == ident, practice.c.slug == slug).values(**updated))
-        else:
-            c.execute(practice.insert().values(learner=ident, slug=slug, **updated))
-    return {"version": updated["version"], "result": result}
+        version = persist_practice(c, ident, slug, body.version, draft.model_dump(mode="json"), result, len(info["fields"]))
+    return {"version": version, "result": result}
 
 
 def assessment_view(row):
@@ -306,7 +319,12 @@ def progress_report(request: Request):
         ]
         rows = c.execute(select(practice).where(practice.c.learner == ident).order_by(practice.c.slug)).mappings()
         return {
-            "practice": [{"slug": row["slug"], "title": lab.get_activity(row["slug"])["title"], "best": row["best"]} for row in rows],
+            "practice": [
+                {"slug": row["slug"], "best": row["best"]} | (
+                    {"title": TRACKS[row["slug"]][0], "expanded": True} if row["slug"] in TRACKS
+                    else {"title": lab.get_activity(row["slug"])["title"]}
+                ) for row in rows
+            ],
             "assessments": evidence,
         }
 

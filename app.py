@@ -41,8 +41,10 @@ import floor_sync
 import shift_closing
 import gateway
 import lab
+import lab_institute
 import lab_learning
 import lab_pilot
+import lab_tracks
 import ledger
 import mail_sync as mail
 import merch
@@ -125,6 +127,9 @@ async def life(app):
 
 
 app = FastAPI(lifespan=life, docs_url=None, redoc_url=None)
+app.include_router(lab_institute.router)
+app.include_router(lab_tracks.learner_router)
+app.include_router(lab_tracks.router)
 app.include_router(lab_learning.router)
 app.include_router(lab_pilot.router)
 app.include_router(lab.router)
@@ -883,6 +888,40 @@ def lab_manager(request: Request):
 
 
 pilot_manager = Depends(lab_manager)
+
+
+@app.get("/api/admin/lab-institutes")
+def institute_list(authorized=pilot_manager):
+    with lab_learning.engine().connect() as c:
+        return lab_institute.managed(c)
+
+
+@app.post("/api/admin/lab-institutes")
+def institute_create(body: lab_institute.NewCohort, request: Request, authorized=pilot_manager):
+    ident = lab_institute.create(body)
+    request.state.event = f"Created Lab institute cohort #{ident}"
+    return {"id": ident}
+
+
+@app.get("/api/admin/lab-institutes/{ident}")
+def institute_report(ident: int, authorized=pilot_manager):
+    with lab_learning.engine().connect() as c:
+        return lab_institute.report(c, ident)
+
+
+@app.post("/api/admin/lab-institutes/{ident}/invites")
+def institute_invites(ident: int, body: lab_institute.InviteBatch, request: Request, authorized=pilot_manager):
+    with lab_learning.engine().begin() as c:
+        result = lab_institute.issue(c, ident, body.count)
+    request.state.event = f"Issued Lab institute invites for cohort #{ident}"
+    return result
+
+
+@app.post("/api/admin/lab-institutes/{ident}/close")
+def institute_close(ident: int, request: Request, authorized=pilot_manager):
+    lab_institute.close(ident)
+    request.state.event = f"Closed Lab institute cohort #{ident}"
+    return {"ok": True}
 
 
 @app.get("/api/admin/lab-mentors")
