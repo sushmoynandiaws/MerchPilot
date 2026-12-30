@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { PilotAdmin, PilotPanel, usePilot } from "./lab-pilot";
+import { learn, LearnerGate, LearnerHome, MentorAdmin, MentorQueue } from "./lab-learning";
 import "./lab.css";
 
 const endpoint = "/api/lab/";
@@ -85,19 +86,23 @@ function drillFacts(info: Activity, sheet: Sheet): [string, string][] {
   }
 }
 
-function Lab() {
+function Lab({ learner = false }: { learner?: boolean }) {
   const [catalog, setCatalog] = useState<Activity[]>([]);
   const [active, setActive] = useState<Activity>();
-  const pilot = usePilot(active?.slug);
+  const pilot = usePilot(learner ? undefined : active?.slug);
   const [draft, setDraft] = useState<Draft>();
   const [starter, setStarter] = useState<Draft>();
   const [result, setResult] = useState<Result>();
   const [hint, setHint] = useState(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [version, setVersion] = useState(0);
+  const [dirty, setDirty] = useState(false);
+  const [synced, setSynced] = useState(false);
   const feedback = useRef<HTMLElement>(null);
 
   async function load(info?: Activity, newVariant?: number) {
+    if (learner && dirty && !window.confirm("Leave this worksheet without syncing your changes?")) return;
     setError("");
     setBusy(true);
     setResult(undefined);
@@ -111,7 +116,8 @@ function Lab() {
         const requested = new URLSearchParams(location.search).get("case");
         info = items.find(item => item.slug === requested) ?? items[0];
       }
-      const saved = newVariant === undefined ? savedDraft(info.slug) : null;
+      const persisted = learner ? await learn<{ version: number; draft: Draft | null }>("/practice/" + info.slug) : undefined;
+      const saved = newVariant === undefined ? (learner ? persisted?.draft ?? null : savedDraft(info.slug)) : null;
       const variant = newVariant ?? (saved && Number.isInteger(saved.variant) && saved.variant >= 0 && saved.variant <= 19 ? saved.variant : 0);
       const response = await fetch(endpoint + info.slug + "?variant=" + variant, { credentials: "omit" });
       if (!response.ok) throw Error("Practice load করা যায়নি। আবার চেষ্টা করো।");
@@ -123,16 +129,20 @@ function Lab() {
       };
       setActive(info);
       setStarter(initial);
+      setVersion(persisted?.version ?? 0);
+      setDirty(learner && newVariant !== undefined);
+      setSynced(saved?.revision === initial.revision);
       setDraft(saved?.revision === initial.revision ? {
-        ...initial, sheet: info.kind === "case" ? { ...initial.sheet, ...saved.sheet } : initial.sheet,
-        answers: { ...initial.answers, ...saved.answers }, negotiation: saved.negotiation ?? initial.negotiation,
+        ...initial, sheet: info.kind === "case" ? { ...initial.sheet, ...saved.sheet, quantity: String(saved.sheet.quantity) } : initial.sheet,
+        answers: { ...initial.answers, ...saved.answers },
+        negotiation: saved.negotiation ? { ...saved.negotiation, price: saved.negotiation.price ?? "" } : initial.negotiation,
       } : initial);
       const url = new URL(location.href);
       if (info.slug === "tshirt") url.searchParams.delete("case");
       else url.searchParams.set("case", info.slug);
       history.replaceState(null, "", url);
-    } catch {
-      setError("Practice load করা যায়নি। আবার চেষ্টা করো।");
+    } catch (err) {
+      setError(learner ? (err as Error).message : "Practice load করা যায়নি। আবার চেষ্টা করো।");
     } finally {
       setBusy(false);
     }
@@ -140,36 +150,54 @@ function Lab() {
 
   useEffect(() => { void load(); }, []);
   useEffect(() => {
-    if (!draft || !active) return;
+    if (!draft || !active || learner) return;
     try { localStorage.setItem(draftKey(active.slug), JSON.stringify(draft)); } catch { /* A guest can still practice. */ }
-  }, [active, draft]);
+  }, [active, draft, learner]);
   useEffect(() => {
     if (result) feedback.current?.focus();
   }, [result]);
+  useEffect(() => {
+    if (!learner || !dirty) return;
+    const warning = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warning);
+    return () => window.removeEventListener("beforeunload", warning);
+  }, [learner, dirty]);
 
   function update(change: Partial<Draft>) {
     setDraft(current => current && { ...current, ...change });
     setResult(undefined);
     setError("");
+    if (learner) setDirty(true);
   }
 
-  async function request(action: "check" | "export") {
+  async function request(action: "check" | "export" | "save") {
     if (!draft || !active || busy) return;
     setBusy(true);
     setError("");
     try {
       const negotiation = draft.negotiation;
+      const payload = {
+        ...draft, sheet: { ...draft.sheet, quantity: Number(draft.sheet.quantity) },
+        ...(negotiation ? { negotiation: { ...negotiation,
+          price: ["counteroffer", "revise"].includes(negotiation.decision) ? negotiation.price : null } } : {}),
+      };
+      if (learner && action !== "export") {
+        const saved = await learn<{ version: number; result: Result | null }>("/practice/" + active.slug + "/" + action, {
+          version, draft: payload,
+        });
+        setVersion(saved.version);
+        setDirty(false);
+        setSynced(true);
+        if (saved.result) setResult(saved.result);
+        return;
+      }
       const response = await fetch(endpoint + active.slug + "/" + action, {
         method: "POST", credentials: "omit",
         headers: {
           "Content-Type": "application/json", "X-MerchPilot": "1",
           ...(action === "check" && pilot.token ? { "X-Lab-Pilot": pilot.token } : {}),
         },
-        body: JSON.stringify({
-          ...draft, sheet: { ...draft.sheet, quantity: Number(draft.sheet.quantity) },
-          ...(negotiation ? { negotiation: { ...negotiation,
-            price: ["counteroffer", "revise"].includes(negotiation.decision) ? negotiation.price : null } } : {}),
-        }),
+        body: JSON.stringify(payload),
       });
       if (!response.ok) {
         const problem = await response.json().catch(() => null);
@@ -211,7 +239,8 @@ function Lab() {
           <a href="#cases">Cases &amp; drills</a>
           <a href="#lesson">Lesson</a>
           <a href="#practice">Practice</a>
-          <a href="#pilot">Closed pilot</a>
+          {!learner && <a href="#pilot">Closed pilot</a>}
+          <a href="/lab/?learn">{learner ? "Learner workspace" : "Learner sign-in"}</a>
           <a href="/about/">MerchPilot</a>
         </nav>
       </div>
@@ -232,7 +261,7 @@ function Lab() {
             <div><dt>Order</dt><dd>{format(starter?.sheet.quantity ?? "1200")} pcs</dd></div>
             <div><dt>Terms</dt><dd>FOB Chattogram · USD</dd></div>
           </dl>
-          <p>এটি একটি কাল্পনিক অর্ডার। Draft এই browser-এ থাকে।</p>
+          <p>এটি একটি কাল্পনিক অর্ডার। {learner ? "Save and sync করলে draft Lab account-এ থাকবে।" : "Draft এই browser-এ থাকে।"}</p>
         </aside>
       </section>
 
@@ -277,8 +306,10 @@ function Lab() {
           <div><h2 id="practice-title">{active ? active.title + " practice" : "Practice sheet"}</h2>
             <p>{active?.prompt ?? "Case-এর দেওয়া inputs দিয়ে শুরু করো।"}</p>
             {draft && <p>Practice set {draft.variant + 1} / 20</p>}
+            {learner && <p role="status">{dirty ? "Unsynced changes" : synced ? "Practice synced." : "No saved worksheet for this case yet."}</p>}
           </div>
           {starter && active && <div className="lab-actions lab-practice-actions">
+            {learner && <button type="button" disabled={busy} onClick={() => void load(active)}>Reload synced draft</button>}
             <button type="button" disabled={busy} onClick={() => { update(starter); setHint(0); }}>Reset practice</button>
             <button type="button" disabled={busy} onClick={() => void load(active, (starter.variant + 1) % 20)}>Retry with new numbers</button>
           </div>}
@@ -384,6 +415,7 @@ function Lab() {
             </div>
             <div className="lab-actions">
               <button className="lab-primary" type="submit">{busy ? "Checking…" : "Check my sheet"}</button>
+              {learner && <button type="button" onClick={() => void request("save")}>Save and sync</button>}
               {hint < hints.length && <button type="button" onClick={() => setHint(value => value + 1)}>Show hint {hint + 1}</button>}
             </div>
             <div aria-live="polite">
@@ -439,11 +471,19 @@ function Lab() {
           </div>}
         </section>}
       </section>
-      <PilotPanel pilot={pilot} />
+      {!learner && <PilotPanel pilot={pilot} />}
     </main>
   </>;
 }
 
-createRoot(document.getElementById("lab")!).render(
-  new URLSearchParams(location.search).has("pilot-admin") ? <PilotAdmin /> : <Lab />,
-);
+const view = new URLSearchParams(location.search);
+function App() {
+  if (view.has("pilot-admin")) return <PilotAdmin />;
+  if (view.has("mentor-admin")) return <MentorAdmin />;
+  if (view.has("mentor")) return <LearnerGate>{user => <MentorQueue user={user} />}</LearnerGate>;
+  if (view.has("learner-practice")) return <LearnerGate>{() => <Lab learner />}</LearnerGate>;
+  if (view.has("learn")) return <LearnerGate>{user => <LearnerHome user={user} />}</LearnerGate>;
+  return <Lab />;
+}
+
+createRoot(document.getElementById("lab")!).render(<App />);

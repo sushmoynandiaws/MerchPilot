@@ -39,5 +39,5 @@ export default defineConfig({
     screenshot: "only-on-failure",
   },
   // Evidence and mailbox comparisons each need the original PO-7801 quantities.
-  webServer: [workspace(8133), workspace(8134), workspace(8135), workspace(8136), workspace(8137)],
+  webServer: [workspace(8133), workspace(8134), workspace(8135), workspace(8136), workspace(8137), workspace(8138)],
 });

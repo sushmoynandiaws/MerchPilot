@@ -318,9 +318,7 @@ def brief(slug: str, variant: Annotated[int, Query(ge=0, le=19)] = 0):
     return {"revision": f"{info['style_id']}-v1", "variant": variant, "sheet": training_sheet(info, variant)}
 
 
-@router.post("/{slug}/{action}")
-def check(slug: str, attempt: Attempt, action: Literal["check", "export"], request: Request):
-    allow_request(request, action, 120 if action == "check" else 30)
+def grade(slug, attempt):
     info = get_activity(slug)
     require(attempt.revision == f"{info['style_id']}-v1", "Reload this training case revision.")
     require(attempt.sheet.commission + attempt.sheet.margin < 100, "Commission plus margin must be below 100%.")
@@ -335,7 +333,13 @@ def check(slug: str, attempt: Attempt, action: Literal["check", "export"], reque
             (proposal.decision in ("counteroffer", "revise")) == (proposal.price is not None),
             "Enter a proposed price for a counteroffer or revised scope only.",
         )
-    result = evaluate(attempt, info)
+    return evaluate(attempt, info), info
+
+
+@router.post("/{slug}/{action}")
+def check(slug: str, attempt: Attempt, action: Literal["check", "export"], request: Request):
+    allow_request(request, action, 120 if action == "check" else 30)
+    result, info = grade(slug, attempt)
     if action == "export":
         return export(attempt, result, info)
     lab_pilot.record_check(request, slug, attempt.variant, result)

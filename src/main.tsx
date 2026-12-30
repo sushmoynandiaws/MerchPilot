@@ -1292,6 +1292,9 @@ function App() {
               {role === "manager" && !id.demo && !id.company && <a className="about-menu" href="/lab/?pilot-admin">
                 <Info /> Lab pilot dashboard
               </a>}
+              {role === "manager" && !id.demo && !id.company && <a className="about-menu" href="/lab/?mentor-admin">
+                <Info /> Lab mentor access
+              </a>}
               {id.demo ? (
                 <>
                   {id.public_demo && (
