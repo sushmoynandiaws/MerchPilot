@@ -34,7 +34,7 @@ type Brief = {
 };
 type Attempt = Report & { version: number; brief: Brief; answers: Record<string, string> };
 type Progress = {
-  practice: { slug: string; title: string; expanded?: boolean; best: {
+  practice: { slug: string; title: string; expanded?: boolean; journey?: boolean; best: {
     correct: number; total: number; revision: string; scenario: number; at: number;
   } | null }[];
   assessments: Report[];
@@ -160,6 +160,7 @@ export function LearnerHome({ user }: { user: Learner }) {
     <Heading title="Learner workspace">
       <a href="/lab/?track-learning">Expanded training</a>
       <a href="/lab/?institutes">Institute cohorts</a>
+      <a href="/lab/?learner-journey">Buyer PO Journey</a>
       {user.mentor && <a href="/lab/?mentor">Mentor review queue</a>}
       <button disabled={pending} type="button" onClick={() => void run(async () => {
         await learn("/logout", {});
@@ -174,8 +175,9 @@ export function LearnerHome({ user }: { user: Learner }) {
       <p>Worksheet sync করতে Save and sync চাপো। Check করলে draft এবং practice result একসঙ্গে save হয়।</p>
       <a className="lab-primary" href="/lab/?learner-practice#practice">Open synced practice</a>
       {!!progress?.practice.length && <ul className="lab-progress-list">{progress.practice.map(row => <li key={row.slug}>
-        <a href={row.expanded ? "/lab/?track-learning&track=" + row.slug : "/lab/?learner-practice&case=" + row.slug + "#practice"}>{row.title}</a>
-        {row.best ? <> · {row.best.correct}/{row.best.total} correct · Set {row.best.scenario} · {row.best.revision} · {when(row.best.at)}</> : " · Draft saved"}
+        <a href={row.journey ? "/lab/?learner-journey" : row.expanded ? "/lab/?track-learning&track=" + row.slug :
+          "/lab/?learner-practice&case=" + row.slug + "#practice"}>{row.title}</a>
+        {row.best ? <> · {row.best.correct}/{row.best.total} {row.journey ? "steps verified" : "correct · Set " + row.best.scenario} · {row.best.revision} · {when(row.best.at)}</> : " · Draft saved"}
       </li>)}</ul>}
     </section>
     <section className="lab-fields">

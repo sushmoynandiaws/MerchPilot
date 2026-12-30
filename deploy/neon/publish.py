@@ -33,6 +33,8 @@ FILES = [
     "lab_assessment",
     "lab_content",
     "lab_institute",
+    "lab_journey",
+    "lab_journey_content",
     "lab_learning",
     "lab_pilot",
     "lab_track_content",

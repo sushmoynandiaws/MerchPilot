@@ -4,6 +4,7 @@ import { PilotAdmin, PilotPanel, usePilot } from "./lab-pilot";
 import { learn, LearnerGate, LearnerHome, MentorAdmin, MentorQueue } from "./lab-learning";
 import { InstituteAdmin, InstituteLab } from "./lab-institute";
 import { ExpandedLab } from "./lab-tracks";
+import { BuyerJourney } from "./lab-journey";
 import "./lab.css";
 
 const endpoint = "/api/lab/";
@@ -242,6 +243,7 @@ function Lab({ learner = false }: { learner?: boolean }) {
           <a href="#lesson">Lesson</a>
           <a href="#practice">Practice</a>
           <a href={learner ? "/lab/?track-learning" : "/lab/?tracks"}>Expanded training</a>
+          <a href={learner ? "/lab/?learner-journey" : "/lab/?journey"}>Buyer PO Journey</a>
           {!learner && <a href="#pilot">Closed pilot</a>}
           <a href="/lab/?learn">{learner ? "Learner workspace" : "Learner sign-in"}</a>
           <a href="/about/">MerchPilot</a>
@@ -486,6 +488,8 @@ function App() {
   if (view.has("mentor")) return <LearnerGate>{user => <MentorQueue user={user} />}</LearnerGate>;
   if (view.has("institute-admin")) return <InstituteAdmin />;
   if (view.has("institutes")) return <LearnerGate>{() => <InstituteLab />}</LearnerGate>;
+  if (view.has("learner-journey")) return <LearnerGate>{() => <BuyerJourney learner />}</LearnerGate>;
+  if (view.has("journey")) return <BuyerJourney />;
   if (view.has("track-learning")) return <LearnerGate>{() => <ExpandedLab learner />}</LearnerGate>;
   if (view.has("tracks")) return <ExpandedLab />;
   if (view.has("learner-practice")) return <LearnerGate>{() => <Lab learner />}</LearnerGate>;
