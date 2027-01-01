@@ -33,6 +33,7 @@ FILES = [
     "lab_assessment",
     "lab_calculators",
     "lab_career",
+    "lab_market",
     "lab_cv",
     "lab_calculator_content",
     "lab_content",

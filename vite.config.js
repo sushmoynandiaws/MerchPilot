@@ -11,6 +11,7 @@ export default defineConfig({
         studio: fileURLToPath(new URL("./lab/studio/index.html", import.meta.url)),
         library: fileURLToPath(new URL("./lab/library/index.html", import.meta.url)),
         career: fileURLToPath(new URL("./lab/career/index.html", import.meta.url)),
+        market: fileURLToPath(new URL("./lab/market/index.html", import.meta.url)),
       },
     },
   },

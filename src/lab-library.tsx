@@ -214,6 +214,9 @@ function Detail({
             <a href={"/lab/calculators/#" + tool}>
               <Calculator /> Related calculator
             </a>
+            {!isCompare && first.tile !== undefined && (
+              <a href={"/lab/market/?fabric=" + encodeURIComponent(first.id)}>Track fabric prices <ArrowRight /></a>
+            )}
           </div>
           <Reading section={section} />
         </div>

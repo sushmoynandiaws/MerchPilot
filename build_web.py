@@ -146,7 +146,7 @@ write("index.html", app)
 lab = target / "lab"
 lab.mkdir(exist_ok=True)
 shutil.copyfile(dist / "lab" / "index.html", lab / "index.html")
-for section in ("calculators", "studio", "library", "career"):
+for section in ("calculators", "studio", "library", "career", "market"):
     (lab / section).mkdir(exist_ok=True)
     shutil.copyfile(dist / "lab" / section / "index.html", lab / section / "index.html")
 if not os.getenv("VERCEL"):

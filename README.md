@@ -25,6 +25,15 @@ Double-click **Open MerchPilot.cmd** or go to [the local dashboard](http://127.0
 
 The installed workspace is empty and password-protected. Select your role and use the matching local credential. The training tour and test fixtures are separate. See [DEPLOY.md](DEPLOY.md) for Vercel, Neon and Oracle deployment and local access details.
 
+## Market Intelligence
+
+[Market Intelligence](https://merchpilot-ashen.vercel.app/lab/market/) tracks supplier quotes for yarn and fabric. Select a material or open a fabric from the Knowledge Library. Use **Add quote** for each supplier and date. Change the material name to start a new specification. Match count, GSM, width, finish and delivery terms before comparing.
+
+- Separate historical references cover two cotton yarn counts from [Yarn Price BD](https://www.fashionshops10.com/BD/Dhaka/335446163841191/Yarn-Price-BD) and annual selling averages from [Envoy Textiles](https://envoytextiles.com/envoy/images/investors/ir/30%20June%202025%20Annual%20Report%202025.pdf#page=75). These are dated examples. The threshold flag compares the last two observations on screen.
+- The latest quote per supplier enters the comparison. Model up to 20 suppliers per group at a common rate. Lead time screens late offers. Material spend includes surplus from minimum quantities and one freight charge. Select a supplier to see required FOB, maximum unit rate and profit at a fixed buyer offer.
+- The browser requests the last month of USD/BDT reference rates from [Frankfurter](https://frankfurter.dev/) without sending quote data. Use a manual rate if unavailable. The simulator recalculates BDT expenses and holds USD expenses constant in the FX-only scenario.
+- Guest quotes last until reload. Signed-in learner quotes use the isolated Lab schema and are removed on account deletion. Never enter confidential supplier details. The comparator receives numeric terms and currency only and does not write ERP records.
+
 ## Career Lab
 
 [Career Lab](https://merchpilot-ashen.vercel.app/lab/career/) opens without an ERP account. The role examples cover merchandising, ERP reporting, industrial engineering, quality, production and commercial work.

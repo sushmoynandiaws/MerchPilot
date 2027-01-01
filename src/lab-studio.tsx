@@ -910,6 +910,7 @@ function Studio() {
   return (
     <>
       <Header>
+        <a href="/lab/market/" className="to-calc">Market Intelligence</a>
         <a href="/lab/library/" className="to-calc">
           <BookOpen /> Knowledge Library
         </a>

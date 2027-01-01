@@ -43,6 +43,7 @@ import gateway
 import lab
 import lab_calculators
 import lab_career
+import lab_market
 import lab_institute
 import lab_journey
 import lab_learning
@@ -134,6 +135,8 @@ app = FastAPI(lifespan=life, docs_url=None, redoc_url=None)
 app.include_router(lab_calculators.router)
 app.include_router(lab_career.router)
 app.include_router(lab_career.private)
+app.include_router(lab_market.private)
+app.include_router(lab_market.router)
 app.include_router(lab_studio.router)
 app.include_router(lab_studio.private)
 app.include_router(lab_journey.router)
