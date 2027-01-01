@@ -31,6 +31,8 @@ FILES = [
     "merch",
     "lab",
     "lab_assessment",
+    "lab_calculators",
+    "lab_calculator_content",
     "lab_content",
     "lab_institute",
     "lab_journey",
@@ -111,6 +113,10 @@ def publish():
         api.mkdir()
         for name in FILES:
             shutil.copy(ROOT / (name + ".py"), api)
+        fonts = api / "public" / "about" / "media"
+        fonts.mkdir(parents=True)
+        for name in ("bengali.ttf", "bengali-license.txt"):
+            shutil.copy(ROOT / "public" / "about" / "media" / name, fonts)
         for name in ["cloud.py", "pyproject.toml", "uv.lock"]:
             shutil.copy(HERE / name, api)
         shutil.copy(HERE / "neon.ts", stage)

@@ -25,6 +25,14 @@ Double-click **Open MerchPilot.cmd** or go to [the local dashboard](http://127.0
 
 The installed workspace is empty and password-protected. Select your role and use the matching local credential. The training tour and test fixtures are separate. See [DEPLOY.md](DEPLOY.md) for Vercel, Neon and Oracle deployment and local access details.
 
+## Textile Calculator Hub
+
+Open [Calculator Hub](https://merchpilot-ashen.vercel.app/lab/calculators/) from the Lab navigation. Pick a tool, switch between English and বাংলা, then calculate or try six practice problems. Excel keeps editable inputs in column E and an original result alongside each formula. The PDF is a bilingual snapshot.
+
+The calculators use synthetic teaching examples. They run without an ERP session and never save or post results to an order. The AQL exercise needs the sample size and acceptance number from the buyer’s single-sampling plan. It checks one defect class and cannot authorize shipment.
+
+Examples and unit rules live in `lab_calculator_content.py`. For yarn conversion and seam consumption, see [CottonWorks yarn numbering](https://cottonworks.com/wp-content/uploads/2017/11/TRI_1014_Yarn_Numbering_TB.pdf) and the [Coats thread consumption guide](https://www.coats.com/wp-content/uploads/2024/01/Thread-Consumption-Guide_tcm35-166622.pdf). The server uses the same steps to calculate and generate worksheets. Run `python -m pytest -q test_lab_calculators.py` and `npm test -- lab-calculators` after building the frontend.
+
 ## Merchandising operations
 
 Open [Inquiries](http://127.0.0.1:8127/#Inquiries) to start with a buyer request, or choose **Create inquiry** on a pending message. Check the [T&A calendar](http://127.0.0.1:8127/#T%26A%20calendar) for deadlines. **Follow-ups** groups issues, assigned actions and upcoming milestones. The notification bell shows the current review workload.

@@ -41,6 +41,7 @@ import floor_sync
 import shift_closing
 import gateway
 import lab
+import lab_calculators
 import lab_institute
 import lab_journey
 import lab_learning
@@ -128,6 +129,7 @@ async def life(app):
 
 
 app = FastAPI(lifespan=life, docs_url=None, redoc_url=None)
+app.include_router(lab_calculators.router)
 app.include_router(lab_journey.router)
 app.include_router(lab_journey.learner_router)
 app.include_router(lab_institute.router)
