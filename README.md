@@ -25,6 +25,23 @@ Double-click **Open MerchPilot.cmd** or go to [the local dashboard](http://127.0
 
 The installed workspace is empty and password-protected. Select your role and use the matching local credential. The training tour and test fixtures are separate. See [DEPLOY.md](DEPLOY.md) for Vercel, Neon and Oracle deployment and local access details.
 
+## Textile Knowledge Library
+
+Open the [Knowledge Library](https://merchpilot-ashen.vercel.app/lab/library/) without signing in. Try **ডেনিম ৩০০**, inspect the skew cases, or look up **KN04-2** in Garment SMV to start that worksheet in Costing Studio. A card's URL opens the same public example in another browser. Compare up to three cards in one section. Bookmarks store only card IDs in the current browser profile.
+
+| Section | Training content |
+|---|---|
+| Fabrics | 16 constructions × 8 compositions × 4 count and weight pairs = 512 specifications |
+| Printing | 26 methods × 10 artwork placements = 260 briefs |
+| Washes | 18 finishes × 6 denim garments = 108 approval exercises |
+| Trims | 52 parts × 6 sizes = 312 specifications |
+| Garment SMV | 72 styles × 3 material routes = 216 examples from the public Studio catalog |
+| Defects | 64 defects × 5 inspection contexts = 320 cases |
+
+The 16 AI-generated swatches illustrate construction families. The fabric price model in `src/library-fabrics.ts` uses synthetic base rates, composition factors and weight or count adjustments. Prices in USD per kg or per linear metre are for practice only. Update the displayed source and date when changing the model. Confirm production specifications, actual standard minutes and prices with the factory.
+
+Background reading includes [CottonWorks on weaving](https://cottonworks.com/learning-hub/weaving/basic-woven-fabric-designs/), [Coats on sewing](https://www.coats.com/en/info-hub/solving-your-sewing-problems/) and [ILO training on standard minutes](https://www.ilo.org/media/420056/download#page=33). The cases are original teaching examples. The page only requests the public Lab Studio catalog, with credentials omitted. Other sections remain usable if that request fails.
+
 ## Advanced Costing Studio
 
 Open [Costing Studio](https://merchpilot-ashen.vercel.app/lab/studio/) to pick from 72 garment styles with three material and finishing routes each. All 216 are synthetic training templates priced in USD. Use the supplier comparison to see how minimum purchases affect order costs. Net consumption uses cut-panel area and GSM for knits, usable width and marker efficiency for woven styles, or net yarn grams for sweaters.

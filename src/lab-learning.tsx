@@ -175,6 +175,7 @@ export function LearnerHome({ user }: { user: Learner }) {
       <p>Worksheet sync করতে Save and sync চাপো। Check করলে draft এবং practice result একসঙ্গে save হয়।</p>
       <a className="lab-primary" href="/lab/?learner-practice#practice">Open synced practice</a>
       <a className="lab-primary" href="/lab/studio/">Costing Studio</a>
+      <a className="lab-primary" href="/lab/library/">Knowledge Library</a>
       {!!progress?.practice.length && <ul className="lab-progress-list">{progress.practice.map(row => <li key={row.slug}>
         <a href={row.journey ? "/lab/?learner-journey" : row.expanded ? "/lab/?track-learning&track=" + row.slug :
           "/lab/?learner-practice&case=" + row.slug + "#practice"}>{row.title}</a>

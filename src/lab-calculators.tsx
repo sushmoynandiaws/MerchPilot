@@ -495,6 +495,9 @@ function Hub() {
             <img width="31" height="31" src="/mark.svg" alt="" />
             MerchPilot Lab
           </a>
+          <a className="return" href="/lab/library/">
+            {lang ? "টেক্সটাইল লাইব্রেরি" : "Knowledge Library"}
+          </a>
           <a className="return" href="/lab/">
             <ArrowLeft />
             {lang ? "ল্যাবে ফিরুন" : "Back to Lab"}

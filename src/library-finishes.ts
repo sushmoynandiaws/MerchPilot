@@ -1,0 +1,105 @@
+import type { Card } from "./library-data";
+
+const techniques = [
+  ["Screen", "Water-based screen", "Cotton jersey", "Soft, flat colour", "Compare hand feel and dry rub transfer."],
+  ["Screen", "Plastisol screen", "Cotton interlock", "Opaque flat artwork", "Stretch a test panel and inspect for cracking."],
+  ["Screen", "Discharge print", "Dischargeable dyed cotton", "Design replaces the ground shade", "Check the ground dye response by shade lot."],
+  ["Screen", "High density", "Stable cotton jersey", "Sharp raised edges", "Check edge height and edge damage after washing."],
+  ["Screen", "Puff print", "Cotton sweatshirting", "Expanded relief", "Inspect expansion and collapse across the motif."],
+  ["Screen", "Silicone print", "Approved stretch polyester", "Flexible rubbery surface", "Stretch in both directions and check recovery."],
+  ["Screen", "Clear gel", "Smooth cotton jersey", "Glossy transparent relief", "Check blocking and change in gloss after wash."],
+  ["Screen", "Metallic ink", "Cotton twill", "Metallic sheen", "View from two angles and check rub transfer."],
+  ["Screen", "Glitter print", "Stable cotton knit", "Sparkling surface", "Test particle shedding against a dark cloth."],
+  ["Screen", "Suede effect", "Cotton fleece face", "Short velvety texture", "Rub in opposite directions and inspect bald spots."],
+  ["Screen", "Reflective ink", "Approved polyester panel", "Decorative light return", "Compare light return after laundering. No safety rating is implied."],
+  ["Screen", "Tonal pigment", "Cotton poplin", "Low contrast shadow", "Compare contrast under the buyer's viewing conditions."],
+  ["Transfer", "Dye sublimation", "White polyester", "Colour within the fibre", "Look for a second outline from transfer movement."],
+  ["Transfer", "Direct to film (DTF)", "Cotton or approved blend", "Printed film transferred to fabric", "Check adhesive specks and edge lift."],
+  ["Transfer", "Heat transfer vinyl", "Heat-compatible jersey", "Clean cut film", "Check corners after stretch and wash."],
+  ["Transfer", "Flock transfer", "Cotton twill", "Raised velvet finish", "Inspect fibre coverage and edge adhesion."],
+  ["Transfer", "Foil transfer", "Cotton jersey", "Mirror-like highlights", "Inspect foil gaps and abrasion at folds."],
+  ["Transfer", "Reflective transfer", "Heat-compatible polyester", "Decorative reflective detail", "Check bond, light return and cracking."],
+  ["Transfer", "Stretch transfer", "Polyester elastane", "Elastic surface logo", "Inspect distortion at the intended extension."],
+  ["Transfer", "Silicone transfer", "Polyester interlock", "Raised flexible badge", "Check corners and dye migration after storage."],
+  ["Transfer", "Low-bleed transfer", "Dark dyed polyester", "Opaque mark on dark ground", "Check delayed migration against an unprinted control."],
+  ["Digital", "Direct to garment (DTG)", "Combed cotton", "Detailed inkjet artwork", "Inspect fine lines and pretreatment halos."],
+  ["Digital", "Digital pigment", "Cotton panel", "Surface colour with fine detail", "Compare wet rubbing and handle with the strike-off."],
+  ["Digital", "Reactive inkjet", "Prepared cotton panel", "Fibre-bonded colour", "Verify wash-off and staining on adjacent whites."],
+  ["Resist", "Wax resist", "Cotton poplin panel", "Reserved pattern with fine crackle", "Agree the allowed variation in resist edges."],
+  ["Resist", "Stencil resist", "Prepared cotton panel", "Reserved negative shape", "Check seepage around stencil edges."],
+];
+
+const placements = [
+  ["Left chest", "8 × 6", "Locate from shoulder and centre front."],
+  ["Centre chest", "20 × 12", "Check centre line and drop from neck."],
+  ["Full front", "28 × 35", "Fit the smallest size before grading."],
+  ["Back yoke", "12 × 5", "Keep clear of the collar seam."],
+  ["Upper back", "25 × 15", "Check alignment between armholes."],
+  ["Sleeve badge", "6 × 6", "Match sleeve pitch after sewing."],
+  ["Lower front", "10 × 8", "Allow for the hem turn and shrinkage."],
+  ["Pocket panel", "7 × 7", "Leave room for pocket topstitching."],
+  ["Side panel", "5 × 18", "Align the motif to the side seam."],
+  ["Back hem", "15 × 4", "Check distance above the folded hem."],
+];
+export const prints: Card[] = techniques.flatMap(([group, name, ground, effect, check], i) =>
+  placements.map(([variant, size, position], j) => ({
+    id: `P-${i + 1}-${j + 1}`,
+    name,
+    group,
+    variant,
+    summary: ground,
+    facts: {
+      "Test ground": ground,
+      Effect: effect,
+      "Art size": size + " cm",
+      Placement: position,
+      "Quality check": check,
+      "Buyer approval": "Obtain a strike-off on the target fabric and verify the finished panel after washing.",
+    },
+  })),
+);
+
+const washes = [
+  ["Wet finish", "Rinse wash", "Clean surface with minimal fade", "Compare shade and dimensional change to the unwashed piece."],
+  ["Preparation", "Desizing", "Remove weaving size from denim", "Check for residual stiffness before the next finish."],
+  ["Wet finish", "Softener wash", "Supple hand", "Confirm shade and handle against the sealed sample."],
+  ["Wet finish", "Silicone soft wash", "Smooth, slippery hand", "Check absorbency and surface spotting."],
+  ["Wet finish", "Enzyme wash", "Softer surface with a worn look", "Check strength loss and backstaining on light weft yarns."],
+  ["Wet finish", "Bio-polishing", "Fewer protruding cotton fibres", "Compare fuzz and strength before and after finishing."],
+  ["Abrasion", "Stone wash", "Contrast along raised seams", "Inspect high points for damage and trapped fragments."],
+  ["Abrasion", "Enzyme stone wash", "More even abrasion with seam highs", "Look for weak seams and colour redeposition."],
+  ["Abrasion", "Mineral wash", "Irregular light and dark patches", "Review the acceptable range of contrast on several pieces."],
+  ["Colour", "Bleach wash", "Lighter overall shade", "Check uneven fading, strength and subsequent yellowing."],
+  ["Colour", "Ozone fade", "Reduced indigo intensity", "Compare both sides for uneven shade and inspect trims."],
+  ["Colour", "Tint wash", "Subtle cast over washed denim", "Compare the undertone under two viewing lights."],
+  ["Colour", "Overdye", "A second colour over the base", "Check thread contrast and pocket staining."],
+  ["Colour", "Vintage wash", "Muted ground with worn highlights", "Agree a light and dark limit sample before bulk work."],
+  ["Dry finish", "Laser fading", "Repeatable local fade", "Check registration and residual panel strength."],
+  ["Dry finish", "Whisker effect", "Local crease-like fade lines", "Check the position of the lines on a fitted sample."],
+  ["Dry finish", "Crinkle finish", "Set creases for a worn look", "Check crease retention and fit after laundering."],
+  ["Dry finish", "Tumble softening", "Relaxed feel and volume", "Measure distortion and lint release after drying."],
+];
+const garments = [
+  ["Five-pocket jeans", "Measure inseam and leg twist. Check pocket bags for colour transfer."],
+  ["Trucker jacket", "Check sleeve length and seam contrast at the yoke."],
+  ["Denim skirt", "Measure hem sweep and check centre seam alignment."],
+  ["Denim shorts", "Compare leg openings and inspect belt loops."],
+  ["Denim overshirt", "Check collar shape and placket length on both fronts."],
+  ["Dungarees", "Check strap length and inspect around metal fittings."],
+];
+export const washCards: Card[] = washes.flatMap(([group, name, effect, check], i) =>
+  garments.map(([variant, inspection], j) => ({
+    id: `W-${i + 1}-${j + 1}`,
+    group,
+    name,
+    variant,
+    summary: effect,
+    facts: {
+      "Trial fabric": "Rigid indigo cotton denim",
+      "Finish target": effect,
+      "Process check": check,
+      "Garment audit": inspection,
+      Approval: "Compare a washed sample with the buyer standard and record dimensional change.",
+    },
+  })),
+);
