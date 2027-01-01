@@ -80,7 +80,7 @@ export function Heading({ title, children }: { title: string; children?: ReactNo
   </header>;
 }
 
-function Auth({ ready }: { ready: (user: Learner) => void }) {
+export function Auth({ ready }: { ready: (user: Learner) => void }) {
   const [registration, setRegistration] = useState(false);
   const { run, pending, error } = useAction();
   return <section className="lab-fields lab-learner-auth">
@@ -174,6 +174,7 @@ export function LearnerHome({ user }: { user: Learner }) {
       <h2>Practice progress</h2>
       <p>Worksheet sync করতে Save and sync চাপো। Check করলে draft এবং practice result একসঙ্গে save হয়।</p>
       <a className="lab-primary" href="/lab/?learner-practice#practice">Open synced practice</a>
+      <a className="lab-primary" href="/lab/studio/">Costing Studio</a>
       {!!progress?.practice.length && <ul className="lab-progress-list">{progress.practice.map(row => <li key={row.slug}>
         <a href={row.journey ? "/lab/?learner-journey" : row.expanded ? "/lab/?track-learning&track=" + row.slug :
           "/lab/?learner-practice&case=" + row.slug + "#practice"}>{row.title}</a>
