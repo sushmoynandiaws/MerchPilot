@@ -1,0 +1,652 @@
+@font-face {
+  font-family: Inter;
+  src: url("/about/media/inter.woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+html:root {
+  font:
+    15px/1.55 Inter,
+    "Lab Bengali",
+    sans-serif;
+  --ink: #152f29;
+  --green: #086853;
+  --muted: #526c62;
+  --line: #d7e3dc;
+  color: var(--ink);
+  background: #f6f8f6;
+}
+#career {
+  --soft: #e8f4ed;
+}
+.container {
+  width: min(1160px, 100% - 56px);
+  margin: auto;
+}
+.top {
+  border-bottom: 1px solid var(--line);
+  background: white;
+}
+.row,
+.top nav,
+.tabs,
+.tabs a,
+.file,
+.button,
+h3,
+.round-log p,
+.search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.row {
+  flex-wrap: wrap;
+}
+.split,
+.section-heading {
+  justify-content: space-between;
+}
+.top .row {
+  min-height: 68px;
+}
+.top nav {
+  gap: 24px;
+}
+.top nav a {
+  font-size: 0.88rem;
+  color: var(--muted);
+  text-decoration: none;
+  font-weight: 570;
+}
+.top nav a:hover {
+  text-decoration: underline;
+}
+.top .lab-mark {
+  font-size: 1.17rem;
+  letter-spacing: -0.5px;
+}
+main {
+  padding: 32px 0 80px;
+}
+h1 {
+  font-size: clamp(2rem, 3.5vw, 2.45rem);
+  letter-spacing: -1.3px;
+}
+#career h2 {
+  font-size: 1.35rem;
+  letter-spacing: -0.55px;
+}
+#career h3 {
+  font-size: 1.11rem;
+  letter-spacing: -0.26px;
+}
+p {
+  margin: 0.4rem 0;
+  color: var(--muted);
+}
+#career .fine,
+.meta {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.meta {
+  color: var(--green);
+  font-weight: 600;
+  display: block;
+  line-height: 1.5;
+}
+svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  stroke-width: 1.85;
+}
+.tabs {
+  border-bottom: 1px solid #cadad0;
+  margin: 23px 0 25px;
+  gap: 22px;
+}
+.tabs a {
+  padding: 11px 7px 14px;
+  color: var(--muted);
+  font-weight: 590;
+  text-decoration: none;
+  font-size: 0.96rem;
+  position: relative;
+}
+.tabs a[aria-current],
+.tabs a:hover {
+  color: var(--green);
+  background: #edf4ef;
+}
+.tabs a[aria-current] {
+  background: none;
+  font-weight: 700;
+}
+.tabs a[aria-current]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 3px;
+  background: var(--green);
+  border-radius: 2px;
+}
+.section-heading {
+  margin: 19px 0 10px;
+}
+#career button,
+.button,
+.file {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  width: fit-content;
+  gap: 7px;
+  font:
+    590 0.89rem/1.25 Inter,
+    sans-serif;
+  background: white;
+  border: 1px solid #c8d8cf;
+  color: var(--ink);
+  padding: 9px 14px;
+  border-radius: 9px;
+  min-height: 40px;
+  cursor: pointer;
+  text-decoration: none;
+}
+#career button:hover,
+.button:hover,
+.file:hover,
+#career [aria-pressed="true"] {
+  background: var(--soft);
+  color: var(--green);
+  border-color: #8bb8a7;
+}
+#career button.primary {
+  background: #04745b;
+  color: white;
+  border-color: #04745b;
+}
+#career button.primary:hover {
+  background: #065746;
+}
+#career button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.file {
+  position: relative;
+  overflow: hidden;
+}
+.file input {
+  cursor: pointer;
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+}
+.file:focus-within {
+  outline: 3px solid var(--green);
+}
+.panel,
+.resume {
+  background: white;
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 3px #16392a04;
+  border-radius: 14px;
+  padding: 22px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cv-grid,
+.practice-grid {
+  display: grid;
+  gap: 24px;
+  align-items: start;
+  grid-template-columns: 1fr 1.06fr;
+  margin: 20px 0;
+}
+.practice-grid {
+  grid-template-columns: 1.55fr 1fr;
+}
+.practice-grid.assessment {
+  grid-template-columns: 1fr 1.16fr;
+}
+.cv-grid > *,
+.practice-grid > * {
+  min-width: 0;
+}
+.two,
+.filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.wide {
+  grid-column: 1/-1;
+}
+label:not(.file) {
+  display: block;
+  font-size: 0.88rem;
+  font-weight: 600;
+  line-height: 1.5;
+}
+input:not([type="file"]),
+select,
+textarea {
+  color: var(--ink);
+  background: white;
+  border: 1px solid #c6d6ce;
+  font:
+    400 0.94rem/1.5 Inter,
+    "Lab Bengali",
+    sans-serif;
+  border-radius: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 43px;
+  display: block;
+  margin-top: 6px;
+  padding: 9px 11px;
+}
+::placeholder {
+  color: #64796f;
+}
+select {
+  cursor: pointer;
+}
+textarea {
+  resize: vertical;
+}
+textarea:read-only {
+  background: #f4f7f4;
+}
+.cv-grid form .fine {
+  margin: 18px 0 12px;
+}
+.cv-side {
+  display: grid;
+  gap: 16px;
+  position: sticky;
+  top: 12px;
+  background: #eaf0ec;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 18px;
+}
+.exports {
+  gap: 7px;
+}
+.resume {
+  border-radius: 5px;
+  padding: clamp(22px, 3vw, 46px);
+  box-shadow: 0 4px 12px #0c342410;
+  min-height: 330px;
+}
+#career .resume h2 {
+  font-size: 1.85rem;
+  letter-spacing: -0.95px;
+}
+#career .resume h3 {
+  font-size: 1rem;
+  color: var(--green);
+  margin-top: 16px;
+}
+.resume strong {
+  display: block;
+  border-bottom: 2px solid var(--green);
+  padding: 4px 0 14px;
+  margin-bottom: 13px;
+  color: var(--green);
+}
+.resume p {
+  white-space: pre-line;
+  color: var(--ink);
+  font-size: 0.89rem;
+  margin: 3px 0;
+}
+.placeholder {
+  padding-top: 42px;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.tips {
+  padding: 15px 18px;
+}
+.tips p {
+  font-size: 0.88rem;
+  margin: 7px 0;
+}
+.tips .fine {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.info,
+.guide {
+  background: #e7f4ed;
+  border-radius: 10px;
+  color: #104c3b;
+  padding: 14px 16px;
+  margin: 12px 0;
+}
+[role="alert"] {
+  background: #fff0dc;
+  color: #843e1c;
+  padding: 11px 15px;
+  border-radius: 9px;
+}
+.filters {
+  margin-top: 18px;
+  grid-template-columns: 1.55fr 1fr 1fr 0.95fr;
+  gap: 10px;
+}
+.filters select,
+.filters input {
+  margin: 0;
+}
+.filters .search {
+  display: flex;
+  position: relative;
+}
+.search svg {
+  position: absolute;
+  left: 12px;
+  color: var(--muted);
+}
+.search input[type="search"] {
+  padding-left: 39px;
+}
+.question-list {
+  display: grid;
+  gap: 12px;
+}
+.question-list article {
+  position: relative;
+  padding: 18px 60px 18px 20px;
+}
+#career .save {
+  position: absolute;
+  top: 13px;
+  right: 14px;
+  padding: 8px;
+  min-height: 35px;
+}
+details summary {
+  cursor: pointer;
+  font-weight: 580;
+}
+details summary .meta {
+  margin-bottom: 6px;
+  display: inline-block;
+  width: calc(100% - 24px);
+}
+details .guide {
+  font-size: 0.94rem;
+}
+.guide p {
+  color: var(--ink);
+  white-space: pre-line;
+  margin-bottom: 13px;
+}
+.pager {
+  justify-content: center;
+  margin-top: 22px;
+}
+.interview,
+.intro,
+.tasks,
+.sharing,
+.brief {
+  display: grid;
+  gap: 16px;
+}
+#career .interview h3,
+#career .intro h3 {
+  font-size: 1.24rem;
+  line-height: 1.45;
+}
+.interview progress {
+  width: 100%;
+  accent-color: var(--green);
+  height: 11px;
+}
+.round-log {
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.practice-grid aside p,
+.intro p {
+  font-size: 0.94rem;
+  margin: 6px 0;
+  line-height: 1.68;
+}
+.sharing {
+  margin-top: 22px;
+  gap: 8px;
+}
+.sharing .row input[readonly] {
+  flex: 1;
+  min-width: 170px;
+}
+.timer {
+  color: var(--green);
+  font-variant-numeric: tabular-nums;
+}
+.tasks span {
+  margin-bottom: 5px;
+}
+.tasks label {
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.87rem;
+}
+th,
+td {
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  padding: 7px 4px;
+}
+th {
+  font-weight: 620;
+  background: #eff6f1;
+}
+.brief {
+  position: sticky;
+  top: 10px;
+  gap: 8px;
+}
+.result details,
+.report .split {
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+}
+.ok {
+  color: var(--green);
+}
+.miss {
+  color: #963717;
+}
+.report {
+  max-width: 640px;
+  margin: auto;
+}
+.report h1 {
+  font-size: 1.9rem;
+  margin: 11px 0;
+}
+.report p {
+  margin-bottom: 16px;
+}
+@media (max-width: 940px) {
+  .cv-grid,
+  .practice-grid,
+  .practice-grid.assessment {
+    grid-template-columns: 1fr;
+    gap: 15px;
+  }
+  .cv-side,
+  .brief {
+    position: static;
+  }
+  .filters {
+    grid-template-columns: 1fr 1fr;
+  }
+  .tabs {
+    gap: 9px;
+  }
+  .tabs a {
+    font-size: 0.88rem;
+    padding-inline: 3px;
+  }
+  .panel {
+    padding: 18px;
+  }
+}
+@media (max-width: 720px) {
+  .container {
+    width: calc(100% - 28px);
+  }
+  .top .row {
+    padding-block: 13px;
+  }
+  .top nav {
+    gap: 8px 16px;
+    flex-wrap: wrap;
+  }
+  .top nav a {
+    font-size: 0.82rem;
+  }
+  main {
+    padding-top: 20px;
+  }
+  .tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 7px;
+    margin: 17px 0;
+    border: none;
+  }
+  .tabs a {
+    font-size: 0.83rem;
+    line-height: 1.22;
+    border-radius: 9px;
+    border: 1px solid var(--line);
+    padding: 10px 9px;
+    gap: 6px;
+    background: white;
+  }
+  .tabs a[aria-current] {
+    background: #e1f2e9;
+    border-color: #91c2ae;
+  }
+  .tabs a[aria-current]::after {
+    display: none;
+  }
+  #career .section-heading h2 {
+    font-size: 1.24rem;
+  }
+  .cv-side {
+    padding: 12px;
+  }
+  .two,
+  .filters {
+    gap: 12px;
+  }
+  .question-list article {
+    padding: 14px 50px 14px 13px;
+  }
+  #career .save {
+    top: 10px;
+    right: 9px;
+  }
+  #career button,
+  .button,
+  .file {
+    padding: 8px 10px;
+    font-size: 0.83rem;
+  }
+  .panel {
+    padding: 15px;
+  }
+  table {
+    font-size: 0.8rem;
+  }
+  input:not([type="file"]),
+  textarea,
+  select {
+    font-size: 16px;
+  }
+  .brief,
+  .tasks,
+  .intro {
+    gap: 12px;
+  }
+}
+@media (max-width: 500px) {
+  .two,
+  .filters {
+    grid-template-columns: 1fr;
+  }
+  .tabs a {
+    font-size: 0.8rem;
+  }
+  .guide {
+    padding: 11px;
+  }
+  .row {
+    gap: 7px;
+  }
+  .question-list .guide {
+    margin-right: -35px;
+  }
+}
+@media print {
+  @page {
+    size: A4;
+    margin: 16mm;
+  }
+  html:root,
+  body,
+  #career,
+  main,
+  .container,
+  .cv-grid,
+  .cv-side,
+  .resume {
+    display: block;
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    background: white;
+    border: none;
+    box-shadow: none;
+  }
+  .top,
+  .title,
+  .tabs,
+  .section-heading,
+  #career .fine,
+  .cv-grid form,
+  #career .exports,
+  .tips,
+  [role="alert"],
+  [role="status"],
+  main > [hidden],
+  main > div:not([hidden]) > .panel {
+    display: none !important;
+  }
+  .resume h3 {
+    break-after: avoid;
+  }
+  .resume p {
+    orphans: 3;
+    widows: 3;
+  }
+}
