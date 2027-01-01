@@ -177,6 +177,7 @@ export function LearnerHome({ user }: { user: Learner }) {
       <a className="lab-primary" href="/lab/studio/">Costing Studio</a>
       <a className="lab-primary" href="/lab/library/">Knowledge Library</a>
       <a className="lab-primary" href="/lab/career/">Career Lab</a>
+      <a className="lab-primary" href="/lab/market/">Market Intelligence</a>
       {!!progress?.practice.length && <ul className="lab-progress-list">{progress.practice.map(row => <li key={row.slug}>
         <a href={row.journey ? "/lab/?learner-journey" : row.expanded ? "/lab/?track-learning&track=" + row.slug :
           "/lab/?learner-practice&case=" + row.slug + "#practice"}>{row.title}</a>

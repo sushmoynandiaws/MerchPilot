@@ -219,6 +219,7 @@ def delete_account(body: VerifyPassword, request: Request, response: Response):
     from lab_institute import forget_learner
     from lab_studio import revisions
     from lab_career import portfolios
+    from lab_market import observations
 
     lab.allow_request(request, "learner-delete", 8)
     with engine().begin() as c:
@@ -226,7 +227,7 @@ def delete_account(body: VerifyPassword, request: Request, response: Response):
         if not vault.check({user["handle"]: user["password"]}, user["handle"], body.password.get_secret_value()):
             raise HTTPException(403, "Enter your current Lab password to delete your account.")
         forget_learner(c, user["id"])
-        for table in (portfolios, revisions, assessments, practice, sessions):
+        for table in (observations, portfolios, revisions, assessments, practice, sessions):
             c.execute(table.delete().where(table.c.learner == user["id"]))
         c.execute(accounts.delete().where(accounts.c.id == user["id"]))
     cookie(response, "")
