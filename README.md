@@ -25,6 +25,14 @@ Double-click **Open MerchPilot.cmd** or go to [the local dashboard](http://127.0
 
 The installed workspace is empty and password-protected. Select your role and use the matching local credential. The training tour and test fixtures are separate. See [DEPLOY.md](DEPLOY.md) for Vercel, Neon and Oracle deployment and local access details.
 
+## Advanced Costing Studio
+
+Open [Costing Studio](https://merchpilot-ashen.vercel.app/lab/studio/) to pick from 72 garment styles with three material and finishing routes each. All 216 are synthetic training templates priced in USD. Use the supplier comparison to see how minimum purchases affect order costs. Net consumption uses cut-panel area and GSM for knits, usable width and marker efficiency for woven styles, or net yarn grams for sweaters.
+
+The local AI indexes the catalog using TF-IDF similarity and suggests the closest styles. Paste a brief or upload a selectable-text PDF up to 1 MB. Check the extracted quantities and rates before applying a draft. Other numbers are examples. Excel export is private and includes costs. To import, edit the exported Inputs sheet, keeping its field names and plain values. Calculations are rebuilt by the server.
+
+Sign in with a Lab account to save numbered revisions under a reference and compare changes. A share link publishes one read-only quote for 1, 7 or 30 days. Anyone with the link can see the buyer projection. Replacing or revoking the link stops future reads. Private notes, rates and profit are excluded. Use fictional data only.
+
 ## Textile Calculator Hub
 
 Open [Calculator Hub](https://merchpilot-ashen.vercel.app/lab/calculators/) from the Lab navigation. Pick a tool, switch between English and বাংলা, then calculate or try six practice problems. Excel keeps editable inputs in column E and an original result alongside each formula. The PDF is a bilingual snapshot.

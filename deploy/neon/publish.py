@@ -39,6 +39,8 @@ FILES = [
     "lab_journey_content",
     "lab_learning",
     "lab_pilot",
+    "lab_studio",
+    "lab_styles",
     "lab_track_content",
     "lab_tracks",
     "portal",

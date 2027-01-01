@@ -145,8 +145,9 @@ write("index.html", app)
 lab = target / "lab"
 lab.mkdir(exist_ok=True)
 shutil.copyfile(dist / "lab" / "index.html", lab / "index.html")
-(lab / "calculators").mkdir(exist_ok=True)
-shutil.copyfile(dist / "lab/calculators/index.html", lab / "calculators/index.html")
+for section in ("calculators", "studio"):
+    (lab / section).mkdir(exist_ok=True)
+    shutil.copyfile(dist / "lab" / section / "index.html", lab / section / "index.html")
 if not os.getenv("VERCEL"):
     write("vercel.json", json.dumps(cfg, indent=2))
 print("Frontend ready", "API enabled" if origin else "sign-in disabled")

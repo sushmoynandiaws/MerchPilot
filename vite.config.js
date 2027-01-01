@@ -8,6 +8,7 @@ export default defineConfig({
         erp: fileURLToPath(new URL("./index.html", import.meta.url)),
         lab: fileURLToPath(new URL("./lab/index.html", import.meta.url)),
         calculators: fileURLToPath(new URL("./lab/calculators/index.html", import.meta.url)),
+        studio: fileURLToPath(new URL("./lab/studio/index.html", import.meta.url)),
       },
     },
   },
