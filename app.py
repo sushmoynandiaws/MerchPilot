@@ -42,6 +42,7 @@ import shift_closing
 import gateway
 import lab
 import lab_calculators
+import lab_career
 import lab_institute
 import lab_journey
 import lab_learning
@@ -131,6 +132,8 @@ async def life(app):
 
 app = FastAPI(lifespan=life, docs_url=None, redoc_url=None)
 app.include_router(lab_calculators.router)
+app.include_router(lab_career.router)
+app.include_router(lab_career.private)
 app.include_router(lab_studio.router)
 app.include_router(lab_studio.private)
 app.include_router(lab_journey.router)
@@ -190,13 +193,17 @@ async def guard(request, call_next):
         ):
             return JSONResponse({"detail": "Missing request header"}, 403)
         studio_file = request.url.path in ("/api/lab/studio/import", "/api/lab/studio/tech-pack")
-        limit = 1_000_000 if studio_file else 4096 if training else 3200000
+        career_file = request.url.path in ("/api/lab/career/import", "/api/lab/career/excel")
+        career_export = request.url.path in ("/api/lab/career/pdf", "/api/lab/career/docx")
+        limit = 1_000_000 if studio_file or career_file else 65536 if career_export else 4096 if training else 3200000
         if (
             not request.headers.get("content-length", "").isdigit()
             or int(request.headers["content-length"]) > limit
         ):
             if studio_file:
                 return JSONResponse({"detail": "Studio files must be at most 1 MB."}, 413)
+            if career_file or career_export:
+                return JSONResponse({"detail": "Use a file under 1 MB or a CV under 64 KB."}, 413)
             if training:
                 return JSONResponse({"detail": "Use a costing sheet under 4 KB."}, 413)
             return JSONResponse({"detail": "Upload limit is 3 MB"}, 413)

@@ -347,6 +347,7 @@ function Library() {
             <img src="/mark.svg" width="32" height="32" alt="" /> MerchPilot Lab
           </a>
           <nav aria-label="Lab tools">
+            <a href="/lab/career/">Career Lab</a>
             <a href="/lab/calculators/">Calculator Hub</a>
             <a href="/lab/studio/">Costing Studio</a>
           </nav>

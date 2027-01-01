@@ -25,6 +25,17 @@ Double-click **Open MerchPilot.cmd** or go to [the local dashboard](http://127.0
 
 The installed workspace is empty and password-protected. Select your role and use the matching local credential. The training tour and test fixtures are separate. See [DEPLOY.md](DEPLOY.md) for Vercel, Neon and Oracle deployment and local access details.
 
+## Career Lab
+
+[Career Lab](https://merchpilot-ashen.vercel.app/lab/career/) opens without an ERP account. The role examples cover merchandising, ERP reporting, industrial engineering, quality, production and commercial work.
+
+- **CV builder** offers single-column graduate and experienced layouts. Start from a fictional profile or import a text PDF or DOCX under 1 MB. Check every extracted field. Editing stays in the tab. Save draft uses this browser profile. Clear CV removes that local copy. Download and import send the CV to the Lab API for in-memory processing. Use Word or the browser print dialog for Bangla.
+- **Question bank** has 180 decision, evidence and follow-up prompts across 60 situations, 608 technical questions based on the Knowledge Library and 280 worked variants of the 56 Calculator Hub exercises. Bookmarks stay in the browser.
+- **Mock interview** uses a local TF-IDF nearest-neighbour model. It compares the learner's written answer with the practice bank and chooses a relevant follow-up within the role. The similarity indicator measures shared vocabulary only. It cannot reliably judge intent or correctness. Interview answers stay in the tab.
+- **Practical test** uses a fictional PO revision, packing sheet, supplier email and QC log. Enter the requested SUM and subtraction formulas, or complete the provided Excel workbook and upload it. Formula text is checked without running uploaded code. The server grades ten tasks. Passing requires 80/100 and both critical decisions. This is repeatable practice without proctoring or identity verification.
+
+A passed practice assessment can be shared with a Lab account. Only the anonymous score and skill breakdown are published. A new seven-day link replaces the previous one. Revoke access from Practical test. Deleting the Lab account also invalidates the report. The app stores no CV, mock answers or test responses in the portfolio.
+
 ## Textile Knowledge Library
 
 Open the [Knowledge Library](https://merchpilot-ashen.vercel.app/lab/library/) without signing in. Try **ডেনিম ৩০০**, inspect the skew cases, or look up **KN04-2** in Garment SMV to start that worksheet in Costing Studio. A card's URL opens the same public example in another browser. Compare up to three cards in one section. Bookmarks store only card IDs in the current browser profile.
