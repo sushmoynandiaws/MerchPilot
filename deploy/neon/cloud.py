@@ -26,6 +26,7 @@ from sqlalchemy import text
 
 import demo
 import file_store
+import lab_market_feed
 from app import app, db, digest, mail, manager, now, saas, vault
 
 
@@ -41,6 +42,10 @@ def scheduled():
             logging.getLogger(__name__).warning("Scheduled company sync failed for %s", slug)
         finally:
             db.company_slug.reset(token)
+    try:
+        lab_market_feed.refresh()
+    except Exception:
+        logging.getLogger(__name__).exception("Lab market refresh failed")
     return primary
 
 
