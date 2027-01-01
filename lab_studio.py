@@ -129,7 +129,7 @@ def suggest(text):
         "width": r"(?:usable\s+)?width\s*[:=]?\s*(\d+(?:\.\d+)?)\s*cm\b",
         "area": r"(?:panel\s+)?area\s*[:=]?\s*(\d+(?:\.\d+)?)\s*m(?:2|²)\b",
         "grams": r"(?:yarn|weight)\s*[:=]?\s*(\d+(?:\.\d+)?)\s*g\b",
-        "smv": r"\bsmv\s*[:=]?\s*(\d+(?:\.\d+)?)(?![\d.])",
+        "smv": r"\bsmv\s*[:=]?\s*(\d+(?:\.\d+)?)(?!\d|\.\d)",
         "waste": r"(?:waste|wastage)\s*[:=]?\s*(\d+(?:\.\d+)?)\s*%",
         "margin": r"margin\s*[:=]?\s*(\d+(?:\.\d+)?)\s*%",
         "commission": r"commission\s*[:=]?\s*(\d+(?:\.\d+)?)\s*%",

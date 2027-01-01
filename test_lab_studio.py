@@ -62,11 +62,13 @@ def test_ai_estimating_and_excel_roundtrip(client, monkeypatch):
     assert studio.suggest("কটন পোলো শার্ট ৫০০ পিস")["estimates"][0]["sheet"]["quantity"] == 500
     data = BytesIO()
     canvas = Canvas(data)
-    canvas.drawString(30, 200, "Classic woven shirt cotton poplin 760 pcs width 150 cm")
+    canvas.drawString(30, 200, "Classic woven shirt cotton poplin 760 pcs width 150 cm. SMV 21.")
     canvas.save()
     result = client.post(URL + "/tech-pack", headers=FILE, content=data.getvalue()).json()
     assert result["estimates"][0]["sheet"]["template"] == "WV01-1"
     assert result["estimates"][0]["sheet"]["spec"] == "150"
+    assert result["estimates"][0]["sheet"]["smv"] == "21"
+    assert studio.suggest("Polo shirt. SMV 14.75.")["estimates"][0]["sheet"]["smv"] == "14.75"
     assert client.post(URL + "/tech-pack", headers=FILE, content=b"invalid").status_code == 422
 
     def upload(raw):
