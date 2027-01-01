@@ -34,6 +34,7 @@ FILES = [
     "lab_calculators",
     "lab_career",
     "lab_market",
+    "lab_market_feed",
     "lab_cv",
     "lab_calculator_content",
     "lab_content",

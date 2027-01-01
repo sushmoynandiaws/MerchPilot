@@ -9,11 +9,20 @@ from sqlalchemy import JSON, Column, ForeignKey, Integer, Table, select
 
 import lab
 import lab_learning as learning
+import lab_market_feed
 import merch
 from domain import Model, require, today
 
 private = APIRouter(prefix=learning.PATH + "/market")
 router = APIRouter(prefix="/api/lab/market")
+
+
+@router.get("/feed")
+def prices(request: Request):
+    lab.allow_request(request, "market-feed", 120)
+    return lab_market_feed.public_feed()
+
+
 observations = Table(
     "lab_market_quotes", learning.meta,
     Column("id", Integer, primary_key=True),

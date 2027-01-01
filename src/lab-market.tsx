@@ -15,7 +15,8 @@ import {
   Layers,
   UserRound,
 } from "lucide-react";
-import { Auth, learn, LearningError, useAction } from "./lab-learning";
+import { Auth, learn, LearningError, useAction, when } from "./lab-learning";
+import { FeedBar, PriceList, useFeed, type Listing } from "./market-feed";
 import { fabrics } from "./library-fabrics";
 import "./lab.css";
 import "./lab-market.css";
@@ -35,7 +36,9 @@ type Quote = Spec & {
 };
 type Book = { owner: string; quotes: Quote[] };
 type Point = { date: string; value: number };
-type Reference = Spec & { currency: Currency; source: string; url: string; points: Point[] };
+type Reference = Spec & { currency: Currency; source: string; url: string; points: Point[] } & Partial<
+    Pick<Listing, "checked" | "status">
+  >;
 const yarnDates = ["2026-08-11", "2026-08-18", "2026-09-01", "2026-10-10"];
 function yarn(count: number, prices: number[]): Reference {
   return {
@@ -378,12 +381,14 @@ function QuoteForm({ spec, book, save }: { spec: Spec; book: Book; save: (b: Boo
 function History({
   qs,
   reference,
+  published,
   remove,
   chosen,
   choose,
 }: {
   qs: Quote[];
   reference?: Reference;
+  published: Listing[];
   remove: (q: Quote) => void;
   chosen: string;
   choose: (key: string) => void;
@@ -403,13 +408,20 @@ function History({
   const [threshold, watch] = useState("5");
   const last = points.at(-1);
   const prev = points.at(-2);
+  const peers =
+    ref?.checked && !prev && last
+      ? published
+          .filter((p) => p.kind === ref.kind && p.status !== "cached" && p.points.at(-1)?.date === last.date)
+          .sort((a, b) => Number(b.material === ref.material) - Number(a.material === ref.material))
+          .slice(0, 4)
+      : [];
   return (
     <>
       {!!sources.length && (
         <label className="series">
           Price source
           <select value={selection} onChange={(e) => choose(e.target.value)}>
-            {reference && <option value="">Published history</option>}
+            {reference && <option value="">{reference.checked ? "Bangladesh feed" : "Published history"}</option>}
             {sources.map((q) => (
               <option value={seriesKey(q)} key={seriesKey(q)}>
                 {q.supplier} · {q.currency}
@@ -428,14 +440,56 @@ function History({
               <Change points={points} /> {prev && <small>vs previous</small>}
             </div>
           </div>
-          <Plot points={points} annual={ref?.kind === "Fabric"} />
+          {prev ? (
+            <Plot points={points} annual={ref?.kind === "Fabric" && !ref.checked} />
+          ) : peers.length > 1 ? (
+            <div className="market-peers">
+              <small>
+                Same-day listings · {basis.currency}/{basis.unit} · {shortDate(last.date)}
+              </small>
+              {peers.map((p) => {
+                const price = p.points.at(-1)!.value;
+                return (
+                  <div key={p.key}>
+                    <span>{p.material.split(" · ")[0]}</span>
+                    <i
+                      aria-hidden
+                      style={{
+                        width: (100 * price) / Math.max(...peers.map((q) => q.points.at(-1)!.value)) + "%",
+                      }}
+                    />
+                    <b>{fmt(price)}</b>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="notice">A trend will appear after the next dated price.</p>
+          )}
           {ref ? (
             <p className="source">
-              Historical ·{" "}
+              {ref.checked
+                ? (ref.kind === "Yarn" ? "Published " : "Observed ") + shortDate(last.date)
+                : "Historical"}{" "}
+              ·{" "}
               <a target="_blank" rel="noreferrer" href={ref.url}>
                 {ref.source} ↗
               </a>
-              {ref.kind === "Fabric" ? " · weighted selling price per yard" : " · Bangladesh"}
+              {ref.checked ? (
+                <>
+                  {ref.kind === "Fabric" ? " · Retail listing per yard" : " · Mill LC reference, updated weekly"}
+                  <br />
+                  Verified {when(ref.checked)}
+                  {ref.status === "cached" && (
+                    <strong className="error"> · Last check failed. Showing saved price.</strong>
+                  )}
+                  {ref.status === "dated" && <strong className="error"> · Older than 8 days</strong>}
+                </>
+              ) : ref.kind === "Fabric" ? (
+                " · weighted selling price per yard"
+              ) : (
+                " · Bangladesh"
+              )}
             </p>
           ) : (
             <p className="source">Quoted unit price before freight or MOQ. Each currency has its own history.</p>
@@ -563,7 +617,11 @@ function Scenario({
     quotes.push({
       ...reference,
       id: 0,
-      supplier: "Historical reference",
+      supplier: reference.checked
+        ? reference.kind === "Yarn"
+          ? "Mill LC reference"
+          : "Retail listing"
+        : "Historical reference",
       issued: reference.points.at(-1)!.date,
       price: String(reference.points.at(-1)!.value),
       days: 0,
@@ -673,7 +731,8 @@ function Scenario({
         {!qs.length && (
           <p className="notice">
             {reference
-              ? "Practice with the historical price below. It assumes zero freight and no MOQ. Add a supplier quote to replace it."
+              ? (reference.checked ? "Using the latest available reference. " : "Using a historical price. ") +
+                "Assumes zero freight and no MOQ. Add a supplier quote to replace it."
               : "Add a quote for this material to compare costs."}
           </p>
         )}
@@ -848,7 +907,13 @@ function Scenario({
 
 function App() {
   const [book, load] = useState<Book>();
-  const [spec, select] = useState<Spec>(librarySpec ?? archive[0]);
+  const feed = useFeed();
+  const published = feed.data?.prices ?? [];
+  const references = [...published, ...archive];
+  const defaultYarn = published.find((p) => p.kind === "Yarn") ?? archive[0];
+  const defaultFabric = librarySpec ?? published.find((p) => p.kind === "Fabric") ?? archive[2];
+  const [selection, select] = useState<Spec | undefined>(librarySpec);
+  const spec = selection ?? defaultYarn;
   const [series, choose] = useState("");
   const [modal, open] = useState("");
   const [manual, setRate] = useState<string | null>(null);
@@ -878,10 +943,10 @@ function App() {
   }, []);
   const existing = book?.quotes ?? [];
   const specs = new Map(
-    [...archive, ...(librarySpec ? [librarySpec] : []), ...existing].map((q) => [specKey(q), q]),
+    [...references, ...(librarySpec ? [librarySpec] : []), ...existing].map((q) => [specKey(q), q]),
   );
   const qs = existing.filter((q) => specKey(q) === specKey(spec)).sort(byDate);
-  const reference = archive.find((r) => specKey(r) === specKey(spec));
+  const reference = references.find((r) => specKey(r) === specKey(spec));
   function change(s: Spec) {
     select({ kind: s.kind, material: s.material, unit: s.unit });
     const q = existing.filter((q) => specKey(q) === specKey(s)).sort(byDate)[0];
@@ -892,7 +957,7 @@ function App() {
       void run(async () => {
         await learn("/logout", {});
         load(blank);
-        change(archive[0]);
+        change(defaultYarn);
         choose("");
       });
     else if (!existing.length || confirm("Signing in will clear temporary quotes. Continue?")) open("account");
@@ -909,7 +974,7 @@ function App() {
         !updated.quotes.some((r) => specKey(r) === specKey(spec)) &&
         specKey(spec) !== (librarySpec && specKey(librarySpec))
       )
-        change(archive.find((a) => a.kind === spec.kind)!);
+        change(spec.kind === "Yarn" ? defaultYarn : defaultFabric);
     });
   }
   return (
@@ -936,15 +1001,23 @@ function App() {
             <h1>Market Intelligence</h1>
             <p>Track mill prices and see what a quote means for your buyer offer.</p>
           </div>
-          <button className="primary" disabled={!book || pending} onClick={() => open("quote")}>
+          <button
+            className="primary"
+            disabled={!book || pending}
+            onClick={() => {
+              select(spec);
+              open("quote");
+            }}
+          >
             <Plus /> Add quote
           </button>
         </div>
+        <FeedBar feed={feed} open={open} />
         <nav className="tabs" aria-label="Market tools">
-          <button onClick={() => change(archive[0])} aria-pressed={spec.kind === "Yarn"}>
+          <button onClick={() => change(defaultYarn)} aria-pressed={spec.kind === "Yarn"}>
             <LineChart /> Yarn price tracker
           </button>
-          <button onClick={() => change(librarySpec ?? archive[2])} aria-pressed={spec.kind === "Fabric"}>
+          <button onClick={() => change(defaultFabric)} aria-pressed={spec.kind === "Fabric"}>
             <Layers /> Fabric price history
           </button>
           <a href="#suppliers">Supplier comparison</a>
@@ -972,10 +1045,11 @@ function App() {
                 .map(([k, q]) => (
                   <option key={k} value={k}>
                     {q.material} / {q.unit}
+                    {archive.some((a) => specKey(a) === k) ? " · archive" : ""}
                   </option>
                 ))}
             </select>
-            <History {...{ qs, reference, remove, chosen: series, choose }} />
+            <History {...{ qs, reference, published, remove, chosen: series, choose }} />
           </section>
           <section className="fx">
             <div className="spread">
@@ -1052,6 +1126,19 @@ function App() {
           </a>
         </footer>
       </main>
+      {(modal === "prices" || modal === "alerts") && (
+        <Modal close={() => open("")} title={modal === "alerts" ? "Price alerts" : "Bangladesh prices"}>
+          <PriceList
+            feed={feed}
+            alerts={modal === "alerts"}
+            select={(item) => {
+              select(item);
+              choose("");
+              open("");
+            }}
+          />
+        </Modal>
+      )}
       {modal === "quote" && book && (
         <Modal close={() => open("")} title={"Add " + spec.kind.toLowerCase() + " quote"}>
           <QuoteForm
@@ -1070,7 +1157,7 @@ function App() {
         <Modal close={() => open("")} title="Learner account">
           <Auth
             ready={() => {
-              change(archive[0]);
+              change(defaultYarn);
               choose("");
               refresh();
             }}
