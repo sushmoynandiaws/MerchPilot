@@ -242,6 +242,7 @@ function Lab({ learner = false }: { learner?: boolean }) {
           <a href="#cases">Cases &amp; drills</a>
           <a href="#lesson">Lesson</a>
           <a href="#practice">Practice</a>
+          <a href="/lab/calculators/">Calculator Hub</a>
           <a href={learner ? "/lab/?track-learning" : "/lab/?tracks"}>Expanded training</a>
           <a href={learner ? "/lab/?learner-journey" : "/lab/?journey"}>Buyer PO Journey</a>
           {!learner && <a href="#pilot">Closed pilot</a>}
