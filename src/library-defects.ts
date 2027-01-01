@@ -1,0 +1,136 @@
+import type { Card } from "./library-data";
+
+const cases = {
+  Knitting: [
+    ["Spirality", "Side seams rotate after washing", "Loop imbalance or yarn torque", "Measure twist on a relaxed, washed panel."],
+    ["Barré", "Repeating horizontal shade bands", "Mixed yarn lots or feed variation", "Match the repeat to the feeder sequence and yarn tickets."],
+    ["Needle line", "Continuous line in one wale", "Damaged needle or latch", "Inspect the matching needle position and trial a replacement."],
+    ["Dropped stitch", "A loop is missing or running", "Needle failed to hold the loop", "Check needle action and yarn delivery."],
+    ["Loop pull", "A long loop stands above the surface", "Rough contact during transport", "Inspect guides and contact points for burrs."],
+    ["Pilling", "Small fibre balls on the face", "Loose fibres combined with rubbing", "Compare rubbed and untouched zones to the approved reference."],
+    ["Uneven texture", "Raised cells vary in size", "Unequal stitch length", "Compare feed length across adjacent feeders."],
+    ["Broken yarn", "A yarn path ends at a gap", "Yarn fault or tension spike", "Check the yarn path, stop motion and break history."],
+    ["Ladder", "Successive loops unravel vertically", "Broken or released loop", "Trace the run back to its first opening."],
+    ["Sinker line", "A narrow distorted lengthwise channel", "Damaged sinker", "Review loop shape alongside the matching sinker."],
+    ["Press-off", "Several loops come off together", "Take-down or feed interruption", "Check take-down settings and stop records."],
+    ["Tuck fault", "Unwanted held loops break the repeat", "Needle selection fault", "Compare stitch repeat with the knitting plan."],
+    ["Plating fault", "Backing yarn shows on the face", "Yarns swapped position at the guide", "Check feeder position and relative tension."],
+    ["Lycra grin", "Elastic yarn shows when relaxed", "Poor elastic coverage", "Compare relaxed and extended areas under the same light."],
+    ["Bow in courses", "Courses curve across the width", "Uneven take-down or finishing tension", "Relax the sample and measure the deepest arc."],
+    ["Stitch length variation", "Tight courses alternate with loose ones", "Uneven positive feed", "Compare equal stitch counts unravelled from each band."],
+  ],
+  Weaving: [
+    ["Missing pick", "A crosswise gap in the weave", "Weft insertion missed a cycle", "Count picks on both sides of the gap."],
+    ["Bow", "A weft line bends across the width", "Uneven finishing tension", "Measure maximum departure from a straight reference."],
+    ["Slub", "A thick place in a yarn", "Unplanned thick yarn segment", "Check the master swatch before rejecting intentional texture."],
+    ["Skew", "Weft runs at an angle to the edges", "Uneven alignment or intentional denim compensation", "Compare the angle to the approved skew target."],
+    ["Snag", "A float has been pulled from the face", "Sharp handling surface", "Inspect handling points and trace the lifted yarn."],
+    ["Broken end", "A warp gap runs down the cloth", "Warp yarn broke during weaving", "Check warp stop motion and repair history."],
+    ["Reed mark", "Regular gaps between groups of ends", "Bent dent or drawing-in error", "Compare spacing against the reed plan."],
+    ["Pile streak", "A stripe of different pile height", "Uneven pile cutting or brushing", "Compare height with the nap laid in one direction."],
+    ["Double pick", "A thick weft line contains two picks together", "Restart or insertion error", "Separate the picks under magnification."],
+    ["Float", "A yarn crosses extra interlacings", "Missed shed change", "Check the weave repeat before classifying."],
+    ["Stop mark", "A density band follows a loom stop", "Restart affected pick spacing", "Match the band with the stop log."],
+    ["Tight end", "A lengthwise thread pulls the fabric in", "One warp thread is too taut", "Check warp tension relative to neighbouring ends."],
+    ["Slack end", "Loose warp loops stand out", "Low individual end tension", "Check the yarn path and let-off."],
+    ["Wrong pick", "One weft yarn differs in count or shade", "Incorrect weft package", "Match package labels and count against the plan."],
+    ["Broken pattern", "A motif repeat shifts abruptly", "Incorrect lifting sequence", "Check the draft and locate the first shifted pick."],
+    ["Weft snarl", "A small knot-like weft loop is trapped", "Slack twisted weft at insertion", "Inspect weft feed and tension control."],
+  ],
+  "Wet processing": [
+    ["Shade variation", "Visible change in depth across samples", "Uneven dye uptake or mixed lots", "Compare against the approved shade band in controlled light."],
+    ["Crease mark", "A fixed fold line is lighter or darker", "Fabric folded during wet processing", "Check the location against fold and rope paths."],
+    ["Backstaining", "Released colour settles on light areas", "Colour redeposition during wash", "Compare the reverse with a retained unwashed swatch."],
+    ["Water spot", "A ring or patch remains after drying", "Uneven wetting or drying", "Inspect condensate and drip points."],
+    ["Oil stain", "A translucent dark patch survives washing", "Machine lubricant transfer", "Trace contact points and isolate stained pieces."],
+    ["Dye speck", "Small concentrated coloured dots", "Undispersed colour or contamination", "Check filtration records and retained samples."],
+    ["Yellowing", "White or pale fabric shifts toward yellow", "Heat or storage exposure", "Compare protected areas with exposed fabric."],
+    ["Poor rubbing fastness", "Colour transfers to a rubbing cloth", "Surface colour is insufficiently bound", "Request the specified dry and wet rubbing results."],
+    ["Excess shrinkage", "A marked distance shortens beyond tolerance", "Residual processing tension", "Compare conditioned dimensions before and after the specified wash."],
+    ["Growth", "A marked distance increases after use", "Inadequate recovery", "Check dimensions after the required relaxation interval."],
+    ["Pinholes", "Small through-holes appear after finishing", "Local damage to the fibre", "Use transmitted light and compare before and after samples."],
+    ["Harsh handle", "A panel feels stiffer than the standard", "Residual size or finish imbalance", "Compare conditioned samples and check finish records."],
+    ["Uneven brushing", "Raised fibres appear patchy", "Uneven roller contact", "Compare pile coverage in both directions."],
+    ["Print bleed", "Colour moves beyond the motif edge", "Spread during printing or washing", "Compare the outline with the approved strike-off."],
+    ["Print cracking", "Fissures appear across the print", "Film cannot follow the fabric extension", "Compare after the agreed wash and stretch test."],
+    ["Print misregistration", "Colour layers are displaced", "Movement between print passes", "Check alignment against the artwork registration marks."],
+  ],
+  Sewing: [
+    ["Skipped stitch", "Stitch chain has regular gaps", "Loop formation or needle timing problem", "Check the needle choice and hook timing on a test seam."],
+    ["Seam pucker", "Wrinkles form along a seam", "Uneven feeding or excessive thread tension", "Compare relaxed test seams with balanced feed."],
+    ["Open seam", "Panels separate along the join", "Stitches missed one ply", "Inspect seam allowance and all plies from the reverse."],
+    ["Broken stitch", "Thread ends interrupt a stitch line", "Abrasion or excessive tension", "Check the thread path and stitch stretch."],
+    ["Uneven stitch density", "Stitch length changes along a seam", "Unstable feeding", "Count stitches in equal lengths before and after the change."],
+    ["Loose stitch", "Loops hang on one surface", "Unbalanced thread tension", "Inspect the interlock position in a trial seam."],
+    ["Staggered stitch", "Needle holes wander from the intended line", "Needle deflection", "Check needle straightness and guide position."],
+    ["Seam slippage", "Yarns separate beside an intact seam", "Fabric shifts under load", "Request a seam slippage test using the actual seam build."],
+    ["Raw edge", "Unfinished cut edge is exposed", "Edge missed the overlock knife or looper", "Check the seam guide and cut allowance."],
+    ["Needle damage", "Holes form beside the stitch line", "Unsuitable or worn needle point", "Check for cut yarns around the needle holes."],
+    ["Seam grin", "Thread is visible when the join is spread", "Inadequate stitch balance or density", "Compare the opened seam against the reference."],
+    ["Twisted seam", "The join rolls to one side", "Plies fed at different rates", "Match notches and check differential feed."],
+    ["Uneven allowance", "Edge distance varies along the seam", "Inconsistent cutting or guide use", "Measure allowance at several points."],
+    ["Caught ply", "An extra fabric layer is trapped", "Loose material entered the seam", "Open the work flat and check freedom of movement."],
+    ["Missing reinforcement", "A specified stress point lacks securing stitches", "Operation omitted", "Compare against the approved sewing sequence."],
+    ["Thread shade mismatch", "Stitch colour differs from approval", "Incorrect thread ticket", "Confirm ticket and shade under the specified light."],
+  ],
+};
+
+const zones = {
+  Knitting: [
+    ["Single jersey", "Follow the wale and course direction."],
+    ["Rib", "Open the ribs gently to inspect the valleys."],
+    ["Interlock", "Check both faces at the same position."],
+    ["French terry", "Compare the outer face and loop back."],
+    ["Piqué", "Check against a full tuck repeat."],
+  ],
+  Weaving: [
+    ["Poplin", "Use a pick glass on the fine ground."],
+    ["Twill", "Follow the diagonal repeat."],
+    ["Oxford", "Check paired yarns against the approved weave."],
+    ["Canvas", "Compare heavy yarns without flattening the surface."],
+    ["Denim", "Inspect the contrasting face and reverse."],
+  ],
+  Pile: [
+    ["Corduroy", "Follow an individual wale."],
+    ["Velvet", "Compare in the direction of the nap."],
+    ["Velveteen", "Compare the weft pile to the standard."],
+    ["Terry towel", "Check loop height on both faces."],
+    ["Plush", "Check the pile base under angled light."],
+  ],
+  "Wet processing": [
+    ["Roll start", "Keep the first full-width sample."],
+    ["Mid-roll", "Map the distance from the roll start."],
+    ["Roll end", "Compare to the retained head sample."],
+    ["Left edge", "Check inward from the left selvedge."],
+    ["Right edge", "Compare the right edge with the centre."],
+  ],
+  Sewing: [
+    ["Shoulder", "Check both shoulder joins and neck ends."],
+    ["Side seam", "Inspect from armhole to hem."],
+    ["Armhole", "Inspect the underarm crossing and curve."],
+    ["Waist seam", "Compare at both side intersections."],
+    ["Inseam", "Check the crotch junction and leg openings."],
+  ],
+};
+export const defects: Card[] = [];
+for (const group of Object.keys(cases) as (keyof typeof cases)[]) {
+  cases[group].forEach(([name, signal, cause, action], i) => {
+    const context = name === "Pile streak" ? zones.Pile : zones[group];
+    context.forEach(([variant, check], j) =>
+      defects.push({
+        id: `D-${group === "Wet processing" ? "WP" : group.slice(0, 2).toUpperCase()}-${i + 1}-${j + 1}`,
+        group,
+        name,
+        variant,
+        summary: signal,
+        facts: {
+          "Look for": signal,
+          "Possible cause": cause,
+          "Where to check": check,
+          "Follow-up": action,
+          Disposition: "Tag affected material, record location and quantity, and apply the buyer’s approved defect criteria.",
+        },
+      }),
+    );
+  });
+}

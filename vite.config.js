@@ -9,6 +9,7 @@ export default defineConfig({
         lab: fileURLToPath(new URL("./lab/index.html", import.meta.url)),
         calculators: fileURLToPath(new URL("./lab/calculators/index.html", import.meta.url)),
         studio: fileURLToPath(new URL("./lab/studio/index.html", import.meta.url)),
+        library: fileURLToPath(new URL("./lab/library/index.html", import.meta.url)),
       },
     },
   },

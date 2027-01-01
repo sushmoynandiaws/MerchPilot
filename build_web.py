@@ -38,6 +38,7 @@ for name in (
 ):
     shutil.copyfile(dist / "about" / "media" / name, media / name)
 shutil.copyfile(dist / "mark.svg", target / "mark.svg")
+shutil.copyfile(dist / "library-swatches.webp", target / "library-swatches.webp")
 shutil.copyfile(dist / "about" / "site.css", about / "site.css")
 
 
@@ -145,7 +146,7 @@ write("index.html", app)
 lab = target / "lab"
 lab.mkdir(exist_ok=True)
 shutil.copyfile(dist / "lab" / "index.html", lab / "index.html")
-for section in ("calculators", "studio"):
+for section in ("calculators", "studio", "library"):
     (lab / section).mkdir(exist_ok=True)
     shutil.copyfile(dist / "lab" / section / "index.html", lab / section / "index.html")
 if not os.getenv("VERCEL"):

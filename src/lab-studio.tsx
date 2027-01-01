@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import {
   ArrowRight,
   BookmarkPlus,
+  BookOpen,
   Calculator,
   Check,
   ChevronRight,
@@ -793,7 +794,10 @@ function Studio() {
     void run(async () => {
       const list = await publicRequest<Style[]>("");
       setCatalog(list);
-      setSheet(list[0].defaults);
+      const requested = new URLSearchParams(location.search).get("template");
+      const match = list.find((item) => item.id === requested);
+      setSheet((match ?? list[0]).defaults);
+      if (requested && !match) setNotice("That template is unavailable. Showing the first style.");
       await refresh();
     });
   }, []);
@@ -906,6 +910,9 @@ function Studio() {
   return (
     <>
       <Header>
+        <a href="/lab/library/" className="to-calc">
+          <BookOpen /> Knowledge Library
+        </a>
         <a href="/lab/calculators/" className="to-calc">
           <Calculator />
           Calculator Hub
